@@ -86,5 +86,8 @@ jobs:
           python3 scripts/test_ci_changes.py
           ruby scripts/test_ci_diff.rb
 
+      - name: Test benchmark artifact reruns
+        run: python3 scripts/test_run_benchmark.py
+
       - name: Validate devenv configuration
         run: devenv info >/dev/null

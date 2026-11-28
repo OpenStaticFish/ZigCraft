@@ -53,7 +53,9 @@ failed=()
 for preset in "${preset_list[@]}"; do
     for scenario in "${scenario_list[@]}"; do
         output_file="$output_dir/$preset/$scenario.json"
-        if [[ "$overwrite" != true && ( -e "$output_file" || -e "$output_file.slo-failure.json" ) ]]; then
+        if [[ "$overwrite" == true ]]; then
+            rm -f -- "$output_file" "$output_file.slo-failure.json"
+        elif [[ -e "$output_file" || -e "$output_file.slo-failure.json" ]]; then
             printf 'Refusing to overwrite benchmark evidence for %s\n' "$output_file" >&2
             exit 1
         fi
