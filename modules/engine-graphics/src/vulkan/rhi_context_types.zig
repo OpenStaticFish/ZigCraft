@@ -206,6 +206,7 @@ const TimingState = struct {
     timing_enabled: bool = true,
     record_passes: bool = false,
     timing_results: rhi.GpuTimingResults = undefined,
+    submitted_indices: [MAX_FRAMES_IN_FLIGHT]?usize = .{null} ** MAX_FRAMES_IN_FLIGHT,
     pass_written: [MAX_FRAMES_IN_FLIGHT][rhi_timing.PASS_COUNT]bool = .{.{false} ** rhi_timing.PASS_COUNT} ** MAX_FRAMES_IN_FLIGHT,
 };
 

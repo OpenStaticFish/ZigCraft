@@ -508,7 +508,8 @@ pub fn endFrame(ctx: anytype) !void {
     }
 
     const transfer_sem = ctx.resources.getTransferSemaphore();
-    const frame_fence = ctx.frames.in_flight_fences[ctx.frames.current_frame];
+    const submitted_slot = ctx.frames.current_frame;
+    const frame_fence = ctx.frames.in_flight_fences[submitted_slot];
 
     defer if (transfer_cb != null) ctx.resources.resetTransferState();
     @import("rhi_timing.zig").endFrameTiming(ctx);
@@ -524,6 +525,8 @@ pub fn endFrame(ctx: anytype) !void {
     };
     if (transfer_cb != null) ctx.resources.submitted_transfer_fence = frame_fence;
     // The frame slot and its timestamps have been submitted even if WSI fails.
+    ctx.timing.submitted_indices[submitted_slot] = ctx.runtime.frame_index;
+    ctx.timing.timing_results.submitted_frame_index = ctx.runtime.frame_index;
     ctx.runtime.frame_index += 1;
     if (ctx.velocity.pending_camera) |camera| ctx.velocity.submitted_camera = camera;
     ctx.velocity.pending_camera = null;

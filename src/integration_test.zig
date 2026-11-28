@@ -495,6 +495,47 @@ test "smoke test: launch, generate, render, exit" {
     try app.runSingleFrame();
     try testing.expectEqual(requested_detail, world_screen.session.world.render_distance);
 
+    if (build_options.skip_present and vulkan.timing.query_pool != null and !app.render_system.getDisableShadowDraw() and !app.render_system.getSafeRenderMode()) {
+        const saved_settings = settings.*;
+        defer settings.* = saved_settings;
+        const saved_safe_mode = app.render_system.safe_mode;
+        defer app.render_system.safe_mode = saved_safe_mode;
+        const timing = app.render_system.rhi.timing();
+        const saved_timing = timing.isTimingEnabled();
+        defer timing.setTimingEnabled(saved_timing);
+        timing.setTimingEnabled(true);
+        app.render_system.safe_mode = true;
+        settings.shadow_sandbox_enabled = true;
+        @import("game-core").settings.data.clearTerrainDebugViews(settings);
+        settings.shadow_probe_enabled = false;
+        // Keep streaming busy while sampling, as it is after a benchmark teleport.
+        const world = world_screen.session.world;
+        world.pauseGeneration();
+        defer world.resumeGeneration();
+        world.streamer.has_scanned_missing_chunks = false;
+        var benchmark = try @import("game-core").BenchmarkRunner.init(test_allocator, "low", "stationary", 6, 1, 12345, "Debug", "overworld", "unused.json");
+        defer benchmark.deinit();
+        const original_context = world_screen.context;
+        defer world_screen.context = original_context;
+        world_screen.context.benchmark_runner = &benchmark;
+        world_screen.context.build_config.auto_world = "overworld";
+        for (0..3) |phase| {
+            benchmark.warmup_ready = phase > 0;
+            settings.debug_shadow_caster_coverage = phase == 2;
+            const submission = vulkan.runtime.frame_index;
+            try app.runSingleFrame();
+            try testing.expect(world.isStartupBusy());
+            const slots = try timing.collectPendingTimings();
+            const gpu = for (slots) |slot| {
+                if (slot) |result| {
+                    if (result.completed_frame_index == submission) break result;
+                }
+            } else return error.MissingFinalTiming;
+            try testing.expectEqual(benchmark.warmup_ready, gpu.sky_pass_ms > 0);
+            for (gpu.shadow_pass_ms) |ms| try testing.expectEqual(settings.debug_shadow_caster_coverage, ms > 0);
+        }
+    }
+
     if (build_options.skip_present and app.render_system.g_pass.enabled) {
         const old_taa = settings.taa_enabled;
         const old_ssao = settings.ssao_enabled;
@@ -511,6 +552,10 @@ test "smoke test: launch, generate, render, exit" {
             try testing.expect(vulkan.runtime.g_pass_depth_ready);
             try testing.expect(vulkan.taa.ran_this_frame);
         }
+    }
+
+    if (build_options.skip_present) {
+        try @import("integration_reflection_pixels.zig").check(app.render_system, vulkan, world_screen.session.world);
     }
 
     var upload_screen: ?*UploadScreen = null;
@@ -840,7 +885,6 @@ test "smoke test: launch, generate, render, exit" {
             }
         }
         try @import("integration_taa_pixels.zig").check(app.render_system.getRHI(), vulkan);
-        try @import("integration_reflection_pixels.zig").check(app.render_system, vulkan);
         if (vulkan.timing.query_pool != null) {
             // Start at the fixed 75% scale from the pixel fixture. Retire
             // enough real GPU frames to fill the controller's warmup window.
@@ -870,6 +914,17 @@ test "smoke test: launch, generate, render, exit" {
             }
             try testing.expectEqual(@as(usize, 5), completed);
             try testing.expect(quality.getResolutionScale() > 0.75);
+            const next_submission = vulkan.runtime.frame_index;
+            var drained = [_]bool{false} ** rhi.MAX_FRAMES_IN_FLIGHT;
+            for (try timing.collectPendingTimings()) |result| {
+                const gpu = result orelse return error.MissingFinalTiming;
+                const index = gpu.completed_frame_index orelse return error.MissingFinalTiming;
+                try testing.expect(index >= first_submission + completed and index < next_submission);
+                try testing.expect(gpu.total_gpu_ms > 0);
+                drained[index - first_submission - completed] = true;
+            }
+            for (drained) |found| try testing.expect(found);
+            try testing.expectEqual(next_submission, vulkan.runtime.frame_index);
         }
         quality.setDynamicResolution(false, 0.5, 1, 60);
         quality.setBloom(original_bloom);

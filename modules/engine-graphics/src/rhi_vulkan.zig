@@ -1394,6 +1394,7 @@ const VULKAN_DEVICE_TIMING_VTABLE = rhi.IDeviceTiming.VTable{
     .beginPassTiming = beginPassTiming,
     .endPassTiming = endPassTiming,
     .getTimingResults = getTimingResults,
+    .collectPendingTimings = collectPendingTimings,
     .isTimingEnabled = isTimingEnabled,
     .setTimingEnabled = setTimingEnabled,
 };
@@ -1475,6 +1476,13 @@ fn endPassTiming(ctx_ptr: *anyopaque, pass_name: []const u8) void {
 fn getTimingResults(ctx_ptr: *anyopaque) rhi.GpuTimingResults {
     const ctx: *VulkanContext = @ptrCast(@alignCast(ctx_ptr));
     return ctx.timing.timing_results;
+}
+
+fn collectPendingTimings(ctx_ptr: *anyopaque) anyerror!rhi.IDeviceTiming.PendingResults {
+    const ctx: *VulkanContext = @ptrCast(@alignCast(ctx_ptr));
+    ctx.mutex.lock();
+    defer ctx.mutex.unlock();
+    return timing.collectPendingTimings(ctx);
 }
 
 fn isTimingEnabled(ctx_ptr: *anyopaque) bool {

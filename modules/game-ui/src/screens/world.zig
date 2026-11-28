@@ -336,8 +336,10 @@ pub const WorldScreen = struct {
         const safe_mode = render_system.getSafeMode();
         const world_telemetry = self.world.telemetry();
         const world_render_view = self.world.renderView();
-        const startup_busy = world_telemetry.isStartupBusy();
-        const startup_loading = ctx.build_config.auto_world.len > 0 and startup_busy;
+        // Streaming can become busy again on traversal or teleport. Once a
+        // benchmark is sampling, keep drawing the world just as manual play does.
+        const measuring = if (ctx.benchmark_runner) |runner| runner.warmup_ready else false;
+        const startup_loading = ctx.build_config.auto_world.len > 0 and !measuring and world_telemetry.isStartupBusy();
         const startup_light_render = startup_loading and !safe_mode;
         const shadow_sandbox_active = ctx.settings.shadow_sandbox_enabled and !render_system.getDisableShadowDraw() and !startup_light_render;
         const shadow_beauty_active = ctx.settings.shadow_beauty_enabled and shadow_sandbox_active;
@@ -395,8 +397,14 @@ pub const WorldScreen = struct {
         const frame_params = built_params.frame;
         const view_proj_render = frame_params.view_proj;
         const ssao_enabled = built_params.ssao_enabled;
+        // Safe mode disables both receivers, but shadow diagnostics can still
+        // request the maps. Only render the cascades if this frame consumes them.
+        const needs_shadow_maps = frame_params.shadow.strength > 0 or frame_params.volumetric_enabled or
+            settings_data.anyShadowMapDebugActive(ctx.settings) or ctx.settings.shadow_probe_enabled or
+            ctx.build_config.shadow_test_scene;
 
         const skip_world_render = render_system.getSafeRenderMode();
+        if (measuring and skip_world_render) return error.BenchmarkSceneDisabled;
         if (!skip_world_render and !startup_loading) {
             const boosted_horizon = self.session.atmosphere.horizon_color.scale(1.5);
             const clear_color = Vec3.init(
@@ -445,7 +453,7 @@ pub const WorldScreen = struct {
                 .env_map_handle = env_map_handle,
                 .shadow = frame_params.shadow,
                 .ssao_enabled = ssao_enabled,
-                .shadow_draw_enabled = shadow_sandbox_active,
+                .shadow_draw_enabled = shadow_sandbox_active and needs_shadow_maps,
                 .fxaa_enabled = ctx.settings.fxaa_enabled and !ctx.settings.taa_enabled,
                 .bloom_enabled = ctx.settings.bloom_enabled and !startup_light_render,
                 .overlay_renderer = if (clean_capture or self.menu_preview) null else renderOverlay,

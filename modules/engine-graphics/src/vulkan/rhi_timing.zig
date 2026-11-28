@@ -97,6 +97,7 @@ fn endQuery(ctx: anytype, pass: GpuPass) void {
 
 pub fn resetFrameTiming(ctx: anytype, frame: usize) void {
     ctx.timing.record_passes = false;
+    ctx.timing.submitted_indices[frame] = null;
     ctx.timing.pass_written[frame] = .{false} ** PASS_COUNT;
 }
 
@@ -122,59 +123,61 @@ fn readPassMs(ctx: anytype, frame: usize, pass: GpuPass, period: f32) ?f32 {
 }
 
 pub fn processTimingResults(ctx: anytype) void {
-    // Never count the previous readback again when this slot has no queries
-    // or any of its timestamps is unavailable.
-    ctx.timing.timing_results.completed_frame_index = null;
-    if (ctx.timing.query_pool == null) return;
-    if (ctx.runtime.frame_index < rhi.MAX_FRAMES_IN_FLIGHT) return;
+    const latest = &ctx.timing.timing_results;
+    latest.submitted_frame_index = null;
+    latest.completed_frame_index = null;
+    if (readFrameTiming(ctx, ctx.frames.current_frame)) |completed| {
+        const fence_wait_ms = latest.fence_wait_ms;
+        latest.* = completed;
+        latest.fence_wait_ms = fence_wait_ms;
+    }
+}
 
-    const frame = ctx.frames.current_frame;
-    if (!ctx.timing.pass_written[frame][@intFromEnum(GpuPass.frame)]) return;
+pub fn collectPendingTimings(ctx: anytype) !rhi.IDeviceTiming.PendingResults {
+    if (ctx.frames.frame_in_progress) return error.InvalidState;
+    if (ctx.frames.retirement_error) |err| return err;
+    var results: rhi.IDeviceTiming.PendingResults = .{null} ** rhi.MAX_FRAMES_IN_FLIGHT;
+    for (&results, 0..) |*result, frame| {
+        if (!hasSubmittedQueries(ctx, frame)) continue;
+        try @import("utils.zig").checkVk(c.vkWaitForFences(ctx.vulkan_device.vk_device, 1, &ctx.frames.in_flight_fences[frame], c.VK_TRUE, std.math.maxInt(u64)));
+        result.* = readFrameTiming(ctx, frame) orelse return error.TimestampReadbackFailed;
+    }
+    return results;
+}
+
+fn hasSubmittedQueries(ctx: anytype, frame: usize) bool {
+    return ctx.timing.query_pool != null and ctx.timing.submitted_indices[frame] != null and ctx.timing.pass_written[frame][@intFromEnum(GpuPass.frame)];
+}
+
+fn readFrameTiming(ctx: anytype, frame: usize) ?rhi.GpuTimingResults {
+    if (!hasSubmittedQueries(ctx, frame)) return null;
     const period = ctx.vulkan_device.timestamp_period;
-
-    const frame_ms = readPassMs(ctx, frame, .frame, period) orelse return;
-    const shadow_0 = readPassMs(ctx, frame, .shadow_0, period) orelse return;
-    const shadow_1 = readPassMs(ctx, frame, .shadow_1, period) orelse return;
-    const shadow_2 = readPassMs(ctx, frame, .shadow_2, period) orelse return;
-    const shadow_3 = readPassMs(ctx, frame, .shadow_3, period) orelse return;
-    const g_pass = readPassMs(ctx, frame, .g_pass, period) orelse return;
-    const ssao = readPassMs(ctx, frame, .ssao, period) orelse return;
-    const lpv = readPassMs(ctx, frame, .lpv_compute, period) orelse return;
-    const sky = readPassMs(ctx, frame, .sky, period) orelse return;
-    const opaque_ms = readPassMs(ctx, frame, .opaque_pass, period) orelse return;
-    const bloom = readPassMs(ctx, frame, .bloom, period) orelse return;
-    const fxaa = readPassMs(ctx, frame, .fxaa, period) orelse return;
-    const post_process = readPassMs(ctx, frame, .post_process, period) orelse return;
-    const water_reflection = readPassMs(ctx, frame, .water_reflection, period) orelse return;
-    const water = readPassMs(ctx, frame, .water, period) orelse return;
-    const cloud = readPassMs(ctx, frame, .cloud, period) orelse return;
-    const entity = readPassMs(ctx, frame, .entity, period) orelse return;
-    const taa = readPassMs(ctx, frame, .taa, period) orelse return;
-    const mesh_build = readPassMs(ctx, frame, .mesh_build, period) orelse return;
-
-    ctx.timing.timing_results.shadow_pass_ms[0] = shadow_0;
-    ctx.timing.timing_results.shadow_pass_ms[1] = shadow_1;
-    ctx.timing.timing_results.shadow_pass_ms[2] = shadow_2;
-    ctx.timing.timing_results.shadow_pass_ms[3] = shadow_3;
-    ctx.timing.timing_results.g_pass_ms = g_pass;
-    ctx.timing.timing_results.ssao_pass_ms = ssao;
-    ctx.timing.timing_results.lpv_pass_ms = lpv;
-    ctx.timing.timing_results.sky_pass_ms = sky;
-    ctx.timing.timing_results.opaque_pass_ms = opaque_ms;
-    ctx.timing.timing_results.bloom_pass_ms = bloom;
-    ctx.timing.timing_results.fxaa_pass_ms = fxaa;
-    ctx.timing.timing_results.post_process_pass_ms = post_process;
-    ctx.timing.timing_results.water_reflection_pass_ms = water_reflection;
-    ctx.timing.timing_results.water_pass_ms = water;
-    ctx.timing.timing_results.cloud_pass_ms = cloud;
-    ctx.timing.timing_results.entity_pass_ms = entity;
-    ctx.timing.timing_results.taa_pass_ms = taa;
-    ctx.timing.timing_results.mesh_build_pass_ms = mesh_build;
-
-    ctx.timing.timing_results.main_pass_ms = ctx.timing.timing_results.sky_pass_ms + ctx.timing.timing_results.opaque_pass_ms;
-    ctx.timing.timing_results.validate();
-
-    // Pass intervals can overlap; only the enclosing pair measures elapsed time.
-    ctx.timing.timing_results.total_gpu_ms = frame_ms;
-    ctx.timing.timing_results.completed_frame_index = ctx.runtime.frame_index - rhi.MAX_FRAMES_IN_FLIGHT;
+    const sky = readPassMs(ctx, frame, .sky, period) orelse return null;
+    const opaque_ms = readPassMs(ctx, frame, .opaque_pass, period) orelse return null;
+    return .{
+        .completed_frame_index = ctx.timing.submitted_indices[frame],
+        .shadow_pass_ms = .{
+            readPassMs(ctx, frame, .shadow_0, period) orelse return null,
+            readPassMs(ctx, frame, .shadow_1, period) orelse return null,
+            readPassMs(ctx, frame, .shadow_2, period) orelse return null,
+            readPassMs(ctx, frame, .shadow_3, period) orelse return null,
+        },
+        .sky_pass_ms = sky,
+        .opaque_pass_ms = opaque_ms,
+        .main_pass_ms = sky + opaque_ms,
+        .g_pass_ms = readPassMs(ctx, frame, .g_pass, period) orelse return null,
+        .ssao_pass_ms = readPassMs(ctx, frame, .ssao, period) orelse return null,
+        .lpv_pass_ms = readPassMs(ctx, frame, .lpv_compute, period) orelse return null,
+        .bloom_pass_ms = readPassMs(ctx, frame, .bloom, period) orelse return null,
+        .fxaa_pass_ms = readPassMs(ctx, frame, .fxaa, period) orelse return null,
+        .post_process_pass_ms = readPassMs(ctx, frame, .post_process, period) orelse return null,
+        .water_reflection_pass_ms = readPassMs(ctx, frame, .water_reflection, period) orelse return null,
+        .water_pass_ms = readPassMs(ctx, frame, .water, period) orelse return null,
+        .cloud_pass_ms = readPassMs(ctx, frame, .cloud, period) orelse return null,
+        .entity_pass_ms = readPassMs(ctx, frame, .entity, period) orelse return null,
+        .taa_pass_ms = readPassMs(ctx, frame, .taa, period) orelse return null,
+        .mesh_build_pass_ms = readPassMs(ctx, frame, .mesh_build, period) orelse return null,
+        // Pass intervals overlap; only the enclosing pair measures elapsed time.
+        .total_gpu_ms = readPassMs(ctx, frame, .frame, period) orelse return null,
+    };
 }

@@ -552,6 +552,9 @@ pub const App = struct {
         const draw_started = benchmarkTicks();
         try self.ui_manager.draw(&self.screen_manager, self.render_system.getRHI(), world_stats, cpu_ms, self.time.fps);
         const draw_ended = benchmarkTicks();
+        // The overlay reads the previous draw. Benchmark geometry counts belong
+        // to this submission, before a screen transition can replace its world.
+        const benchmark_world_stats = if (build_options.benchmark) self.getWorldStats() else null;
 
         // The legacy immediate-mode menu resolves its Exit action while
         // drawing. Never submit that frame after the action requests quit.
@@ -647,9 +650,12 @@ pub const App = struct {
                     .screen_update = benchmarkMs(update_started, update_ended),
                     .record_draw = benchmarkMs(draw_started, draw_ended),
                     .end_frame_submit = benchmarkMs(submit_started, submit_ended),
-                }, gpu_timing, world_stats, draw_calls, gpu_memory_mb);
+                }, gpu_timing, benchmark_world_stats, draw_calls, gpu_memory_mb);
 
                 if (runner.isComplete()) {
+                    for (try rhi.timing().collectPendingTimings()) |pending| {
+                        if (pending) |gpu| runner.recordGpuCompletion(gpu);
+                    }
                     try runner.writeResults();
                     log.log.info("BENCHMARK COMPLETE: {} frames written to '{s}'", .{ runner.samples.items.len, runner.output_path });
                     self.input.should_quit = true;

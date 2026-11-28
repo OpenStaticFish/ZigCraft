@@ -369,6 +369,8 @@ pub const UVRect = struct {
 };
 
 pub const GpuTimingResults = struct {
+    /// ID of the frame just submitted by endFrame, independent of query availability.
+    submitted_frame_index: ?usize = null,
     /// Frame-slot fence wait on the host in the current beginFrame.
     fence_wait_ms: f32 = 0,
     /// Submission whose timestamps became available at that fence, if any.

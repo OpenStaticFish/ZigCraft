@@ -1378,10 +1378,12 @@ pub const IDeviceTiming = struct {
     ptr: *anyopaque,
     vtable: *const VTable,
 
+    pub const PendingResults = [MAX_FRAMES_IN_FLIGHT]?GpuTimingResults;
     pub const VTable = struct {
         beginPassTiming: *const fn (ptr: *anyopaque, pass_name: []const u8) void,
         endPassTiming: *const fn (ptr: *anyopaque, pass_name: []const u8) void,
         getTimingResults: *const fn (ptr: *anyopaque) GpuTimingResults,
+        collectPendingTimings: *const fn (ptr: *anyopaque) anyerror!PendingResults,
         isTimingEnabled: *const fn (ptr: *anyopaque) bool,
         setTimingEnabled: *const fn (ptr: *anyopaque, enabled: bool) void,
     };
@@ -1400,6 +1402,11 @@ pub const IDeviceTiming = struct {
     /// The returned value is backend-owned or diagnostic unless the specific type documents otherwise.
     pub fn getTimingResults(self: IDeviceTiming) GpuTimingResults {
         return self.vtable.getTimingResults(self.ptr);
+    }
+    /// Wait for submitted query slots without recording or advancing another frame.
+    /// Use after the final submission, outside the measured wall-clock interval.
+    pub fn collectPendingTimings(self: IDeviceTiming) !PendingResults {
+        return self.vtable.collectPendingTimings(self.ptr);
     }
     /// Reports whether GPU timing capture is enabled.
     /// Callers can use this to avoid timing-only work when profiling is disabled.

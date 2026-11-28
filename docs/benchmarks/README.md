@@ -37,10 +37,18 @@ preset and scenario. It warns at a 5% regression and fails at 10% for p1 FPS,
 average total GPU time, and average draw calls.
 The relative FPS check requires `frame_time_method: "uncapped-wall-clock"` in
 both results. The GPU check independently requires `gpu_ms.total_method:
-"frame-timestamps"` and at least one completed sample in both results. Draw
+"measured-submission-timestamps"` and a timestamp for every measured frame in
+both results. Readbacks are matched by submission ID; the final slots are read
+after wall-clock sampling stops. Older `frame-timestamps` results included
+warmup submissions and omitted the tail of the measured window. Draw
 calls remain comparable with older unlabeled results. The hosted workflow
 uploads the `benchmark-baseline` artifact only after the full matrix and Vulkan
 validation pass. Raw scenario results and logs are uploaded separately.
+
+`build.sampled_scene: "world"` identifies runs that keep drawing the scene
+while chunks stream during measurement. Earlier runs could substitute the
+loading screen, particularly during traversal and teleport. Comparisons require
+the same scene policy before applying the individual metric checks.
 
 The harness enforces absolute preset limits for p1 FPS, worst frame time, draw
 calls, vertices, and GPU resource memory before writing a successful result.

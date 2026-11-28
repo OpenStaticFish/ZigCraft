@@ -74,7 +74,7 @@ pub const Summary = struct {
 };
 
 pub const GpuSummary = struct {
-    total_method: []const u8 = "frame-timestamps",
+    total_method: []const u8 = "measured-submission-timestamps",
     shadow_avg: f64,
     opaque_avg: f64,
     total_avg: f64,
@@ -130,13 +130,14 @@ pub const WorstFrame = struct {
     dominant_gpu_pass: []const u8,
     dominant_gpu_pass_ms: f64,
     cpu_phase_ms: CpuPhaseMs = .{},
-    // GPU values describe the older submission retired at this frame's fence.
+    // Absolute submission ID of this sample's GPU work, once retired.
     retired_gpu_frame_index: ?usize = null,
 };
 
 pub const BuildMetadata = struct {
     mode: []const u8,
     world: []const u8,
+    sampled_scene: []const u8 = "world",
     headless: bool = true,
     resolution: [2]u32 = .{ 1920, 1080 },
 };
@@ -189,7 +190,8 @@ const FrameSample = struct {
     frame_ms: f32,
     cpu_phase_ms: CpuPhaseMs,
     fps: f32,
-    gpu: GpuTimingResults,
+    submission_index: usize,
+    gpu: ?GpuTimingResults = null,
     draw_calls: u32,
     vertices: u64,
     chunks_rendered: u32,
@@ -271,18 +273,40 @@ pub const BenchmarkRunner = struct {
             if (wallElapsedSeconds(self) > 90.0) self.warmup_timed_out = true;
             return;
         }
+        const submission = gpu.submitted_frame_index orelse return error.MissingBenchmarkSubmission;
+        if (self.samples.getLastOrNull()) |last| {
+            if (submission <= last.submission_index) return error.InvalidBenchmarkSubmission;
+        }
         try self.samples.append(self.allocator, .{
             .frame_ms = dt * 1000.0,
             .cpu_phase_ms = cpu_phase_ms,
             .fps = 1.0 / dt,
-            .gpu = gpu,
+            .submission_index = submission,
             .draw_calls = draw_calls,
             .vertices = if (world_stats) |stats| stats.vertices_rendered else 0,
             .chunks_rendered = if (world_stats) |stats| stats.chunks_rendered else 0,
             .gpu_memory_mb = gpu_memory_mb,
         });
+        self.recordGpuCompletion(gpu);
         self.sampled_s += dt;
         self.scenario_elapsed_s += dt;
+    }
+
+    pub fn recordGpuCompletion(self: *BenchmarkRunner, gpu: GpuTimingResults) void {
+        const id = gpu.completed_frame_index orelse return;
+        // Most completions are just two submissions behind. Only sampled IDs
+        // have entries: warmup work never contributes, and repeated reads of
+        // a slot update the same sample rather than counting it twice.
+        var i = self.samples.items.len;
+        while (i > 0) {
+            i -= 1;
+            const sample = &self.samples.items[i];
+            if (sample.submission_index < id) break;
+            if (sample.submission_index == id) {
+                sample.gpu = gpu;
+                break;
+            }
+        }
     }
 
     pub fn isComplete(self: *const BenchmarkRunner) bool {
@@ -345,9 +369,9 @@ pub const BenchmarkRunner = struct {
             inline for (std.meta.fields(CpuPhaseMs)) |field| {
                 @field(cpu_phases, field.name) += @field(sample.cpu_phase_ms, field.name);
             }
-            if (sample.gpu.completed_frame_index != null) {
-                gpu_totals.appendAssumeCapacity(sample.gpu.total_gpu_ms);
-                const passes = GpuPassMs.fromTiming(sample.gpu);
+            if (sample.gpu) |gpu| {
+                gpu_totals.appendAssumeCapacity(gpu.total_gpu_ms);
+                const passes = GpuPassMs.fromTiming(gpu);
                 inline for (std.meta.fields(GpuPassMs)) |field| {
                     @field(gpu_passes, field.name) += @field(passes, field.name);
                 }
@@ -362,14 +386,14 @@ pub const BenchmarkRunner = struct {
                     .frame_index = @intCast(index),
                     .frame_ms = sample.frame_ms,
                     .cpu_phase_ms = sample.cpu_phase_ms,
-                    .retired_gpu_frame_index = sample.gpu.completed_frame_index,
                     .gpu_total_ms = 0,
                     .dominant_gpu_pass = "none",
                     .dominant_gpu_pass_ms = 0,
                 };
-                if (sample.gpu.completed_frame_index != null) {
-                    worst.gpu_total_ms = sample.gpu.total_gpu_ms;
-                    const passes = GpuPassMs.fromTiming(sample.gpu);
+                if (sample.gpu) |gpu| {
+                    worst.retired_gpu_frame_index = gpu.completed_frame_index;
+                    worst.gpu_total_ms = gpu.total_gpu_ms;
+                    const passes = GpuPassMs.fromTiming(gpu);
                     inline for (std.meta.fields(GpuPassMs)) |field| {
                         const ms = @field(passes, field.name);
                         if (ms > worst.dominant_gpu_pass_ms) {

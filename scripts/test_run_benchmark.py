@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 import unittest
 
-from benchmark_baseline import PRESETS, SCENARIOS, SCHEMA_VERSION, sample_result
+from benchmark_baseline import PRESETS, SCENARIOS, SCHEMA_VERSION, compatibility, sample_result
 
 
 class BenchmarkOverwriteTest(unittest.TestCase):
@@ -51,22 +51,26 @@ class BenchmarkComparisonTest(unittest.TestCase):
                 for preset in PRESETS
             }
             baseline = {"schema_version": SCHEMA_VERSION, "artifact_type": "benchmark-baseline", "results": matrix}
-            for fps_labeled, gpu_labeled, samples, fps, draws, expected in [
-                (False, False, 2, 20, 4, None),
-                (True, False, 2, 20, 4, "FPS p1"),
-                (False, False, 2, 20, 8, "draw calls avg"),
-                (True, True, 0, 58, 4, None),
-                (False, True, 2, 20, 4, "GPU total avg"),
+            method = "measured-submission-timestamps"
+            for fps_labeled, gpu_method, samples, fps, draws, expected in [
+                (False, None, 2, 20, 4, None),
+                (True, "frame-timestamps", 2, 20, 4, "FPS p1"),
+                (False, None, 2, 20, 8, "draw calls avg"),
+                (True, method, 0, 58, 4, None),
+                (True, method, 1, 58, 4, None),
+                (False, method, 2, 20, 4, "GPU total avg"),
             ]:
-                with self.subTest(fps_labeled=fps_labeled, gpu_labeled=gpu_labeled, samples=samples, fps=fps, draws=draws):
+                with self.subTest(fps_labeled=fps_labeled, gpu_method=gpu_method, samples=samples, fps=fps, draws=draws):
                     result = sample_result()
+                    result["build"]["sampled_scene"] = "world"
                     result["frame_time_method"] = "uncapped-wall-clock"
-                    result["gpu_ms"].update(total_method="frame-timestamps", completed_samples=samples, total={"avg": 16})
+                    result["gpu_ms"].update(total_method=method, completed_samples=samples, total={"avg": 16})
                     reference = matrix["low"]["stationary"] = sample_result()
+                    reference["build"]["sampled_scene"] = "world"
                     if fps_labeled:
                         reference["frame_time_method"] = result["frame_time_method"]
-                    if gpu_labeled:
-                        reference["gpu_ms"].update(total_method="frame-timestamps", completed_samples=2)
+                    if gpu_method:
+                        reference["gpu_ms"].update(total_method=gpu_method, completed_samples=2)
                     result["fps"]["p1"] = fps
                     result["draw_calls_avg"] = draws
                     baseline_file.write_text(json.dumps(baseline))
@@ -81,8 +85,23 @@ class BenchmarkComparisonTest(unittest.TestCase):
                         self.assertIn(f"failure threshold for {expected}", proc.stderr)
                     if not fps_labeled:
                         self.assertIn("Skipping FPS: frame time methods are unlabeled and uncapped-wall-clock.", proc.stdout)
-                    if not gpu_labeled or not samples:
+                    if gpu_method != method or samples != 2:
                         self.assertIn("Skipping GPU total", proc.stdout)
+
+    def test_world_sampling_rejects_loading_screen_baseline(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            baseline_file = Path(tmp) / "baseline.json"
+            candidate_file = Path(tmp) / "result.json"
+            results = {
+                preset: {scenario: dict(sample_result(), preset=preset, scenario=scenario) for scenario in SCENARIOS}
+                for preset in PRESETS
+            }
+            baseline_file.write_text(json.dumps({"schema_version": SCHEMA_VERSION, "artifact_type": "benchmark-baseline", "results": results}))
+            candidate = sample_result()
+            candidate["build"]["sampled_scene"] = "world"
+            candidate_file.write_text(json.dumps(candidate))
+            with self.assertRaisesRegex(ValueError, "earlier runs could sample the loading screen"):
+                compatibility(baseline_file, candidate_file, "low", "stationary")
 
 
 if __name__ == "__main__":

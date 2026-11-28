@@ -187,6 +187,10 @@ const MockContext = struct {
         return std.mem.zeroes(rhi.GpuTimingResults);
     }
 
+    fn collectPendingTimings(_: *anyopaque) anyerror!rhi.IDeviceTiming.PendingResults {
+        return .{null} ** rhi.MAX_FRAMES_IN_FLIGHT;
+    }
+
     fn setDynamicResolution(ptr: *anyopaque, enabled: bool, min_scale: f32, max_scale: f32, target_fps: u32) void {
         const self: *MockContext = @ptrCast(@alignCast(ptr));
         self.dynamic_resolution_called = true;
@@ -536,6 +540,7 @@ const MockContext = struct {
         .beginPassTiming = beginPassTiming,
         .endPassTiming = endPassTiming,
         .getTimingResults = getTimingResults,
+        .collectPendingTimings = collectPendingTimings,
         .isTimingEnabled = isTimingEnabled,
         .setTimingEnabled = setTimingEnabled,
     };

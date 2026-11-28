@@ -116,11 +116,11 @@ if [[ "$baseline_frame_method" == uncapped-wall-clock && "$new_frame_method" == 
 else
     printf 'Skipping FPS: frame time methods are %s and %s.\n' "$baseline_frame_method" "$new_frame_method"
 fi
-if [[ "$baseline_method" != frame-timestamps || "$new_method" != frame-timestamps ]]; then
+if [[ "$baseline_method" != measured-submission-timestamps || "$new_method" != measured-submission-timestamps ]]; then
     printf 'Skipping GPU total: timing methods are %s and %s.\n' "$baseline_method" "$new_method"
-elif ! jq -e '.gpu_ms.completed_samples > 0' "$baseline_source" >/dev/null ||
-     ! jq -e '.gpu_ms.completed_samples > 0' "$new" >/dev/null; then
-    printf 'Skipping GPU total: no completed frame timestamps in one or both results.\n'
+elif ! jq -e '.gpu_ms.completed_samples == .frames' "$baseline_source" >/dev/null ||
+     ! jq -e '.gpu_ms.completed_samples == .frames' "$new" >/dev/null; then
+    printf 'Skipping GPU total: incomplete measured submission timestamps in one or both results.\n'
 else
     baseline_gpu=$(read_json '.gpu_ms.total.avg' "$baseline_source")
     new_gpu=$(read_json '.gpu_ms.total.avg' "$new")

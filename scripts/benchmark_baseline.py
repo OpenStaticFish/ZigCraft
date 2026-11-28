@@ -70,7 +70,7 @@ def validate_result(value: dict[str, Any], source: str) -> None:
     if require(value, "frames", source) <= 0 or require(value, "duration_s", source) <= 0:
         raise ValueError(f"{source}: benchmark has no sampled frames or duration")
     gpu = value["gpu_ms"]
-    if gpu.get("total_method") == "frame-timestamps":
+    if gpu.get("total_method") in ("frame-timestamps", "measured-submission-timestamps"):
         samples = gpu.get("completed_samples")
         if type(samples) is not int or not 0 <= samples <= value["frames"]:
             raise ValueError(f"{source}: invalid completed GPU timestamp sample count")
@@ -130,6 +130,8 @@ def compatibility(baseline: Path, result: Path, preset: str, scenario: str) -> N
     expected = require(baseline_value, f"results.{preset}.{scenario}", str(baseline))
     if result_value["preset"] != preset or result_value["scenario"] != scenario:
         raise ValueError(f"{result}: does not match requested {preset}/{scenario}")
+    if expected["build"].get("sampled_scene") != result_value["build"].get("sampled_scene"):
+        raise ValueError("benchmark scene differs: earlier runs could sample the loading screen while streaming")
     for path in ("preset", "scenario", "world_seed", "render_distance", "duration_s", "build.mode", "build.world", "build.headless", "build.resolution", "provenance.gpu_adapter", "provenance.gpu_driver", "provenance.runner", "provenance.zig_toolchain"):
         if require(expected, path, str(baseline)) != require(result_value, path, str(result)):
             raise ValueError(f"benchmark provenance differs for {path}")
