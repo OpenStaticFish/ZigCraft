@@ -40,6 +40,10 @@ done
 
 mkdir -p "$output_dir"
 
+# Keep runner provenance in the same captured log as the timings on failure.
+printf 'Benchmark commit: %s\n' "$(git rev-parse HEAD)"
+LC_ALL=C lscpu | grep -E '^CPU\(s\):|^Model name:' || true
+
 IFS=',' read -r -a preset_list <<< "$presets"
 IFS=',' read -r -a scenario_list <<< "$scenarios"
 

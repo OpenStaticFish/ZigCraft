@@ -15,12 +15,16 @@ const GpuPass = enum {
     bloom,
     fxaa,
     post_process,
-
-    pub const COUNT = 12;
+    water_reflection,
+    water,
+    cloud,
+    entity,
+    taa,
+    mesh_build,
 };
 
-pub const PASS_COUNT = GpuPass.COUNT;
-pub const QUERY_COUNT_PER_FRAME = GpuPass.COUNT * 2;
+pub const PASS_COUNT = std.meta.fields(GpuPass).len;
+pub const QUERY_COUNT_PER_FRAME = PASS_COUNT * 2;
 
 fn mapPassName(name: []const u8) ?GpuPass {
     if (std.mem.eql(u8, name, "ShadowPass0")) return .shadow_0;
@@ -35,6 +39,12 @@ fn mapPassName(name: []const u8) ?GpuPass {
     if (std.mem.eql(u8, name, "BloomPass")) return .bloom;
     if (std.mem.eql(u8, name, "FXAAPass")) return .fxaa;
     if (std.mem.eql(u8, name, "PostProcessPass")) return .post_process;
+    if (std.mem.eql(u8, name, "WaterReflectionPass")) return .water_reflection;
+    if (std.mem.eql(u8, name, "WaterPass")) return .water;
+    if (std.mem.eql(u8, name, "CloudPass")) return .cloud;
+    if (std.mem.eql(u8, name, "EntityPass")) return .entity;
+    if (std.mem.eql(u8, name, "TAAPass")) return .taa;
+    if (std.mem.eql(u8, name, "MeshBuildPass")) return .mesh_build;
     return null;
 }
 
@@ -86,10 +96,14 @@ fn readPassMs(ctx: anytype, frame: usize, pass: GpuPass, period: f32) ?f32 {
 }
 
 pub fn processTimingResults(ctx: anytype) void {
+    // Never count the previous readback again when this slot has no queries
+    // or any of its timestamps is unavailable.
+    ctx.timing.timing_results.completed_frame_index = null;
     if (!ctx.timing.timing_enabled or ctx.timing.query_pool == null) return;
     if (ctx.runtime.frame_index < rhi.MAX_FRAMES_IN_FLIGHT) return;
 
     const frame = ctx.frames.current_frame;
+    if (std.mem.indexOfScalar(bool, &ctx.timing.pass_written[frame], true) == null) return;
     const period = ctx.vulkan_device.timestamp_period;
 
     const shadow_0 = readPassMs(ctx, frame, .shadow_0, period) orelse return;
@@ -104,6 +118,12 @@ pub fn processTimingResults(ctx: anytype) void {
     const bloom = readPassMs(ctx, frame, .bloom, period) orelse return;
     const fxaa = readPassMs(ctx, frame, .fxaa, period) orelse return;
     const post_process = readPassMs(ctx, frame, .post_process, period) orelse return;
+    const water_reflection = readPassMs(ctx, frame, .water_reflection, period) orelse return;
+    const water = readPassMs(ctx, frame, .water, period) orelse return;
+    const cloud = readPassMs(ctx, frame, .cloud, period) orelse return;
+    const entity = readPassMs(ctx, frame, .entity, period) orelse return;
+    const taa = readPassMs(ctx, frame, .taa, period) orelse return;
+    const mesh_build = readPassMs(ctx, frame, .mesh_build, period) orelse return;
 
     ctx.timing.timing_results.shadow_pass_ms[0] = shadow_0;
     ctx.timing.timing_results.shadow_pass_ms[1] = shadow_1;
@@ -117,6 +137,12 @@ pub fn processTimingResults(ctx: anytype) void {
     ctx.timing.timing_results.bloom_pass_ms = bloom;
     ctx.timing.timing_results.fxaa_pass_ms = fxaa;
     ctx.timing.timing_results.post_process_pass_ms = post_process;
+    ctx.timing.timing_results.water_reflection_pass_ms = water_reflection;
+    ctx.timing.timing_results.water_pass_ms = water;
+    ctx.timing.timing_results.cloud_pass_ms = cloud;
+    ctx.timing.timing_results.entity_pass_ms = entity;
+    ctx.timing.timing_results.taa_pass_ms = taa;
+    ctx.timing.timing_results.mesh_build_pass_ms = mesh_build;
 
     ctx.timing.timing_results.main_pass_ms = ctx.timing.timing_results.sky_pass_ms + ctx.timing.timing_results.opaque_pass_ms;
     ctx.timing.timing_results.validate();
@@ -133,4 +159,6 @@ pub fn processTimingResults(ctx: anytype) void {
     ctx.timing.timing_results.total_gpu_ms += ctx.timing.timing_results.bloom_pass_ms;
     ctx.timing.timing_results.total_gpu_ms += ctx.timing.timing_results.fxaa_pass_ms;
     ctx.timing.timing_results.total_gpu_ms += ctx.timing.timing_results.post_process_pass_ms;
+    ctx.timing.timing_results.total_gpu_ms += water_reflection + water + cloud + entity + taa + mesh_build;
+    ctx.timing.timing_results.completed_frame_index = ctx.runtime.frame_index - rhi.MAX_FRAMES_IN_FLIGHT;
 }

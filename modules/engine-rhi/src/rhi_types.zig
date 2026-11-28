@@ -367,6 +367,10 @@ pub const UVRect = struct {
 };
 
 pub const GpuTimingResults = struct {
+    /// Frame-slot fence wait on the host in the current beginFrame.
+    fence_wait_ms: f32 = 0,
+    /// Submission whose timestamps became available at that fence, if any.
+    completed_frame_index: ?usize = null,
     shadow_pass_ms: [SHADOW_CASCADE_COUNT]f32,
     g_pass_ms: f32,
     ssao_pass_ms: f32,
@@ -377,6 +381,12 @@ pub const GpuTimingResults = struct {
     bloom_pass_ms: f32,
     fxaa_pass_ms: f32,
     post_process_pass_ms: f32,
+    water_reflection_pass_ms: f32 = 0,
+    water_pass_ms: f32 = 0,
+    cloud_pass_ms: f32 = 0,
+    entity_pass_ms: f32 = 0,
+    taa_pass_ms: f32 = 0,
+    mesh_build_pass_ms: f32 = 0,
     total_gpu_ms: f32,
 
     pub fn validate(self: GpuTimingResults) void {

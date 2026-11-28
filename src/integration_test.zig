@@ -821,7 +821,7 @@ test "smoke test: launch, generate, render, exit" {
                 camera.scene_camera = true;
                 camera.view_proj = Mat4.scale(Vec3.init(x + 1, x + 2, 1));
                 camera.cam_pos = Vec3.init(x, 0, 0);
-                try writeSceneCameraTestUniforms(&app, camera, previous_camera);
+                try writeSceneCameraTestUniforms(app, camera, previous_camera);
                 render.beginGPass();
                 render.endGPass();
                 render.beginMainPass();

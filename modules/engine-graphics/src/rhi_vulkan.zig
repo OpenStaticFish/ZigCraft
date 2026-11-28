@@ -111,7 +111,8 @@ fn beginFrame(ctx_ptr: *anyopaque) anyerror!bool {
     }
 
     // Begin frame (acquire image, reset fences/CBs)
-    const frame_started = try ctx.frames.beginFrame(&ctx.swapchain);
+    const fence_wait_ms = if (ctx.timing.timing_enabled) &ctx.timing.timing_results.fence_wait_ms else null;
+    const frame_started = try ctx.frames.beginFrame(&ctx.swapchain, fence_wait_ms);
 
     if (frame_started) {
         processTimingResults(ctx);
@@ -149,6 +150,7 @@ fn abortFrame(ctx_ptr: *anyopaque) void {
     // vkDeviceWaitIdle only covers submitted work and cannot make references in
     // an unsubmitted recording command buffer safe to destroy.
     ctx.resources.abortCurrentFrame();
+    rhi_timing.resetFrameTiming(ctx, ctx.frames.current_frame);
     ctx.frames.abortFrame(&ctx.swapchain);
     ctx.velocity.pending_camera = null;
     ctx.depth_pyramid.recorded = false;

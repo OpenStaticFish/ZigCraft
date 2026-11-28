@@ -1,6 +1,7 @@
 const std = @import("std");
 const c = @import("c").c;
 const log = @import("engine-core").log;
+const MonotonicTimer = @import("engine-core").time.MonotonicTimer;
 const rhi = @import("engine-rhi").rhi;
 const VulkanDevice = @import("../vulkan_device.zig").VulkanDevice;
 const SwapchainPresenter = @import("swapchain_presenter.zig").SwapchainPresenter;
@@ -95,13 +96,15 @@ pub const FrameManager = struct {
         }
     }
 
-    pub fn beginFrame(self: *FrameManager, swapchain: *SwapchainPresenter) !bool {
+    pub fn beginFrame(self: *FrameManager, swapchain: *SwapchainPresenter, fence_wait_ms: ?*f32) !bool {
         if (self.frame_in_progress) return error.InvalidState;
 
         const device = self.vulkan_device.vk_device;
 
         // Wait for previous frame before reusing the command buffer.
+        const timer = if (fence_wait_ms != null) MonotonicTimer.start() else null;
         try Utils.checkVk(c.vkWaitForFences(device, 1, &self.in_flight_fences[self.current_frame], c.VK_TRUE, std.math.maxInt(u64)));
+        if (fence_wait_ms) |ms| ms.* = @as(f32, @floatFromInt(timer.?.read())) / std.time.ns_per_ms;
 
         // Complete fallible command-buffer setup before acquiring a WSI
         // image. A failed setup must not leave an outstanding acquire signal.
