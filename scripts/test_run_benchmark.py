@@ -42,7 +42,7 @@ class BenchmarkOverwriteTest(unittest.TestCase):
 
 
 class BenchmarkComparisonTest(unittest.TestCase):
-    def test_gpu_regressions_require_comparable_timestamps(self):
+    def test_regressions_require_comparable_measurements(self):
         with tempfile.TemporaryDirectory() as tmp:
             baseline_file = Path(tmp) / "baseline.json"
             candidate_file = Path(tmp) / "result.json"
@@ -51,19 +51,22 @@ class BenchmarkComparisonTest(unittest.TestCase):
                 for preset in PRESETS
             }
             baseline = {"schema_version": SCHEMA_VERSION, "artifact_type": "benchmark-baseline", "results": matrix}
-            for labeled, samples, fps, draws, expected in [
-                (False, 2, 58, 4, None),
-                (False, 2, 20, 4, "FPS p1"),
-                (False, 2, 58, 8, "draw calls avg"),
-                (True, 0, 58, 4, None),
-                (True, 2, 58, 4, "GPU total avg"),
+            for fps_labeled, gpu_labeled, samples, fps, draws, expected in [
+                (False, False, 2, 20, 4, None),
+                (True, False, 2, 20, 4, "FPS p1"),
+                (False, False, 2, 20, 8, "draw calls avg"),
+                (True, True, 0, 58, 4, None),
+                (False, True, 2, 20, 4, "GPU total avg"),
             ]:
-                with self.subTest(labeled=labeled, samples=samples, fps=fps, draws=draws):
+                with self.subTest(fps_labeled=fps_labeled, gpu_labeled=gpu_labeled, samples=samples, fps=fps, draws=draws):
                     result = sample_result()
+                    result["frame_time_method"] = "uncapped-wall-clock"
                     result["gpu_ms"].update(total_method="frame-timestamps", completed_samples=samples, total={"avg": 16})
-                    baseline_gpu = matrix["low"]["stationary"]["gpu_ms"] = sample_result()["gpu_ms"]
-                    if labeled:
-                        baseline_gpu.update(total_method="frame-timestamps", completed_samples=2)
+                    reference = matrix["low"]["stationary"] = sample_result()
+                    if fps_labeled:
+                        reference["frame_time_method"] = result["frame_time_method"]
+                    if gpu_labeled:
+                        reference["gpu_ms"].update(total_method="frame-timestamps", completed_samples=2)
                     result["fps"]["p1"] = fps
                     result["draw_calls_avg"] = draws
                     baseline_file.write_text(json.dumps(baseline))
@@ -76,7 +79,9 @@ class BenchmarkComparisonTest(unittest.TestCase):
                     self.assertEqual(proc.returncode, int(expected is not None), proc.stderr)
                     if expected:
                         self.assertIn(f"failure threshold for {expected}", proc.stderr)
-                    if not labeled or not samples:
+                    if not fps_labeled:
+                        self.assertIn("Skipping FPS: frame time methods are unlabeled and uncapped-wall-clock.", proc.stdout)
+                    if not gpu_labeled or not samples:
                         self.assertIn("Skipping GPU total", proc.stdout)
 
 

@@ -35,10 +35,12 @@ python3 scripts/benchmark_baseline.py assemble --overwrite \
 `scripts/compare_benchmarks.sh` compares a result with the selected baseline
 preset and scenario. It warns at a 5% regression and fails at 10% for p1 FPS,
 average total GPU time, and average draw calls.
-The GPU check requires `gpu_ms.total_method: "frame-timestamps"` and at least
-one completed sample in both results. Older unlabeled results remain usable
-for FPS and draw calls. A successful hosted matrix includes a freshly assembled
-`benchmark-baseline.json` alongside its individual results.
+The relative FPS check requires `frame_time_method: "uncapped-wall-clock"` in
+both results. The GPU check independently requires `gpu_ms.total_method:
+"frame-timestamps"` and at least one completed sample in both results. Draw
+calls remain comparable with older unlabeled results. The hosted workflow
+uploads the `benchmark-baseline` artifact only after the full matrix and Vulkan
+validation pass. Raw scenario results and logs are uploaded separately.
 
 The harness enforces absolute preset limits for p1 FPS, worst frame time, draw
 calls, vertices, and GPU resource memory before writing a successful result.

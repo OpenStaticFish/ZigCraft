@@ -171,6 +171,7 @@ pub const BenchmarkResults = struct {
     gpu_memory_mb_max: f64,
     frames: u32,
     duration_s: f32,
+    frame_time_method: []const u8 = "uncapped-wall-clock",
     fps: Summary,
     frame_ms: Summary,
     max_frame_ms: f64,

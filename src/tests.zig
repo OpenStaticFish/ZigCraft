@@ -61,6 +61,7 @@ test "benchmark FPS includes stalls longer than the simulation delta limit" {
 
     const results = try runner.makeResults();
     try std.testing.expect(runner.isComplete());
+    try std.testing.expectEqualStrings("uncapped-wall-clock", results.frame_time_method);
     try std.testing.expectEqual(@as(f64, 2), results.fps.avg);
     try std.testing.expectEqual(@as(f64, 750), results.max_frame_ms);
     try std.testing.expectEqual(@as(f64, 225), results.cpu_phase_ms_avg.fence_wait_within_begin_frame);

@@ -55,6 +55,7 @@ jobs:
         uses: ./.github/actions/setup-lavapipe
 
       - name: Run benchmark suite
+        id: suite
         uses: ./.github/actions/run-with-log
         with:
           name: Benchmark
@@ -76,21 +77,35 @@ jobs:
           ZIGCRAFT_BENCHMARK_GPU_ADAPTER: Mesa Lavapipe
           BENCHMARK_DURATION: ${{ inputs.duration || '60' }}
 
-      - name: Validate benchmark results
-        run: |
-          python3 scripts/benchmark_baseline.py assemble --output benchmark-baseline.json benchmark-results/*/*.json
-
       - name: Stop headless Wayland compositor
         if: always()
         uses: ./.github/actions/stop-weston
 
       - name: Reject Vulkan validation errors in benchmark log
-        if: ${{ !cancelled() && hashFiles('benchmark.log') != '' }}
+        id: validation
+        if: ${{ !cancelled() && steps.suite.outcome != 'skipped' }}
         run: |
-          if rg -n -i 'vuid-|validation.*(error|failed)|(error|failed).*validation' benchmark.log; then
+          test -s benchmark.log
+          if grep -Ein 'vuid-|validation.*(error|failed)|(error|failed).*validation' benchmark.log; then
             printf 'Vulkan validation errors were reported during the benchmark.\n' >&2
             exit 1
+          else
+            test "$?" -eq 1
           fi
+
+      - name: Assemble validated benchmark baseline
+        if: ${{ success() && steps.suite.outcome == 'success' && steps.validation.outcome == 'success' }}
+        id: baseline
+        run: python3 scripts/benchmark_baseline.py assemble --output benchmark-baseline.json benchmark-results/*/*.json
+
+      - name: Upload validated benchmark baseline
+        if: ${{ steps.baseline.outcome == 'success' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: benchmark-baseline
+          path: benchmark-baseline.json
+          if-no-files-found: error
+          retention-days: 30
 
       - name: Install Bencher CLI
         if: env.BENCHER_API_TOKEN != '' && env.BENCHER_PROJECT != ''
@@ -120,7 +135,6 @@ jobs:
           name: benchmark-results
           path: |
             benchmark-results
-            benchmark-baseline.json
             benchmark.log
             weston.log
           retention-days: 30
