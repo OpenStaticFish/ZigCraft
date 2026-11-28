@@ -840,7 +840,37 @@ test "smoke test: launch, generate, render, exit" {
             }
         }
         try @import("integration_taa_pixels.zig").check(app.render_system.getRHI(), vulkan);
-        try @import("integration_reflection_pixels.zig").check(app.render_system.getRHI(), vulkan);
+        try @import("integration_reflection_pixels.zig").check(app.render_system, vulkan);
+        if (vulkan.timing.query_pool != null) {
+            // Start at the fixed 75% scale from the pixel fixture. Retire
+            // enough real GPU frames to fill the controller's warmup window.
+            const timing = app.render_system.getRHI().timing();
+            const was_enabled = timing.isTimingEnabled();
+            defer timing.setTimingEnabled(was_enabled);
+            timing.setTimingEnabled(false);
+            quality.setDynamicResolution(true, 0.75, 1, 1);
+            const first_submission = vulkan.runtime.frame_index;
+            var completed: usize = 0;
+            for (0..rhi.rhi.MAX_FRAMES_IN_FLIGHT + 5) |_| {
+                try testing.expect(try render.beginFrame());
+                errdefer render.abortFrame();
+                const sample = timing.getTimingResults();
+                if (sample.completed_frame_index) |index| {
+                    if (index >= first_submission) {
+                        try testing.expect(sample.total_gpu_ms > 0);
+                        try testing.expectEqual(@as(f32, 0), sample.sky_pass_ms);
+                        completed += 1;
+                    }
+                }
+                timing.beginPassTiming("SkyPass");
+                render.beginMainPass();
+                render.endMainPass();
+                timing.endPassTiming("SkyPass");
+                try render.endFrame();
+            }
+            try testing.expectEqual(@as(usize, 5), completed);
+            try testing.expect(quality.getResolutionScale() > 0.75);
+        }
         quality.setDynamicResolution(false, 0.5, 1, 60);
         quality.setBloom(original_bloom);
         try testing.expect(try render.beginFrame());

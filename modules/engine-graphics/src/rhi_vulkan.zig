@@ -18,7 +18,6 @@ const water_bridge = @import("vulkan/rhi_water_bridge.zig");
 const native_access = @import("vulkan/rhi_native_access.zig");
 const render_state = @import("vulkan/rhi_render_state.zig");
 const init_deinit = @import("vulkan/rhi_init_deinit.zig");
-const rhi_timing = @import("vulkan/rhi_timing.zig");
 const screenshot = @import("vulkan/screenshot.zig");
 const Utils = @import("vulkan/utils.zig");
 const CullingSystem = @import("vulkan/culling_system.zig").CullingSystem;
@@ -27,8 +26,6 @@ const build_options = @import("engine_graphics_options");
 const imgui_c = if (build_options.imgui) @cImport({
     @cInclude("cimgui_backend.h");
 }) else struct {};
-
-const QUERY_COUNT_PER_FRAME = rhi_timing.QUERY_COUNT_PER_FRAME;
 
 const VulkanContext = @import("vulkan/rhi_context_types.zig").VulkanContext;
 
@@ -122,13 +119,7 @@ fn beginFrame(ctx_ptr: *anyopaque) anyerror!bool {
         const gpu_frame_ms = if (ctx.timing.timing_results.completed_frame_index != null) ctx.timing.timing_results.total_gpu_ms else null;
         ctx.dynamic_resolution.update(gpu_frame_ms);
 
-        const current_frame = ctx.frames.current_frame;
-        const command_buffer = ctx.frames.command_buffers[current_frame];
-        if (ctx.timing.query_pool != null) {
-            rhi_timing.resetFrameTiming(ctx, current_frame);
-            c.vkCmdResetQueryPool(command_buffer, ctx.timing.query_pool, @intCast(current_frame * QUERY_COUNT_PER_FRAME), QUERY_COUNT_PER_FRAME);
-            rhi_timing.beginPassTiming(ctx, "Frame");
-        }
+        timing.beginFrameTiming(ctx);
     }
 
     ctx.resources.setCurrentFrame(ctx.frames.current_frame);
@@ -152,7 +143,7 @@ fn abortFrame(ctx_ptr: *anyopaque) void {
     // vkDeviceWaitIdle only covers submitted work and cannot make references in
     // an unsubmitted recording command buffer safe to destroy.
     ctx.resources.abortCurrentFrame();
-    rhi_timing.resetFrameTiming(ctx, ctx.frames.current_frame);
+    timing.resetFrameTiming(ctx, ctx.frames.current_frame);
     ctx.frames.abortFrame(&ctx.swapchain);
     ctx.velocity.pending_camera = null;
     ctx.depth_pyramid.recorded = false;

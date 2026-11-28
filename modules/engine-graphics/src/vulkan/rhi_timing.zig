@@ -28,7 +28,6 @@ pub const PASS_COUNT = std.meta.fields(GpuPass).len;
 pub const QUERY_COUNT_PER_FRAME = PASS_COUNT * 2;
 
 fn mapPassName(name: []const u8) ?GpuPass {
-    if (std.mem.eql(u8, name, "Frame")) return .frame;
     if (std.mem.eql(u8, name, "ShadowPass0")) return .shadow_0;
     if (std.mem.eql(u8, name, "ShadowPass1")) return .shadow_1;
     if (std.mem.eql(u8, name, "ShadowPass2")) return .shadow_2;
@@ -50,10 +49,26 @@ fn mapPassName(name: []const u8) ?GpuPass {
     return null;
 }
 
-pub fn beginPassTiming(ctx: anytype, pass_name: []const u8) void {
-    if (!ctx.timing.timing_enabled or ctx.timing.query_pool == null) return;
+pub fn beginFrameTiming(ctx: anytype) void {
+    const frame = ctx.frames.current_frame;
+    resetFrameTiming(ctx, frame);
+    if (ctx.timing.query_pool == null) return;
+    // Latch diagnostic timing for this recording: UI settings can change
+    // between beginFrame and submission, including in the middle of a pass.
+    ctx.timing.record_passes = ctx.timing.timing_enabled;
+    const adaptive = ctx.dynamic_resolution.enabled and ctx.dynamic_resolution.min_scale != ctx.dynamic_resolution.max_scale;
+    if (!ctx.timing.record_passes and !adaptive) return;
+    const count: u32 = if (ctx.timing.record_passes) QUERY_COUNT_PER_FRAME else 2;
+    c.vkCmdResetQueryPool(ctx.frames.command_buffers[frame], ctx.timing.query_pool, @intCast(frame * QUERY_COUNT_PER_FRAME), count);
+    beginQuery(ctx, .frame);
+}
 
-    const pass = mapPassName(pass_name) orelse return;
+pub fn beginPassTiming(ctx: anytype, pass_name: []const u8) void {
+    if (!ctx.timing.record_passes) return;
+    beginQuery(ctx, mapPassName(pass_name) orelse return);
+}
+
+fn beginQuery(ctx: anytype, pass: GpuPass) void {
     const cmd = ctx.frames.command_buffers[ctx.frames.current_frame];
     if (cmd == null) return;
 
@@ -63,9 +78,15 @@ pub fn beginPassTiming(ctx: anytype, pass_name: []const u8) void {
 }
 
 pub fn endPassTiming(ctx: anytype, pass_name: []const u8) void {
-    if (!ctx.timing.timing_enabled or ctx.timing.query_pool == null) return;
+    if (!ctx.timing.record_passes) return;
+    endQuery(ctx, mapPassName(pass_name) orelse return);
+}
 
-    const pass = mapPassName(pass_name) orelse return;
+pub fn endFrameTiming(ctx: anytype) void {
+    endQuery(ctx, .frame);
+}
+
+fn endQuery(ctx: anytype, pass: GpuPass) void {
     if (!ctx.timing.pass_written[ctx.frames.current_frame][@intFromEnum(pass)]) return;
     const cmd = ctx.frames.command_buffers[ctx.frames.current_frame];
     if (cmd == null) return;
@@ -75,6 +96,7 @@ pub fn endPassTiming(ctx: anytype, pass_name: []const u8) void {
 }
 
 pub fn resetFrameTiming(ctx: anytype, frame: usize) void {
+    ctx.timing.record_passes = false;
     ctx.timing.pass_written[frame] = .{false} ** PASS_COUNT;
 }
 
@@ -103,7 +125,7 @@ pub fn processTimingResults(ctx: anytype) void {
     // Never count the previous readback again when this slot has no queries
     // or any of its timestamps is unavailable.
     ctx.timing.timing_results.completed_frame_index = null;
-    if (!ctx.timing.timing_enabled or ctx.timing.query_pool == null) return;
+    if (ctx.timing.query_pool == null) return;
     if (ctx.runtime.frame_index < rhi.MAX_FRAMES_IN_FLIGHT) return;
 
     const frame = ctx.frames.current_frame;

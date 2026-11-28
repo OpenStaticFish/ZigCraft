@@ -204,6 +204,7 @@ const RuntimeState = struct {
 const TimingState = struct {
     query_pool: c.VkQueryPool = null,
     timing_enabled: bool = true,
+    record_passes: bool = false,
     timing_results: rhi.GpuTimingResults = undefined,
     pass_written: [MAX_FRAMES_IN_FLIGHT][rhi_timing.PASS_COUNT]bool = .{.{false} ** rhi_timing.PASS_COUNT} ** MAX_FRAMES_IN_FLIGHT,
 };

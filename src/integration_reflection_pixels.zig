@@ -7,7 +7,44 @@ const math = @import("engine-math");
 const graphics = @import("engine-graphics");
 const projectFluidBounds = @import("world-runtime").world_renderer.projectFluidBounds;
 
-pub fn check(gpu: *rhi.RHI, vk: *graphics.VulkanContext) !void {
+const ReflectionScene = struct {
+    const Mode = enum { full, scissored, clear_only };
+    mode: Mode,
+    box: math.AABB,
+    render: rhi.RenderContext,
+    vertices: rhi.BufferHandle,
+    bounds_matrix: ?math.Mat4 = null,
+
+    const vtable = rhi.IWorldRenderView.VTable{
+        .render = unreachableDraw,
+        .renderFluid = unreachableDraw,
+        .renderOpaque = drawReflection,
+        .fluidReflectionBounds = bounds,
+    };
+
+    fn unreachableDraw(_: *anyopaque, _: math.Mat4, _: math.Vec3) void {
+        unreachable;
+    }
+
+    fn drawReflection(ptr: *anyopaque, _: math.Mat4, _: math.Vec3) void {
+        const self: *ReflectionScene = @ptrCast(@alignCast(ptr));
+        self.render.setModelMatrix(.identity, .one);
+        self.render.draw(self.vertices, 6, .triangles);
+    }
+
+    fn bounds(ptr: *anyopaque, vp: math.Mat4, _: math.Vec3) ?rhi.UVRect {
+        const self: *ReflectionScene = @ptrCast(@alignCast(ptr));
+        self.bounds_matrix = vp;
+        return switch (self.mode) {
+            .full => .full,
+            .clear_only => null,
+            .scissored => projectFluidBounds(vp, math.Frustum.fromViewProj(vp), self.box),
+        };
+    }
+};
+
+pub fn check(system: *graphics.RenderSystem, vk: *graphics.VulkanContext) !void {
+    const gpu = system.getRHI();
     const display = vk.swapchain.getExtent();
     const width: f32 = @floatFromInt(display.width);
     const height: f32 = @floatFromInt(display.height);
@@ -48,7 +85,8 @@ pub fn check(gpu: *rhi.RHI, vk: *graphics.VulkanContext) !void {
     defer testing.allocator.free(path);
     var full: ?[]u8 = null;
     defer if (full) |bytes| testing.allocator.free(bytes);
-    for ([_]?rhi.UVRect{ .full, region, null }) |bounds| {
+    var reflection = graphics.render_graph.WaterReflectionPass.init(system.getRenderGraph().materials());
+    for ([_]ReflectionScene.Mode{ .full, .scissored, .clear_only }) |mode| {
         try testing.expect(try render.beginFrame());
         errdefer render.abortFrame();
         try testing.expectEqual(@round(width * 0.75), @as(f32, @floatFromInt(vk.dynamic_resolution.getRenderExtent().width)));
@@ -59,10 +97,24 @@ pub fn check(gpu: *rhi.RHI, vk: *graphics.VulkanContext) !void {
         try render.updateGlobalUniforms(uniforms, .{ .view_proj = vp });
         render.beginGPass();
         render.endGPass();
-        water.beginReflectionRegion(bounds orelse .full);
+        var fixture = ReflectionScene{ .mode = mode, .box = box, .render = render, .vertices = buffer };
+        // Populate only the dependencies consumed by the reflection graph pass.
+        var scene: graphics.SceneContext = undefined;
+        scene.camera = &camera;
+        scene.aspect = aspect;
+        scene.taa_enabled = true;
+        scene.projection = vp;
+        scene.view_proj = vp;
+        scene.world = .{ .ptr = &fixture, .vtable = &ReflectionScene.vtable };
+        scene.water_ctx = water;
+        scene.render_ctx = render;
+        scene.timing = gpu.timing();
+        scene.env_map_handle = if (system.env_map) |env| env.handle else 0;
+        scene.lpv_textures = .{};
+        try reflection.pass().execute(scene);
+        const uploaded: *const math.Mat4 = @ptrCast(@alignCast(vk.descriptors.global_ubos_mapped[vk.frames.current_frame].?));
+        try testing.expectEqual(uploaded.*, fixture.bounds_matrix.?);
         render.setModelMatrix(.identity, .one);
-        if (bounds != null) render.draw(buffer, 6, .triangles);
-        water.endReflectionPass();
         render.beginMainPass();
         try testing.expect(render.beginWaterDraw(water.getReflectionTextureHandle(), water.getSceneDepthTextureHandle()));
         render.drawOffset(buffer, 6, .triangles, 6 * @sizeOf(rhi.Vertex));
@@ -74,7 +126,7 @@ pub fn check(gpu: *rhi.RHI, vk: *graphics.VulkanContext) !void {
         if (full) |reference| {
             defer testing.allocator.free(png);
             // The clear-only control must differ, so this cannot pass on blank water.
-            try testing.expectEqual(bounds != null, std.mem.eql(u8, reference, png));
+            try testing.expectEqual(mode == .scissored, std.mem.eql(u8, reference, png));
         } else full = png;
     }
 }
