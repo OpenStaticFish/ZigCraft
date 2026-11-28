@@ -79,7 +79,6 @@ pub fn recreateSwapchainInternal(ctx: anytype) !void {
     lifecycle.destroyBloomResources(ctx);
     lifecycle.destroyPostProcessResources(ctx);
     lifecycle.destroyGPassResources(ctx);
-    lifecycle.destroyUpscaleResources(ctx);
 
     ctx.runtime.main_pass_active = false;
     ctx.shadow_system.pass_active = false;
@@ -146,10 +145,6 @@ pub fn recreateSwapchainInternal(ctx: anytype) !void {
         return handleSwapchainRecreateError(ctx, "Bloom resources", err);
     };
     setup.updatePostProcessDescriptorsWithBloom(ctx);
-
-    setup.createUpscaleResources(ctx) catch |err| {
-        return handleSwapchainRecreateError(ctx, "upscale resources", err);
-    };
 
     ctx.dynamic_resolution.setSwapchainExtent(ctx.swapchain.getExtent());
 

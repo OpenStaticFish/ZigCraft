@@ -807,13 +807,10 @@ test "smoke test: launch, generate, render, exit" {
             if (mode.samples > vulkan.vulkan_device.max_msaa_samples) continue;
             quality.setMSAA(mode.samples);
             quality.setDynamicResolution(mode.scale < 1, mode.scale, mode.scale, 60);
-            // Start at the requested scale, without waiting for the rolling timer.
-            vulkan.dynamic_resolution.current_scale = mode.scale;
             for (0..4) |frame| {
                 if (!try render.beginFrame()) return error.TaaFrameSkipped;
                 errdefer render.abortFrame();
                 try testing.expectEqual(mode.scale < 1, vulkan.dynamic_resolution.isActive());
-                if (mode.scale < 1) try testing.expect(vulkan.dynamic_resolution.upscale_image != null);
                 const write_index = vulkan.taa.history_index;
                 const had_history = vulkan.taa.history_valid;
                 const x: f32 = @floatFromInt(frame + 1);
@@ -842,15 +839,14 @@ test "smoke test: launch, generate, render, exit" {
                 try testing.expect(write_index != vulkan.taa.history_index);
             }
         }
+        try @import("integration_taa_pixels.zig").check(app.render_system.getRHI(), vulkan);
         quality.setDynamicResolution(false, 0.5, 1, 60);
         quality.setBloom(original_bloom);
         try testing.expect(try render.beginFrame());
         render.computeTAA();
-        const history_valid_without_gpass = vulkan.taa.history_valid;
-        const taa_ran_without_gpass = vulkan.taa.ran_this_frame;
-        render.abortFrame();
-        try testing.expect(!history_valid_without_gpass);
-        try testing.expect(!taa_ran_without_gpass);
+        try testing.expect(!vulkan.taa.ran_this_frame);
+        try render.endFrame();
+        try testing.expect(!vulkan.taa.history_valid);
         vulkan.taa.enabled = original_taa;
         quality.setMSAA(original_samples);
         if (!try render.beginFrame()) return error.MsaaRestoreFrameSkipped;

@@ -385,9 +385,7 @@ pub fn beginPostProcessPassInternal(ctx: anytype) void {
 
         var source_view = ctx.hdr.hdr_view;
         var source_sampler = ctx.post_process.sampler;
-        if (ctx.dynamic_resolution.isActive() and ctx.taa.ran_this_frame and ctx.dynamic_resolution.upscale_view != null) {
-            source_view = ctx.dynamic_resolution.upscale_view;
-        } else if (ctx.taa.ran_this_frame and ctx.taa.output_texture != 0) {
+        if (ctx.taa.ran_this_frame and ctx.taa.output_texture != 0) {
             if (ctx.resources.textures.get(ctx.taa.output_texture)) |tex| {
                 source_view = tex.view;
                 source_sampler = tex.sampler;
@@ -397,7 +395,9 @@ pub fn beginPostProcessPassInternal(ctx: anytype) void {
 
         c.vkCmdBindDescriptorSets(command_buffer, c.VK_PIPELINE_BIND_POINT_GRAPHICS, ctx.post_process.pipeline_layout, 0, 1, &pp_ds, 0, null);
 
+        const extent = ctx.dynamic_resolution.getRenderExtent();
         const push = PostProcessPushConstants{
+            .source_extent = .{ @floatFromInt(extent.width), @floatFromInt(extent.height) },
             .bloom_enabled = if (ctx.bloom.enabled) 1.0 else 0.0,
             .bloom_intensity = ctx.bloom.intensity,
             .vignette_intensity = if (ctx.post_process_state.vignette_enabled) ctx.post_process_state.vignette_intensity else 0.0,
@@ -524,7 +524,7 @@ pub fn endFrame(ctx: anytype) !void {
     if (transfer_cb != null) ctx.resources.submitted_transfer_fence = frame_fence;
     if (ctx.velocity.pending_camera) |camera| ctx.velocity.submitted_camera = camera;
     ctx.velocity.pending_camera = null;
-    ctx.taa.commitFrame();
+    ctx.taa.commitFrame(ctx.dynamic_resolution.getRenderExtent());
     if (ctx.depth_pyramid.recorded) {
         ctx.depth_pyramid.pyramid_layout = c.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         ctx.depth_pyramid.recorded = false;

@@ -2,7 +2,6 @@ const std = @import("std");
 const c = @import("c").c;
 
 const ROLLING_WINDOW_SIZE = 8;
-const ACTIVE_THRESHOLD = 0.999;
 
 pub const DynamicResolutionState = struct {
     enabled: bool = false,
@@ -18,11 +17,6 @@ pub const DynamicResolutionState = struct {
     frame_time_count: usize = 0,
     rolling_avg_ms: f32 = 0.0,
 
-    upscale_image: c.VkImage = null,
-    upscale_memory: c.VkDeviceMemory = null,
-    upscale_view: c.VkImageView = null,
-    upscale_extent: c.VkExtent2D = .{ .width = 0, .height = 0 },
-
     pub fn update(self: *DynamicResolutionState, gpu_time_ms: f32) void {
         if (!self.enabled) {
             self.current_scale = 1.0;
@@ -32,6 +26,7 @@ pub const DynamicResolutionState = struct {
 
         const min_scale = @min(self.min_scale, self.max_scale);
         const max_scale = @max(self.min_scale, self.max_scale);
+        self.current_scale = std.math.clamp(self.current_scale, min_scale, max_scale);
 
         self.frame_times[self.frame_time_index] = gpu_time_ms;
         self.frame_time_index = (self.frame_time_index + 1) % ROLLING_WINDOW_SIZE;
@@ -87,14 +82,11 @@ pub const DynamicResolutionState = struct {
     }
 
     pub fn isActive(self: *const DynamicResolutionState) bool {
-        return self.enabled and self.current_scale < ACTIVE_THRESHOLD;
+        return !std.meta.eql(self.render_extent, self.swapchain_extent);
     }
 
     pub fn getRenderExtent(self: *const DynamicResolutionState) c.VkExtent2D {
-        if (self.enabled) {
-            return self.render_extent;
-        }
-        return self.swapchain_extent;
+        return self.render_extent;
     }
 };
 

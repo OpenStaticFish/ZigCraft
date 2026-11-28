@@ -13,9 +13,13 @@ pub const PostProcessPushConstants = extern struct {
     film_grain_intensity: f32,
     color_grading_enabled: f32, // 0.0 = disabled, 1.0 = enabled
     color_grading_intensity: f32, // LUT blend intensity (0.0 = original, 1.0 = full LUT)
-    _pad0: f32 = 0.0,
-    _pad1: f32 = 0.0,
+    source_extent: [2]f32,
 };
+
+comptime {
+    std.debug.assert(@offsetOf(PostProcessPushConstants, "source_extent") == 24);
+    std.debug.assert(@sizeOf(PostProcessPushConstants) == 32);
+}
 
 pub const PostProcessSystem = struct {
     pipeline: c.VkPipeline = null,
