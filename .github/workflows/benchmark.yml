@@ -8,9 +8,16 @@ on:
         type: string
         required: false
         default: "60"
+      runner:
+        description: Lavapipe runner class (separate performance testbeds)
+        type: choice
+        default: blacksmith-2vcpu-ubuntu-2404
+        options:
+          - blacksmith-2vcpu-ubuntu-2404
+          - blacksmith-16vcpu-ubuntu-2404
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.runner }}
   cancel-in-progress: true
 
 env:
@@ -24,7 +31,11 @@ jobs:
   benchmark:
     permissions:
       contents: read
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    strategy:
+      matrix:
+        runner:
+          - ${{ inputs.runner == 'blacksmith-16vcpu-ubuntu-2404' && 'blacksmith-16vcpu-ubuntu-2404' || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -61,7 +72,7 @@ jobs:
           SDL_AUDIODRIVER: dummy
           ZIGCRAFT_SAFE_MODE: "1"
           ZIGCRAFT_BENCHMARK_EVIDENCE: "1"
-          ZIGCRAFT_BENCHMARK_RUNNER: blacksmith-2vcpu-ubuntu-2404
+          ZIGCRAFT_BENCHMARK_RUNNER: ${{ matrix.runner }}
           ZIGCRAFT_BENCHMARK_GPU_ADAPTER: Mesa Lavapipe
           BENCHMARK_DURATION: ${{ inputs.duration || '60' }}
 
@@ -91,12 +102,13 @@ jobs:
         if: env.BENCHER_API_TOKEN != '' && env.BENCHER_PROJECT != ''
         env:
           BENCHER_BRANCH: ${{ github.ref_name }}
+          BENCHER_TESTBED: ${{ matrix.runner == 'blacksmith-16vcpu-ubuntu-2404' && 'blacksmith-16vcpu-lavapipe' || 'github-actions-lavapipe' }}
         run: |
           for preset in low medium high; do for scenario in stationary traversal rapid-turn teleport-eviction; do
             bencher run \
               --project "$BENCHER_PROJECT" \
               --branch "$BENCHER_BRANCH" \
-              --testbed "github-actions-lavapipe" \
+              --testbed "$BENCHER_TESTBED" \
               --token "$BENCHER_API_TOKEN" \
               --adapter json \
               --err \

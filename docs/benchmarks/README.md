@@ -42,6 +42,9 @@ An SLO breach exits nonzero and writes `<scenario>.json.slo-failure.json` for
 diagnosis. This artifact cannot be used as a successful result or baseline.
 The hosted matrix uses `--keep-going` to collect all scenarios and fails the
 job if any scenario fails.
+The manual workflow defaults to the original 2-vCPU runner. The optional
+16-vCPU runner runs the same workload, records its own runner class and
+publishes to a separate Bencher testbed. Compare revisions on the same class.
 `cpu_phase_ms_avg` breaks down host wall time (the fence wait is included in
 `begin_frame`). `gpu_ms.total` measures the enclosing GPU frame. Individual
 pass intervals can overlap or include earlier queued work, so they should not
