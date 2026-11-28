@@ -71,6 +71,40 @@ pub fn hasMdiCapacity(instance_count: usize, command_count: usize, additional_co
     return instance_count < MAX_MDI_CHUNKS and command_count <= MAX_MDI_CHUNKS * 3 and additional_commands <= MAX_MDI_CHUNKS * 3 - command_count;
 }
 
+fn projectFluidBounds(view_proj: Mat4, frustum: Frustum, box: math.AABB) ?rhi_mod.UVRect {
+    if (!frustum.intersectsAABB(box)) return null;
+    var rect = rhi_mod.UVRect{ .u0 = 1, .v0 = 1, .u1 = 0, .v1 = 0 };
+    // With positive w, each projected extremum of a box is at a corner.
+    // If a visible box straddles the eye, use the full target.
+    for ([2]f32{ box.min.x, box.max.x }) |x| {
+        for ([2]f32{ box.min.y, box.max.y }) |y| {
+            for ([2]f32{ box.min.z, box.max.z }) |z| {
+                const m = &view_proj.data;
+                const w = m[0][3] * x + m[1][3] * y + m[2][3] * z + m[3][3];
+                if (w <= 0.0001) return .full;
+                const ndc = view_proj.transformPoint(Vec3.init(x, y, z));
+                // water.vert's clip-space Y flip is inverted by water.frag.
+                const u = std.math.clamp(ndc.x * 0.5 + 0.5, 0, 1);
+                const v = std.math.clamp(ndc.y * 0.5 + 0.5, 0, 1);
+                rect.u0 = @min(rect.u0, u);
+                rect.v0 = @min(rect.v0, v);
+                rect.u1 = @max(rect.u1, u);
+                rect.v1 = @max(rect.v1, v);
+            }
+        }
+    }
+    return rect;
+}
+
+test "water projects into reflected texture coordinates and falls back across the eye" {
+    const frustum = Frustum.fromViewProj(Mat4.identity);
+    const box = math.AABB.init(Vec3.init(-0.5, 0, 0), Vec3.init(0, 0.5, 1));
+    try std.testing.expectEqual(rhi_mod.UVRect{ .u0 = 0.25, .v0 = 0.5, .u1 = 0.5, .v1 = 0.75 }, projectFluidBounds(Mat4.identity, frustum, box).?);
+    try std.testing.expect(projectFluidBounds(Mat4.identity, frustum, box.translate(Vec3.init(2, 0, 0))) == null);
+    const proj = Mat4.perspectiveReverseZ(std.math.pi / 2.0, 1, 0.1, 100);
+    try std.testing.expectEqual(rhi_mod.UVRect.full, projectFluidBounds(proj, Frustum.fromViewProj(proj), box.translate(Vec3.init(0, 0, -0.5))).?);
+}
+
 pub const RenderStats = struct {
     chunks_total: u32 = 0,
     chunks_rendered: u32 = 0,
@@ -475,6 +509,35 @@ pub const WorldRenderer = struct {
         }
 
         self.drawGuaranteedNearChunks(@intCast(pc_x), @intCast(pc_z), r_dist, camera_pos, layer);
+    }
+
+    pub fn fluidReflectionBounds(self: *WorldRenderer, view_proj: Mat4, camera_pos: Vec3, render_distance: i32) ?rhi_mod.UVRect {
+        if (!std.math.isFinite(camera_pos.x) or !std.math.isFinite(camera_pos.z)) return null;
+        const pc = worldToChunkFromFloat(camera_pos.x, camera_pos.z);
+        const frustum = Frustum.fromViewProj(view_proj);
+        var result: ?rhi_mod.UVRect = null;
+        self.storage.chunks_mutex.lockShared();
+        defer self.storage.chunks_mutex.unlockShared();
+        var iter = self.storage.iteratorUnsafe();
+        while (iter.next()) |entry| {
+            const key = entry.key_ptr.*;
+            if (!isWithinChunkRenderRadius(key.x, key.z, pc.chunk_x, pc.chunk_z, render_distance)) continue;
+            const mesh = &entry.value_ptr.*.render.mesh;
+            if (mesh.fluid_allocation == null) continue;
+            const bounds = mesh.fluid_bounds orelse return .full;
+            const origin = Vec3.init(@floatFromInt(key.x * CHUNK_SIZE_X), 0, @floatFromInt(key.z * CHUNK_SIZE_Z)).sub(camera_pos);
+            const min = origin.add(Vec3.init(bounds.min[0], bounds.min[1], bounds.min[2]));
+            const max = origin.add(Vec3.init(bounds.max[0], bounds.max[1], bounds.max[2]));
+            const rect = projectFluidBounds(view_proj, frustum, .{ .min = min, .max = max }) orelse continue;
+            if (result) |*total| {
+                total.u0 = @min(total.u0, rect.u0);
+                total.v0 = @min(total.v0, rect.v0);
+                total.u1 = @max(total.u1, rect.u1);
+                total.v1 = @max(total.v1, rect.v1);
+            } else result = rect;
+            if (std.meta.eql(result.?, rhi_mod.UVRect.full)) break;
+        }
+        return result;
     }
 
     fn drawChunkDirect(self: *WorldRenderer, data: *ChunkData, model: Mat4, layer: RenderLayer, count_vertices: bool) u64 {

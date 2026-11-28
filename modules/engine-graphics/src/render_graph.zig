@@ -120,10 +120,16 @@ pub const IRenderPass = struct {
     pub const VTable = struct {
         name: []const u8,
         needs_main_pass: bool,
+        enabled: ?*const fn (ptr: *anyopaque, ctx: SceneContext) bool = null,
         execute: *const fn (ptr: *anyopaque, ctx: SceneContext) anyerror!void,
     };
 
     pub fn execute(self: IRenderPass, ctx: SceneContext) !void {
+        if (self.vtable.enabled) |enabled| {
+            if (!enabled(self.ptr, ctx)) return;
+        }
+        ctx.timing.beginPassTiming(self.name());
+        defer ctx.timing.endPassTiming(self.name());
         try self.vtable.execute(self.ptr, ctx);
     }
 
@@ -199,10 +205,7 @@ pub const RenderGraph = struct {
         for (self.passes.items) |pass| {
             updateMainPassState(ctx, pass, &main_pass_started);
 
-            const pass_name = pass.name();
-            ctx.timing.beginPassTiming(pass_name);
             try pass.execute(ctx);
-            ctx.timing.endPassTiming(pass_name);
         }
 
         if (main_pass_started) {
@@ -239,10 +242,10 @@ pub const ShadowPass = struct {
     }
 
     const VTABLES = [_]IRenderPass.VTable{
-        .{ .name = "ShadowPass0", .needs_main_pass = false, .execute = execute },
-        .{ .name = "ShadowPass1", .needs_main_pass = false, .execute = execute },
-        .{ .name = "ShadowPass2", .needs_main_pass = false, .execute = execute },
-        .{ .name = "ShadowPass3", .needs_main_pass = false, .execute = execute },
+        .{ .name = "ShadowPass0", .needs_main_pass = false, .enabled = isEnabled, .execute = execute },
+        .{ .name = "ShadowPass1", .needs_main_pass = false, .enabled = isEnabled, .execute = execute },
+        .{ .name = "ShadowPass2", .needs_main_pass = false, .enabled = isEnabled, .execute = execute },
+        .{ .name = "ShadowPass3", .needs_main_pass = false, .enabled = isEnabled, .execute = execute },
     };
 
     pub fn pass(self: *ShadowPass) IRenderPass {
@@ -252,11 +255,15 @@ pub const ShadowPass = struct {
         };
     }
 
+    fn isEnabled(ptr: *anyopaque, ctx: SceneContext) bool {
+        const self: *ShadowPass = @ptrCast(@alignCast(ptr));
+        return self.enabled and ctx.shadow_draw_enabled;
+    }
+
     fn execute(ptr: *anyopaque, ctx: SceneContext) anyerror!void {
         const self: *ShadowPass = @ptrCast(@alignCast(ptr));
         // Runtime verification to ensuring pointer safety in debug mode
         std.debug.assert(self.cascade_index < rhi_pkg.SHADOW_CASCADE_COUNT);
-        if (!self.enabled or !ctx.shadow_draw_enabled) return;
 
         const cascade_idx = self.cascade_index;
         const shadow_resolution = ctx.shadow_ctx.getResolution();
@@ -327,6 +334,7 @@ pub const GPass = struct {
 
     const VTABLE = IRenderPass.VTable{
         .name = "GPass",
+        .enabled = isEnabled,
         .needs_main_pass = false,
         .execute = execute,
     };
@@ -337,10 +345,13 @@ pub const GPass = struct {
         };
     }
 
+    fn isEnabled(ptr: *anyopaque, ctx: SceneContext) bool {
+        const self: *GPass = @ptrCast(@alignCast(ptr));
+        return self.enabled and (ctx.ssao_enabled or ctx.taa_enabled);
+    }
+
     fn execute(ptr: *anyopaque, ctx: SceneContext) anyerror!void {
         const self: *GPass = @ptrCast(@alignCast(ptr));
-        if (!self.enabled or (!ctx.ssao_enabled and !ctx.taa_enabled)) return;
-
         ctx.render_ctx.beginGPass();
         const atlas = self.material_system.getAtlasHandles(ctx.env_map_handle);
         ctx.render_ctx.bindTexture(atlas.diffuse, 1);
@@ -355,6 +366,7 @@ pub const SSAOPass = struct {
 
     const VTABLE = IRenderPass.VTable{
         .name = "SSAOPass",
+        .enabled = isEnabled,
         .needs_main_pass = false,
         .execute = execute,
     };
@@ -365,9 +377,12 @@ pub const SSAOPass = struct {
         };
     }
 
-    fn execute(ptr: *anyopaque, ctx: SceneContext) anyerror!void {
+    fn isEnabled(ptr: *anyopaque, ctx: SceneContext) bool {
         const self: *SSAOPass = @ptrCast(@alignCast(ptr));
-        if (!self.enabled or !ctx.ssao_enabled) return;
+        return self.enabled and ctx.ssao_enabled;
+    }
+
+    fn execute(_: *anyopaque, ctx: SceneContext) anyerror!void {
         const proj = ctx.camera.getJitteredProjectionMatrixReverseZ(ctx.aspect, ctx.viewport_width, ctx.viewport_height, ctx.taa_enabled);
         const inv_proj = proj.inverse();
         ctx.ssao_ctx.compute(proj, inv_proj);
@@ -404,6 +419,7 @@ pub const SkyPass = struct {
 pub const CloudPass = struct {
     const VTABLE = IRenderPass.VTable{
         .name = "CloudPass",
+        .enabled = isEnabled,
         .needs_main_pass = true,
         .execute = execute,
     };
@@ -416,11 +432,14 @@ pub const CloudPass = struct {
 
     fn execute(ptr: *anyopaque, ctx: SceneContext) anyerror!void {
         _ = ptr;
-        if (ctx.cloud_system) |clouds| {
-            clouds.render(ctx.render_ctx, ctx.camera.position) catch |err| {
-                log.log.errWithTrace("CloudPass: rendering failed: {}", .{err});
-            };
-        }
+        ctx.cloud_system.?.render(ctx.render_ctx, ctx.camera.position) catch |err| {
+            log.log.errWithTrace("CloudPass: rendering failed: {}", .{err});
+        };
+    }
+
+    fn isEnabled(_: *anyopaque, ctx: SceneContext) bool {
+        const clouds = ctx.cloud_system orelse return false;
+        return clouds.config.enabled and clouds.config.density > 0;
     }
 };
 
@@ -457,6 +476,7 @@ pub const OpaquePass = struct {
 pub const EntityPass = struct {
     const VTABLE = IRenderPass.VTable{
         .name = "EntityPass",
+        .enabled = isEnabled,
         .needs_main_pass = true,
         .execute = execute,
     };
@@ -469,9 +489,11 @@ pub const EntityPass = struct {
 
     fn execute(ptr: *anyopaque, ctx: SceneContext) anyerror!void {
         _ = ptr;
-        if (ctx.overlay_renderer) |render| {
-            render(ctx);
-        }
+        ctx.overlay_renderer.?(ctx);
+    }
+
+    fn isEnabled(_: *anyopaque, ctx: SceneContext) bool {
+        return ctx.overlay_renderer != null;
     }
 };
 
@@ -501,6 +523,7 @@ pub const BloomPass = struct {
     enabled: bool = true,
     const VTABLE = IRenderPass.VTable{
         .name = "BloomPass",
+        .enabled = isEnabled,
         .needs_main_pass = false,
         .execute = execute,
     };
@@ -511,9 +534,12 @@ pub const BloomPass = struct {
         };
     }
 
-    fn execute(ptr: *anyopaque, ctx: SceneContext) anyerror!void {
+    fn isEnabled(ptr: *anyopaque, ctx: SceneContext) bool {
         const self: *BloomPass = @ptrCast(@alignCast(ptr));
-        if (!self.enabled or !ctx.bloom_enabled) return;
+        return self.enabled and ctx.bloom_enabled;
+    }
+
+    fn execute(_: *anyopaque, ctx: SceneContext) anyerror!void {
         ctx.render_ctx.computeBloom();
     }
 };
@@ -523,6 +549,7 @@ pub const TAAPass = struct {
     enabled: bool = true,
     const VTABLE = IRenderPass.VTable{
         .name = "TAAPass",
+        .enabled = isEnabled,
         .needs_main_pass = false,
         .execute = execute,
     };
@@ -533,9 +560,12 @@ pub const TAAPass = struct {
         };
     }
 
-    fn execute(ptr: *anyopaque, ctx: SceneContext) anyerror!void {
+    fn isEnabled(ptr: *anyopaque, ctx: SceneContext) bool {
         const self: *TAAPass = @ptrCast(@alignCast(ptr));
-        if (!self.enabled or !ctx.taa_enabled) return;
+        return self.enabled and ctx.taa_enabled;
+    }
+
+    fn execute(_: *anyopaque, ctx: SceneContext) anyerror!void {
         ctx.render_ctx.computeTAA();
     }
 };
@@ -545,6 +575,7 @@ pub const FXAAPass = struct {
     enabled: bool = true,
     const VTABLE = IRenderPass.VTable{
         .name = "FXAAPass",
+        .enabled = isEnabled,
         .needs_main_pass = false,
         .execute = execute,
     };
@@ -555,9 +586,12 @@ pub const FXAAPass = struct {
         };
     }
 
-    fn execute(ptr: *anyopaque, ctx: SceneContext) anyerror!void {
+    fn isEnabled(ptr: *anyopaque, ctx: SceneContext) bool {
         const self: *FXAAPass = @ptrCast(@alignCast(ptr));
-        if (!self.enabled or !ctx.fxaa_enabled) return;
+        return self.enabled and ctx.fxaa_enabled;
+    }
+
+    fn execute(_: *anyopaque, ctx: SceneContext) anyerror!void {
         ctx.render_ctx.beginFXAAPass();
         ctx.render_ctx.endFXAAPass();
     }
@@ -573,6 +607,7 @@ pub const WaterReflectionPass = struct {
 
     const VTABLE = IRenderPass.VTable{
         .name = "WaterReflectionPass",
+        .enabled = isEnabled,
         .needs_main_pass = false,
         .execute = execute,
     };
@@ -583,14 +618,22 @@ pub const WaterReflectionPass = struct {
         };
     }
 
+    fn isEnabled(ptr: *anyopaque, _: SceneContext) bool {
+        const self: *WaterReflectionPass = @ptrCast(@alignCast(ptr));
+        return self.enabled;
+    }
+
     fn execute(ptr: *anyopaque, ctx: SceneContext) anyerror!void {
         const self: *WaterReflectionPass = @ptrCast(@alignCast(ptr));
-        if (!self.enabled) return;
 
-        ctx.water_ctx.beginReflectionPass();
-        defer ctx.water_ctx.endReflectionPass();
-
+        const main_proj = ctx.camera.getJitteredProjectionMatrixReverseZ(ctx.aspect, ctx.viewport_width, ctx.viewport_height, ctx.taa_enabled);
         const view = ctx.camera.getViewMatrixOriginCentered();
+        const bounds = ctx.world.fluidReflectionBounds(main_proj.multiply(view), ctx.camera.position);
+        ctx.water_ctx.beginReflectionRegion(bounds orelse .full);
+        defer ctx.water_ctx.endReflectionPass();
+        // Still clear and transition the image for the water descriptor.
+        if (bounds == null) return;
+
         const proj = ctx.camera.getProjectionMatrixReverseZ(ctx.aspect);
         const reflected_vp = ctx.water_ctx.computeReflectedViewProj(view, proj, ctx.camera.position);
 
@@ -607,6 +650,7 @@ pub const WaterPass = struct {
     enabled: bool = true,
     const VTABLE = IRenderPass.VTable{
         .name = "WaterPass",
+        .enabled = isEnabled,
         .needs_main_pass = true,
         .execute = execute,
     };
@@ -617,10 +661,12 @@ pub const WaterPass = struct {
         };
     }
 
-    fn execute(ptr: *anyopaque, ctx: SceneContext) anyerror!void {
+    fn isEnabled(ptr: *anyopaque, _: SceneContext) bool {
         const self: *WaterPass = @ptrCast(@alignCast(ptr));
-        if (!self.enabled) return;
+        return self.enabled;
+    }
 
+    fn execute(_: *anyopaque, ctx: SceneContext) anyerror!void {
         const reflection_handle = ctx.water_ctx.getReflectionTextureHandle();
         const scene_depth_handle = ctx.water_ctx.getSceneDepthTextureHandle();
 
@@ -635,6 +681,7 @@ pub const WaterPass = struct {
 pub const MeshBuildPass = struct {
     const VTABLE = IRenderPass.VTable{
         .name = "MeshBuildPass",
+        .enabled = isEnabled,
         .needs_main_pass = false,
         .execute = execute,
     };
@@ -643,10 +690,11 @@ pub const MeshBuildPass = struct {
         return .{ .ptr = self, .vtable = &VTABLE };
     }
 
-    fn execute(ptr: *anyopaque, ctx: SceneContext) anyerror!void {
-        _ = ptr;
-        if (ctx.gpu_mesh_dispatch_fn) |dispatch_fn| {
-            if (ctx.gpu_mesh_dispatch_ctx) |dispatch_ctx| dispatch_fn(dispatch_ctx);
-        }
+    fn isEnabled(_: *anyopaque, ctx: SceneContext) bool {
+        return ctx.gpu_mesh_dispatch_fn != null and ctx.gpu_mesh_dispatch_ctx != null;
+    }
+
+    fn execute(_: *anyopaque, ctx: SceneContext) anyerror!void {
+        ctx.gpu_mesh_dispatch_fn.?(ctx.gpu_mesh_dispatch_ctx.?);
     }
 };

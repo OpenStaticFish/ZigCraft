@@ -511,6 +511,7 @@ pub fn endFrame(ctx: anytype) !void {
     const frame_fence = ctx.frames.in_flight_fences[ctx.frames.current_frame];
 
     defer if (transfer_cb != null) ctx.resources.resetTransferState();
+    @import("rhi_timing.zig").endPassTiming(ctx, "Frame");
     ctx.frames.endFrame(&ctx.swapchain, transfer_cb, transfer_sem) catch |err| {
         ctx.velocity.pending_camera = null;
         ctx.depth_pyramid.recorded = false;

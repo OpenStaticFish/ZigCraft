@@ -1061,7 +1061,13 @@ pub const World = struct {
         .render = irender,
         .renderOpaque = irenderOpaque,
         .renderFluid = irenderFluid,
+        .fluidReflectionBounds = ifluidReflectionBounds,
     };
+
+    fn ifluidReflectionBounds(ptr: *anyopaque, view_proj: Mat4, camera_pos: Vec3) ?@import("engine-rhi").UVRect {
+        const self: *World = @ptrCast(@alignCast(ptr));
+        return self.renderer.fluidReflectionBounds(view_proj, camera_pos, self.streamer.getActiveRenderDistance());
+    }
 
     fn iupdate(ptr: *anyopaque, player_pos: Vec3, dt: f32) anyerror!void {
         const self: *World = @ptrCast(@alignCast(ptr));

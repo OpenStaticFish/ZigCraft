@@ -4,11 +4,11 @@ const Vec3 = @import("engine-math").Vec3;
 const water_system = @import("water_system.zig");
 const log = @import("engine-core").log;
 
-pub fn beginWaterReflectionPassInternal(ctx: anytype) void {
+pub fn beginWaterReflectionPassInternal(ctx: anytype, bounds: rhi.UVRect) void {
     if (!ctx.frames.frame_in_progress) return;
     const command_buffer = ctx.frames.command_buffers[ctx.frames.current_frame];
     ctx.draw.terrain_pipeline_bound = false;
-    ctx.water_system.beginReflectionPass(command_buffer);
+    ctx.water_system.beginReflectionPass(command_buffer, bounds);
 }
 
 pub fn endWaterReflectionPassInternal(ctx: anytype) void {

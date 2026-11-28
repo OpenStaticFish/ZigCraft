@@ -488,7 +488,7 @@ pub fn validateResults(results: BenchmarkResults) !void {
         const cpu = results.cpu_phase_ms_avg;
         const gpu = results.gpu_ms.completed_pass_ms_avg;
         std.log.warn("benchmark wall ms avg: frame={d:.2} beginFrame={d:.2} (fence wait={d:.2}) screen update={d:.2} record/draw={d:.2} endFrame/submit={d:.2}", .{ results.frame_ms.avg, cpu.begin_frame, cpu.fence_wait_within_begin_frame, cpu.screen_update, cpu.record_draw, cpu.end_frame_submit });
-        std.log.warn("benchmark GPU timestamp ms avg ({} completed slots): pass sum={d:.2} postprocess={d:.2} opaque={d:.2} sky={d:.2} water reflection={d:.2} water={d:.2}", .{ results.gpu_ms.completed_samples, results.gpu_ms.total_avg, gpu.post_process, gpu.@"opaque", gpu.sky, gpu.water_reflection, gpu.water });
+        std.log.warn("benchmark GPU timestamp ms avg ({} completed slots): frame={d:.2}; overlapping pass intervals: postprocess={d:.2} opaque={d:.2} sky={d:.2} water reflection={d:.2} water={d:.2}", .{ results.gpu_ms.completed_samples, results.gpu_ms.total_avg, gpu.post_process, gpu.@"opaque", gpu.sky, gpu.water_reflection, gpu.water });
         return error.BenchmarkSloBreach;
     }
 }

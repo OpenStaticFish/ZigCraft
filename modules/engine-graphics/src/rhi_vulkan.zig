@@ -119,13 +119,15 @@ fn beginFrame(ctx_ptr: *anyopaque) anyerror!bool {
 
         // Every pass in this recording sees the same extent, including when a
         // settings screen requests a different scale while drawing.
-        ctx.dynamic_resolution.update(ctx.timing.timing_results.total_gpu_ms);
+        const gpu_frame_ms = if (ctx.timing.timing_results.completed_frame_index != null) ctx.timing.timing_results.total_gpu_ms else null;
+        ctx.dynamic_resolution.update(gpu_frame_ms);
 
         const current_frame = ctx.frames.current_frame;
         const command_buffer = ctx.frames.command_buffers[current_frame];
         if (ctx.timing.query_pool != null) {
             rhi_timing.resetFrameTiming(ctx, current_frame);
             c.vkCmdResetQueryPool(command_buffer, ctx.timing.query_pool, @intCast(current_frame * QUERY_COUNT_PER_FRAME), QUERY_COUNT_PER_FRAME);
+            rhi_timing.beginPassTiming(ctx, "Frame");
         }
     }
 
@@ -781,11 +783,11 @@ const VULKAN_WATER_CONTEXT_VTABLE = rhi.IWaterContext.VTable{
     .computeReflectedViewProj = computeWaterReflectedViewProj,
 };
 
-fn beginWaterReflectionPass(ctx_ptr: *anyopaque) void {
+fn beginWaterReflectionPass(ctx_ptr: *anyopaque, bounds: rhi.UVRect) void {
     const ctx: *VulkanContext = @ptrCast(@alignCast(ctx_ptr));
     ctx.mutex.lock();
     defer ctx.mutex.unlock();
-    water_bridge.beginWaterReflectionPassInternal(ctx);
+    water_bridge.beginWaterReflectionPassInternal(ctx, bounds);
 }
 
 fn endWaterReflectionPass(ctx_ptr: *anyopaque) void {

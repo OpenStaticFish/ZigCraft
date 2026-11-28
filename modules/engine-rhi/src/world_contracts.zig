@@ -1,6 +1,7 @@
 const Mat4 = @import("engine-math").Mat4;
 const Vec3 = @import("engine-math").Vec3;
 const ShadowConfig = @import("rhi_types.zig").ShadowConfig;
+const UVRect = @import("rhi_types.zig").UVRect;
 
 pub const GpuLight = extern struct {
     pos_radius: [4]f32,
@@ -28,6 +29,7 @@ pub const IWorldRenderView = struct {
         render: *const fn (ptr: *anyopaque, view_proj: Mat4, camera_pos: Vec3) void,
         renderOpaque: *const fn (ptr: *anyopaque, view_proj: Mat4, camera_pos: Vec3) void,
         renderFluid: *const fn (ptr: *anyopaque, view_proj: Mat4, camera_pos: Vec3) void,
+        fluidReflectionBounds: *const fn (ptr: *anyopaque, view_proj: Mat4, camera_pos: Vec3) ?UVRect,
     };
 
     pub fn render(self: IWorldRenderView, view_proj: Mat4, camera_pos: Vec3) void {
@@ -40,6 +42,11 @@ pub const IWorldRenderView = struct {
 
     pub fn renderFluid(self: IWorldRenderView, view_proj: Mat4, camera_pos: Vec3) void {
         self.vtable.renderFluid(self.ptr, view_proj, camera_pos);
+    }
+
+    /// Undistorted reflection UV bounds of all drawable water, or null if none is visible.
+    pub fn fluidReflectionBounds(self: IWorldRenderView, view_proj: Mat4, camera_pos: Vec3) ?UVRect {
+        return self.vtable.fluidReflectionBounds(self.ptr, view_proj, camera_pos);
     }
 };
 

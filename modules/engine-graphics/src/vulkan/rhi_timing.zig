@@ -3,6 +3,7 @@ const c = @import("c").c;
 const rhi = @import("engine-rhi").rhi;
 
 const GpuPass = enum {
+    frame,
     shadow_0,
     shadow_1,
     shadow_2,
@@ -27,6 +28,7 @@ pub const PASS_COUNT = std.meta.fields(GpuPass).len;
 pub const QUERY_COUNT_PER_FRAME = PASS_COUNT * 2;
 
 fn mapPassName(name: []const u8) ?GpuPass {
+    if (std.mem.eql(u8, name, "Frame")) return .frame;
     if (std.mem.eql(u8, name, "ShadowPass0")) return .shadow_0;
     if (std.mem.eql(u8, name, "ShadowPass1")) return .shadow_1;
     if (std.mem.eql(u8, name, "ShadowPass2")) return .shadow_2;
@@ -64,6 +66,7 @@ pub fn endPassTiming(ctx: anytype, pass_name: []const u8) void {
     if (!ctx.timing.timing_enabled or ctx.timing.query_pool == null) return;
 
     const pass = mapPassName(pass_name) orelse return;
+    if (!ctx.timing.pass_written[ctx.frames.current_frame][@intFromEnum(pass)]) return;
     const cmd = ctx.frames.command_buffers[ctx.frames.current_frame];
     if (cmd == null) return;
 
@@ -103,9 +106,10 @@ pub fn processTimingResults(ctx: anytype) void {
     if (ctx.runtime.frame_index < rhi.MAX_FRAMES_IN_FLIGHT) return;
 
     const frame = ctx.frames.current_frame;
-    if (std.mem.indexOfScalar(bool, &ctx.timing.pass_written[frame], true) == null) return;
+    if (!ctx.timing.pass_written[frame][@intFromEnum(GpuPass.frame)]) return;
     const period = ctx.vulkan_device.timestamp_period;
 
+    const frame_ms = readPassMs(ctx, frame, .frame, period) orelse return;
     const shadow_0 = readPassMs(ctx, frame, .shadow_0, period) orelse return;
     const shadow_1 = readPassMs(ctx, frame, .shadow_1, period) orelse return;
     const shadow_2 = readPassMs(ctx, frame, .shadow_2, period) orelse return;
@@ -147,18 +151,7 @@ pub fn processTimingResults(ctx: anytype) void {
     ctx.timing.timing_results.main_pass_ms = ctx.timing.timing_results.sky_pass_ms + ctx.timing.timing_results.opaque_pass_ms;
     ctx.timing.timing_results.validate();
 
-    ctx.timing.timing_results.total_gpu_ms = 0;
-    ctx.timing.timing_results.total_gpu_ms += ctx.timing.timing_results.shadow_pass_ms[0];
-    ctx.timing.timing_results.total_gpu_ms += ctx.timing.timing_results.shadow_pass_ms[1];
-    ctx.timing.timing_results.total_gpu_ms += ctx.timing.timing_results.shadow_pass_ms[2];
-    ctx.timing.timing_results.total_gpu_ms += ctx.timing.timing_results.shadow_pass_ms[3];
-    ctx.timing.timing_results.total_gpu_ms += ctx.timing.timing_results.g_pass_ms;
-    ctx.timing.timing_results.total_gpu_ms += ctx.timing.timing_results.ssao_pass_ms;
-    ctx.timing.timing_results.total_gpu_ms += ctx.timing.timing_results.lpv_pass_ms;
-    ctx.timing.timing_results.total_gpu_ms += ctx.timing.timing_results.main_pass_ms;
-    ctx.timing.timing_results.total_gpu_ms += ctx.timing.timing_results.bloom_pass_ms;
-    ctx.timing.timing_results.total_gpu_ms += ctx.timing.timing_results.fxaa_pass_ms;
-    ctx.timing.timing_results.total_gpu_ms += ctx.timing.timing_results.post_process_pass_ms;
-    ctx.timing.timing_results.total_gpu_ms += water_reflection + water + cloud + entity + taa + mesh_build;
+    // Pass intervals can overlap; only the enclosing pair measures elapsed time.
+    ctx.timing.timing_results.total_gpu_ms = frame_ms;
     ctx.timing.timing_results.completed_frame_index = ctx.runtime.frame_index - rhi.MAX_FRAMES_IN_FLIGHT;
 }

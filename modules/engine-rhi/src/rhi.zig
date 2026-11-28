@@ -574,7 +574,7 @@ pub const IWaterContext = struct {
     vtable: *const VTable,
 
     pub const VTable = struct {
-        beginReflectionPass: *const fn (ptr: *anyopaque) void,
+        beginReflectionPass: *const fn (ptr: *anyopaque, bounds: UVRect) void,
         endReflectionPass: *const fn (ptr: *anyopaque) void,
         getReflectionTextureHandle: *const fn (ptr: *anyopaque) TextureHandle,
         getSceneDepthTextureHandle: *const fn (ptr: *anyopaque) TextureHandle,
@@ -584,7 +584,7 @@ pub const IWaterContext = struct {
     /// Begins rendering the reflected scene into the water reflection target.
     /// Must be paired with the matching end call and used from the render thread.
     pub fn beginReflectionPass(self: IWaterContext) void {
-        self.vtable.beginReflectionPass(self.ptr);
+        self.vtable.beginReflectionPass(self.ptr, .full);
     }
     /// Ends reflection rendering and makes the reflection texture available to water shading.
     /// All commands for that scope must be recorded before this call.
@@ -615,6 +615,9 @@ pub const WaterSystemWrapper = struct {
     /// Must be paired with the matching end call and used from the render thread.
     pub fn beginReflectionPass(self: WaterSystemWrapper) void {
         self.ctx.beginReflectionPass();
+    }
+    pub fn beginReflectionRegion(self: WaterSystemWrapper, bounds: UVRect) void {
+        self.ctx.vtable.beginReflectionPass(self.ctx.ptr, bounds);
     }
     /// Ends reflection rendering and makes the reflection texture available to water shading.
     /// All commands for that scope must be recorded before this call.

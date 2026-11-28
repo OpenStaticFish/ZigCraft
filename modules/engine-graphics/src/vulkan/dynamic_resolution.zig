@@ -17,7 +17,7 @@ pub const DynamicResolutionState = struct {
     frame_time_count: usize = 0,
     rolling_avg_ms: f32 = 0.0,
 
-    pub fn update(self: *DynamicResolutionState, gpu_time_ms: f32) void {
+    pub fn update(self: *DynamicResolutionState, gpu_time_ms: ?f32) void {
         if (!self.enabled) {
             self.current_scale = 1.0;
             self.render_extent = self.swapchain_extent;
@@ -28,7 +28,11 @@ pub const DynamicResolutionState = struct {
         const max_scale = @max(self.min_scale, self.max_scale);
         self.current_scale = std.math.clamp(self.current_scale, min_scale, max_scale);
 
-        self.frame_times[self.frame_time_index] = gpu_time_ms;
+        const sample = gpu_time_ms orelse {
+            self.computeRenderExtent();
+            return;
+        };
+        self.frame_times[self.frame_time_index] = sample;
         self.frame_time_index = (self.frame_time_index + 1) % ROLLING_WINDOW_SIZE;
         if (self.frame_time_count < ROLLING_WINDOW_SIZE) {
             self.frame_time_count += 1;
@@ -105,6 +109,11 @@ test "DynamicResolutionState scales smoothly and clamps bounds" {
     for (0..4) |_| state.update(40.0);
     try std.testing.expect(state.current_scale < 1.0);
     try std.testing.expect(state.isActive());
+    const last_scale = state.current_scale;
+    const last_count = state.frame_time_count;
+    state.update(null);
+    try std.testing.expectEqual(last_scale, state.current_scale);
+    try std.testing.expectEqual(last_count, state.frame_time_count);
 
     state.min_scale = 0.9;
     state.max_scale = 0.6;

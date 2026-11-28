@@ -364,6 +364,8 @@ pub const UVRect = struct {
     v0: f32,
     u1: f32,
     v1: f32,
+
+    pub const full = UVRect{ .u0 = 0, .v0 = 0, .u1 = 1, .v1 = 1 };
 };
 
 pub const GpuTimingResults = struct {
