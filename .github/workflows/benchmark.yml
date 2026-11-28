@@ -78,9 +78,7 @@ jobs:
 
       - name: Validate benchmark results
         run: |
-          for result in benchmark-results/*/*.json; do
-            bash scripts/validate_benchmark_artifact.sh --result "$result"
-          done
+          python3 scripts/benchmark_baseline.py assemble --output benchmark-baseline.json benchmark-results/*/*.json
 
       - name: Stop headless Wayland compositor
         if: always()
@@ -122,6 +120,7 @@ jobs:
           name: benchmark-results
           path: |
             benchmark-results
+            benchmark-baseline.json
             benchmark.log
             weston.log
           retention-days: 30

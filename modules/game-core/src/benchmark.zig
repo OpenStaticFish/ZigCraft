@@ -74,6 +74,7 @@ pub const Summary = struct {
 };
 
 pub const GpuSummary = struct {
+    total_method: []const u8 = "frame-timestamps",
     shadow_avg: f64,
     opaque_avg: f64,
     total_avg: f64,

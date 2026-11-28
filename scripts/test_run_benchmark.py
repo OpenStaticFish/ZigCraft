@@ -1,11 +1,14 @@
-"""Verify retry behavior without launching a renderer."""
+"""Verify benchmark wrapper and comparison behavior without launching a renderer."""
 
+import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 import unittest
+
+from benchmark_baseline import PRESETS, SCENARIOS, SCHEMA_VERSION, sample_result
 
 
 class BenchmarkOverwriteTest(unittest.TestCase):
@@ -36,6 +39,45 @@ class BenchmarkOverwriteTest(unittest.TestCase):
                 self.assertEqual(attempt.returncode, status, attempt.stderr)
                 self.assertEqual(result.is_file(), outcome == "pass")
                 self.assertEqual(diagnostic.is_file(), outcome == "fail")
+
+
+class BenchmarkComparisonTest(unittest.TestCase):
+    def test_gpu_regressions_require_comparable_timestamps(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            baseline_file = Path(tmp) / "baseline.json"
+            candidate_file = Path(tmp) / "result.json"
+            matrix = {
+                preset: {scenario: dict(sample_result(), preset=preset, scenario=scenario) for scenario in SCENARIOS}
+                for preset in PRESETS
+            }
+            baseline = {"schema_version": SCHEMA_VERSION, "artifact_type": "benchmark-baseline", "results": matrix}
+            for labeled, samples, fps, draws, expected in [
+                (False, 2, 58, 4, None),
+                (False, 2, 20, 4, "FPS p1"),
+                (False, 2, 58, 8, "draw calls avg"),
+                (True, 0, 58, 4, None),
+                (True, 2, 58, 4, "GPU total avg"),
+            ]:
+                with self.subTest(labeled=labeled, samples=samples, fps=fps, draws=draws):
+                    result = sample_result()
+                    result["gpu_ms"].update(total_method="frame-timestamps", completed_samples=samples, total={"avg": 16})
+                    baseline_gpu = matrix["low"]["stationary"]["gpu_ms"] = sample_result()["gpu_ms"]
+                    if labeled:
+                        baseline_gpu.update(total_method="frame-timestamps", completed_samples=2)
+                    result["fps"]["p1"] = fps
+                    result["draw_calls_avg"] = draws
+                    baseline_file.write_text(json.dumps(baseline))
+                    candidate_file.write_text(json.dumps(result))
+                    proc = subprocess.run(
+                        ["bash", "scripts/compare_benchmarks.sh", baseline_file, candidate_file,
+                         "--preset", "low", "--scenario", "stationary"],
+                        capture_output=True, text=True,
+                    )
+                    self.assertEqual(proc.returncode, int(expected is not None), proc.stderr)
+                    if expected:
+                        self.assertIn(f"failure threshold for {expected}", proc.stderr)
+                    if not labeled or not samples:
+                        self.assertIn("Skipping GPU total", proc.stdout)
 
 
 if __name__ == "__main__":

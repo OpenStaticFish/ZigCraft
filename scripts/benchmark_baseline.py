@@ -69,6 +69,11 @@ def validate_result(value: dict[str, Any], source: str) -> None:
         require_number(value, path, source)
     if require(value, "frames", source) <= 0 or require(value, "duration_s", source) <= 0:
         raise ValueError(f"{source}: benchmark has no sampled frames or duration")
+    gpu = value["gpu_ms"]
+    if gpu.get("total_method") == "frame-timestamps":
+        samples = gpu.get("completed_samples")
+        if type(samples) is not int or not 0 <= samples <= value["frames"]:
+            raise ValueError(f"{source}: invalid completed GPU timestamp sample count")
     completion = require(value, "completion", source)
     if not isinstance(completion, dict) or completion.get("scenario_completed") is not True or completion.get("warmup_ready") is not True or completion.get("warmup_timed_out") is not False:
         raise ValueError(f"{source}: benchmark completion evidence is incomplete")
@@ -130,14 +135,18 @@ def compatibility(baseline: Path, result: Path, preset: str, scenario: str) -> N
             raise ValueError(f"benchmark provenance differs for {path}")
 
 
-def self_test() -> None:
-    result: dict[str, Any] = {
+def sample_result() -> dict[str, Any]:
+    return {
         "schema_version": SCHEMA_VERSION, "artifact_type": "benchmark-result", "preset": "low", "scenario": "stationary", "world_seed": 12345, "render_distance": 6, "frames": 2, "duration_s": 1.0,
         "fps": {"avg": 60.0, "p1": 58.0}, "frame_ms": {"avg": 16.0, "p99": 18.0}, "gpu_ms": {"total": {"avg": 8.0}}, "draw_calls_avg": 4.0, "vertices_avg": 12.0, "chunks_rendered_avg": 1.0, "gpu_memory_mb_max": 64.0,
         "build": {"mode": "ReleaseFast", "world": "normal", "headless": True, "resolution": [1920, 1080]},
         "provenance": {"gpu_adapter": "test-gpu", "gpu_driver": "test-driver", "runner": "self-test", "zig_toolchain": "zig-test"},
         "completion": {"scenario_completed": True, "sampled_duration_s": 1.0, "requested_duration_s": 1.0, "sampled_frame_count": 2, "warmup_ready": True, "warmup_timed_out": False},
     }
+
+
+def self_test() -> None:
+    result = sample_result()
     validate_result(result, "self-test")
     result["fps"]["avg"] = float("nan")
     try:
