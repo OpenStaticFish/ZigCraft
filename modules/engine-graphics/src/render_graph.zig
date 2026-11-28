@@ -47,6 +47,7 @@ const WaterSystemWrapper = rhi_pkg.WaterSystemWrapper;
 const ISSAOContext = rhi_pkg.ISSAOContext;
 const IDeviceTiming = rhi_pkg.IDeviceTiming;
 const Vec3 = @import("engine-math").Vec3;
+const Mat4 = @import("engine-math").Mat4;
 const engine_core = @import("engine-core");
 const log = @import("engine-core").log;
 const CSM = @import("engine-shadows").csm;
@@ -92,8 +93,8 @@ pub const SceneContext = struct {
     sky_params: rhi_pkg.SkyParams,
     shadow_sun_dir: Vec3,
     taa_enabled: bool,
-    viewport_width: f32,
-    viewport_height: f32,
+    projection: Mat4,
+    view_proj: Mat4,
     main_shader: rhi_pkg.ShaderHandle,
     env_map_handle: rhi_pkg.TextureHandle,
     shadow: rhi_pkg.ShadowConfig,
@@ -101,7 +102,6 @@ pub const SceneContext = struct {
     shadow_draw_enabled: bool,
     fxaa_enabled: bool = true,
     bloom_enabled: bool = true,
-    resolution_scale: f32 = 1.0,
     overlay_renderer: ?*const fn (ctx: SceneContext) void = null,
     overlay_ctx: ?*anyopaque = null,
     shadow_caster_renderer: ?*const fn (ctx: *anyopaque, render_ctx: RenderContext, camera_pos: Vec3, caster_min: Vec3, caster_max: Vec3) void = null,
@@ -355,8 +355,7 @@ pub const GPass = struct {
         ctx.render_ctx.beginGPass();
         const atlas = self.material_system.getAtlasHandles(ctx.env_map_handle);
         ctx.render_ctx.bindTexture(atlas.diffuse, 1);
-        const view_proj = ctx.camera.getJitteredProjectionMatrixReverseZ(ctx.aspect, ctx.viewport_width, ctx.viewport_height, ctx.taa_enabled).multiply(ctx.camera.getViewMatrixOriginCentered());
-        ctx.world.renderOpaque(view_proj, ctx.camera.position);
+        ctx.world.renderOpaque(ctx.view_proj, ctx.camera.position);
         ctx.render_ctx.endGPass();
     }
 };
@@ -383,9 +382,7 @@ pub const SSAOPass = struct {
     }
 
     fn execute(_: *anyopaque, ctx: SceneContext) anyerror!void {
-        const proj = ctx.camera.getJitteredProjectionMatrixReverseZ(ctx.aspect, ctx.viewport_width, ctx.viewport_height, ctx.taa_enabled);
-        const inv_proj = proj.inverse();
-        ctx.ssao_ctx.compute(proj, inv_proj);
+        ctx.ssao_ctx.compute(ctx.projection, ctx.projection.inverse());
     }
 };
 
@@ -468,8 +465,7 @@ pub const OpaquePass = struct {
         ctx.render_ctx.bindTexture(ctx.lpv_textures.red, 11);
         ctx.render_ctx.bindTexture(ctx.lpv_textures.green, 12);
         ctx.render_ctx.bindTexture(ctx.lpv_textures.blue, 13);
-        const view_proj = ctx.camera.getJitteredProjectionMatrixReverseZ(ctx.aspect, ctx.viewport_width, ctx.viewport_height, ctx.taa_enabled).multiply(ctx.camera.getViewMatrixOriginCentered());
-        ctx.world.renderOpaque(view_proj, ctx.camera.position);
+        ctx.world.renderOpaque(ctx.view_proj, ctx.camera.position);
     }
 };
 
@@ -626,16 +622,14 @@ pub const WaterReflectionPass = struct {
     fn execute(ptr: *anyopaque, ctx: SceneContext) anyerror!void {
         const self: *WaterReflectionPass = @ptrCast(@alignCast(ptr));
 
-        const main_proj = ctx.camera.getJitteredProjectionMatrixReverseZ(ctx.aspect, ctx.viewport_width, ctx.viewport_height, ctx.taa_enabled);
-        const view = ctx.camera.getViewMatrixOriginCentered();
-        const bounds = ctx.world.fluidReflectionBounds(main_proj.multiply(view), ctx.camera.position);
+        const bounds = ctx.world.fluidReflectionBounds(ctx.view_proj, ctx.camera.position);
         ctx.water_ctx.beginReflectionRegion(bounds orelse .full);
         defer ctx.water_ctx.endReflectionPass();
         // Still clear and transition the image for the water descriptor.
         if (bounds == null) return;
 
         const proj = ctx.camera.getProjectionMatrixReverseZ(ctx.aspect);
-        const reflected_vp = ctx.water_ctx.computeReflectedViewProj(view, proj, ctx.camera.position);
+        const reflected_vp = ctx.water_ctx.computeReflectedViewProj(ctx.camera.getViewMatrixOriginCentered(), proj, ctx.camera.position);
 
         self.material_system.bindTerrainMaterial(ctx.render_ctx, ctx.env_map_handle);
         ctx.render_ctx.bindTexture(ctx.lpv_textures.red, 11);
@@ -673,8 +667,7 @@ pub const WaterPass = struct {
         if (!ctx.render_ctx.beginWaterDraw(reflection_handle, scene_depth_handle)) return;
         defer ctx.render_ctx.endWaterDraw();
 
-        const view_proj = ctx.camera.getJitteredProjectionMatrixReverseZ(ctx.aspect, ctx.viewport_width, ctx.viewport_height, ctx.taa_enabled).multiply(ctx.camera.getViewMatrixOriginCentered());
-        ctx.world.renderFluid(view_proj, ctx.camera.position);
+        ctx.world.renderFluid(ctx.view_proj, ctx.camera.position);
     }
 };
 

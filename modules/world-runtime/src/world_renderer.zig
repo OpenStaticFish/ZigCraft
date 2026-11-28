@@ -71,7 +71,7 @@ pub fn hasMdiCapacity(instance_count: usize, command_count: usize, additional_co
     return instance_count < MAX_MDI_CHUNKS and command_count <= MAX_MDI_CHUNKS * 3 and additional_commands <= MAX_MDI_CHUNKS * 3 - command_count;
 }
 
-fn projectFluidBounds(view_proj: Mat4, frustum: Frustum, box: math.AABB) ?rhi_mod.UVRect {
+pub fn projectFluidBounds(view_proj: Mat4, frustum: Frustum, box: math.AABB) ?rhi_mod.UVRect {
     if (!frustum.intersectsAABB(box)) return null;
     var rect = rhi_mod.UVRect{ .u0 = 1, .v0 = 1, .u1 = 0, .v1 = 0 };
     // With positive w, each projected extremum of a box is at a corner.

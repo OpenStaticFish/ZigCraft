@@ -840,6 +840,7 @@ test "smoke test: launch, generate, render, exit" {
             }
         }
         try @import("integration_taa_pixels.zig").check(app.render_system.getRHI(), vulkan);
+        try @import("integration_reflection_pixels.zig").check(app.render_system.getRHI(), vulkan);
         quality.setDynamicResolution(false, 0.5, 1, 60);
         quality.setBloom(original_bloom);
         try testing.expect(try render.beginFrame());

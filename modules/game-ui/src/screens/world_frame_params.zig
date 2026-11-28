@@ -33,7 +33,7 @@ pub const BuildInput = struct {
 pub const BuiltParams = struct {
     aspect: f32,
     taa_enabled: bool,
-    view_proj_render: @import("engine-math").Mat4,
+    projection: @import("engine-math").Mat4,
     sky: rhi_pkg.SkyParams,
     frame: rhi_pkg.FrameRenderParams,
     ssao_enabled: bool,
@@ -42,13 +42,13 @@ pub const BuiltParams = struct {
 pub fn build(input: BuildInput) BuiltParams {
     const aspect = input.screen_w / input.screen_h;
     const taa_enabled = input.settings.taa_enabled;
-    const view_proj_render = input.camera.getJitteredProjectionMatrixReverseZ(aspect, input.screen_w, input.screen_h, taa_enabled).multiply(input.camera.getViewMatrixOriginCentered());
+    const projection = input.camera.getJitteredProjectionMatrixReverseZ(aspect, input.screen_w, input.screen_h, taa_enabled);
     const ssao_enabled = input.settings.ssao_enabled and !input.render_system.getDisableSSAO() and !input.render_system.getDisableGPassDraw() and !input.safe_mode and !input.startup_light_render;
 
     return .{
         .aspect = aspect,
         .taa_enabled = taa_enabled,
-        .view_proj_render = view_proj_render,
+        .projection = projection,
         .sky = .{
             .cam_pos = input.camera.position,
             .cam_forward = input.camera.forward,
@@ -65,7 +65,7 @@ pub fn build(input: BuildInput) BuiltParams {
         },
         .frame = .{
             .cam_pos = input.camera.position,
-            .view_proj = view_proj_render,
+            .view_proj = projection.multiply(input.camera.getViewMatrixOriginCentered()),
             .sun_dir = input.render_sun_dir,
             .sun_intensity = input.sun_intensity,
             .fog_color = input.fog_color,

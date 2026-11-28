@@ -392,8 +392,8 @@ pub const WorldScreen = struct {
         });
         const aspect = built_params.aspect;
         const taa_enabled = built_params.taa_enabled;
-        const view_proj_render = built_params.view_proj_render;
         const frame_params = built_params.frame;
+        const view_proj_render = frame_params.view_proj;
         const ssao_enabled = built_params.ssao_enabled;
 
         const skip_world_render = render_system.getSafeRenderMode();
@@ -424,10 +424,6 @@ pub const WorldScreen = struct {
 
             var frame_cascades: ?@import("engine-graphics").ShadowCascades = null;
 
-            const resolution_scale = rhi.options().getResolutionScale();
-            const render_w = screen_w * resolution_scale;
-            const render_h = screen_h * resolution_scale;
-
             const gpu_mesh_dispatch = world_render_view.getGpuMeshDispatch();
             const render_ctx = render_graph_pkg.SceneContext{
                 .render_ctx = rhi.renderContext(),
@@ -441,8 +437,8 @@ pub const WorldScreen = struct {
                 .atmosphere_system = render_system.getAtmosphereSystem(),
                 .aspect = aspect,
                 .taa_enabled = taa_enabled,
-                .viewport_width = render_w,
-                .viewport_height = render_h,
+                .projection = built_params.projection,
+                .view_proj = view_proj_render,
                 .sky_params = built_params.sky,
                 .shadow_sun_dir = shadow_sun_dir,
                 .main_shader = render_system.getShader(),
@@ -452,7 +448,6 @@ pub const WorldScreen = struct {
                 .shadow_draw_enabled = shadow_sandbox_active,
                 .fxaa_enabled = ctx.settings.fxaa_enabled and !ctx.settings.taa_enabled,
                 .bloom_enabled = ctx.settings.bloom_enabled and !startup_light_render,
-                .resolution_scale = resolution_scale,
                 .overlay_renderer = if (clean_capture or self.menu_preview) null else renderOverlay,
                 .overlay_ctx = if (clean_capture or self.menu_preview) null else self,
                 .shadow_caster_renderer = renderEntityShadowCasters,

@@ -34,6 +34,15 @@ fn drawPattern(cmd: c.VkCommandBuffer, extent: c.VkExtent2D, frame: Frame) void 
     clearRect(cmd, 0, w - 1, 0, 1, h, edge);
     clearRect(cmd, 0, 0, h - 2, w, 1, neighbor);
     clearRect(cmd, 0, 0, h - 1, w, 1, edge);
+    // A one-texel history stripe six active texels left of the right edge.
+    // At 75% scale, incorrectly using native width moves eight texels.
+    if (frame == .reduced_reset) {
+        clearRect(cmd, 0, w - 12, h / 2, 12, h / 4, 0);
+        clearRect(cmd, 0, w - 7, h / 2, 1, h / 4, 2);
+    } else if (frame == .reduced_motion) {
+        clearRect(cmd, 0, w - 2, h / 2, 1, h / 4, 2);
+        clearRect(cmd, 0, w - 1, h / 2, 1, h / 4, 0);
+    }
 }
 
 fn expectPixels(path: []const u8, display: c.VkExtent2D, frame: Frame) !void {
@@ -83,6 +92,8 @@ fn expectPixels(path: []const u8, display: c.VkExtent2D, frame: Frame) !void {
             try testing.expect(right > dark + 8 and right < bright - 8);
             try testing.expectEqual(bright, bottom);
             try testing.expectEqual(bright, corner);
+            const displaced = pixels[(h * 5 / 8) * w + w - 1];
+            try testing.expect(displaced > dark + 8 and displaced < bright - 2);
         },
         .reduced_flat => {
             // The previous bottom edge was bright; every active neighbor is
@@ -126,7 +137,11 @@ pub fn check(gpu: *rhi.RHI, vk: *VulkanContext) !void {
         try render.updateGlobalUniforms(std.mem.zeroes(rhi.GlobalUniforms), .{});
         const cmd = vk.frames.getCurrentCommandBuffer();
         render.beginGPass();
-        if (frame == .reduced_motion) clearRect(cmd, 1, 0, extent.height - 1, extent.width, 1, 0.5);
+        if (frame == .reduced_motion) {
+            clearRect(cmd, 1, 0, extent.height - 1, extent.width, 1, 0.5);
+            const velocity = 6.0 / @as(f32, @floatFromInt(extent.width));
+            clearRect(cmd, 1, extent.width - 1, extent.height / 2, 1, extent.height / 4, velocity);
+        }
         render.endGPass();
         if (frame == .native) options.setDynamicResolution(true, 0.75, 0.75, 60);
         render.beginMainPass();
