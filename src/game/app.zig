@@ -468,6 +468,7 @@ pub const App = struct {
 
         if (frame_open) try self.render_system.updateGlobalUniforms(.{
             .view_proj = Mat4.identity,
+            .scene_camera = false,
             .cam_pos = Vec3.zero,
             .sun_dir = Vec3.init(0, -1, 0),
             .sun_color = Vec3.one,

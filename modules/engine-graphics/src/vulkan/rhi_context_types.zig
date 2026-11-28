@@ -4,6 +4,7 @@ const c = @import("c").c;
 const rhi = @import("engine-rhi").rhi;
 const RenderDevice = @import("engine-rhi").render_device.RenderDevice;
 const Mat4 = @import("engine-math").Mat4;
+const Vec3 = @import("engine-math").Vec3;
 const build_options = @import("engine_graphics_options");
 
 const resource_manager_pkg = @import("resource_manager.zig");
@@ -64,11 +65,14 @@ const HDRResources = struct {
 };
 
 const VelocityResources = struct {
+    const SceneCamera = struct { view_proj: Mat4, origin: Vec3 };
+
     velocity_image: c.VkImage = null,
     velocity_memory: c.VkDeviceMemory = null,
     velocity_view: c.VkImageView = null,
     velocity_handle: rhi.TextureHandle = 0,
-    view_proj_prev: Mat4 = Mat4.identity,
+    submitted_camera: ?SceneCamera = null,
+    pending_camera: ?SceneCamera = null,
 };
 
 const UIState = struct {

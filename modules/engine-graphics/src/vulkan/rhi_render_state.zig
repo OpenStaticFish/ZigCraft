@@ -30,9 +30,13 @@ const GlobalUniforms = extern struct {
 };
 
 pub fn updateGlobalUniforms(ctx: anytype, uniforms: rhi.GlobalUniforms, frame_params: rhi.FrameRenderParams) !void {
-    const global_uniforms = GlobalUniforms{
+    var global_uniforms = GlobalUniforms{
         .view_proj = uniforms.view_proj,
-        .view_proj_prev = ctx.velocity.view_proj_prev,
+        // Terrain vertices are relative to this frame's floating origin.
+        .view_proj_prev = if (ctx.velocity.submitted_camera) |prev|
+            prev.view_proj.multiply(Mat4.translate(uniforms.cam_pos.sub(prev.origin)))
+        else
+            uniforms.view_proj,
         .cam_pos = .{ uniforms.cam_pos.x, uniforms.cam_pos.y, uniforms.cam_pos.z, 1.0 },
         .sun_dir = .{ uniforms.sun_dir.x, uniforms.sun_dir.y, uniforms.sun_dir.z, 0.0 },
         .sun_color = .{ uniforms.sun_color.x, uniforms.sun_color.y, uniforms.sun_color.z, 1.0 },
@@ -53,16 +57,13 @@ pub fn updateGlobalUniforms(ctx: anytype, uniforms: rhi.GlobalUniforms, frame_pa
     if (getenv("ZIGCRAFT_DEBUG_SHADER")) |ds| {
         const ch: u32 = std.fmt.parseInt(u32, ds, 10) catch 0;
         if (ch > 0) {
-            var gu = global_uniforms;
-            gu.viewport_size[2] = 1.0;
-            gu.viewport_size[3] = @floatFromInt(ch);
-            try ctx.descriptors.updateGlobalUniforms(ctx.frames.current_frame, &gu);
-            return;
+            global_uniforms.viewport_size[2] = 1.0;
+            global_uniforms.viewport_size[3] = @floatFromInt(ch);
         }
     }
 
     try ctx.descriptors.updateGlobalUniforms(ctx.frames.current_frame, &global_uniforms);
-    ctx.velocity.view_proj_prev = uniforms.view_proj;
+    if (uniforms.scene_camera) ctx.velocity.pending_camera = .{ .view_proj = uniforms.view_proj, .origin = uniforms.cam_pos };
 }
 
 pub fn setModelMatrix(ctx: anytype, model: Mat4, color: Vec3) void {

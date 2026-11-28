@@ -317,6 +317,8 @@ pub const FrameRenderParams = struct {
 
 pub const GlobalUniforms = struct {
     view_proj: Mat4,
+    /// Default/UI uniforms have no scene camera to contribute to motion vectors.
+    scene_camera: bool = true,
     cam_pos: Vec3,
     sun_dir: Vec3,
     sun_color: Vec3,

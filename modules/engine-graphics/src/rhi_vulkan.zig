@@ -150,6 +150,7 @@ fn abortFrame(ctx_ptr: *anyopaque) void {
     // an unsubmitted recording command buffer safe to destroy.
     ctx.resources.abortCurrentFrame();
     ctx.frames.abortFrame(&ctx.swapchain);
+    ctx.velocity.pending_camera = null;
     ctx.depth_pyramid.recorded = false;
     ctx.taa.discardFrame();
     if (ctx.screenshot_capture.staging != null) screenshot.discardCapture(ctx);

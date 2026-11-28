@@ -12,6 +12,8 @@ const fs = @import("fs");
 
 const App = @import("game/app.zig").App;
 const build_options = @import("build_options");
+const Mat4 = @import("engine-math").Mat4;
+const Vec3 = @import("engine-math").Vec3;
 
 const WorldScreen = @import("game-ui").WorldScreen;
 const Screen = @import("game-ui").screen;
@@ -211,6 +213,24 @@ const ReplaceDuringDrawScreen = struct {
 
 fn skipGraphicsFrame(_: *anyopaque) anyerror!bool {
     return false;
+}
+
+fn writeSceneCameraTestUniforms(app: *App, camera: rhi.GlobalUniforms, previous: ?rhi.GlobalUniforms) !void {
+    const render = app.render_system.getRHI().renderContext();
+    var defaults = camera;
+    defaults.view_proj = .identity;
+    defaults.cam_pos = .zero;
+    defaults.scene_camera = false;
+    try render.updateGlobalUniforms(defaults, .{});
+    const vk: *@import("engine-graphics").VulkanContext = @ptrCast(@alignCast(app.render_system.rhi.ptr));
+    try testing.expect(vk.velocity.pending_camera == null);
+    try render.updateGlobalUniforms(camera, .{});
+    if (previous) |prev| {
+        // Inspect the matrices that the G-pass will actually read from its UBO.
+        const matrices: *const [2]Mat4 = @ptrCast(@alignCast(vk.descriptors.global_ubos_mapped[vk.frames.current_frame].?));
+        try testing.expectEqual(camera.view_proj, matrices[0]);
+        try testing.expectEqual(prev.view_proj.multiply(Mat4.translate(camera.cam_pos.sub(prev.cam_pos))), matrices[1]);
+    }
 }
 
 fn timeOutImageAcquire(_: c.VkDevice, _: c.VkSwapchainKHR, _: u64, _: c.VkSemaphore, _: c.VkFence, _: [*c]u32) callconv(.c) c.VkResult {
@@ -782,6 +802,7 @@ test "smoke test: launch, generate, render, exit" {
             .{ .samples = 4, .scale = 1 },
             .{ .samples = 1, .scale = 0.75 },
         };
+        var previous_camera: ?rhi.GlobalUniforms = null;
         for (taa_modes) |mode| {
             if (mode.samples > vulkan.vulkan_device.max_msaa_samples) continue;
             quality.setMSAA(mode.samples);
@@ -795,6 +816,12 @@ test "smoke test: launch, generate, render, exit" {
                 if (mode.scale < 1) try testing.expect(vulkan.dynamic_resolution.upscale_image != null);
                 const write_index = vulkan.taa.history_index;
                 const had_history = vulkan.taa.history_valid;
+                const x: f32 = @floatFromInt(frame + 1);
+                var camera = std.mem.zeroes(rhi.GlobalUniforms);
+                camera.scene_camera = true;
+                camera.view_proj = Mat4.scale(Vec3.init(x + 1, x + 2, 1));
+                camera.cam_pos = Vec3.init(x, 0, 0);
+                try writeSceneCameraTestUniforms(&app, camera, previous_camera);
                 render.beginGPass();
                 render.endGPass();
                 render.beginMainPass();
@@ -810,6 +837,7 @@ test "smoke test: launch, generate, render, exit" {
                     continue;
                 }
                 try render.endFrame();
+                previous_camera = camera;
                 try testing.expect(vulkan.taa.history_valid);
                 try testing.expect(write_index != vulkan.taa.history_index);
             }

@@ -512,6 +512,7 @@ pub fn endFrame(ctx: anytype) !void {
 
     defer if (transfer_cb != null) ctx.resources.resetTransferState();
     ctx.frames.endFrame(&ctx.swapchain, transfer_cb, transfer_sem) catch |err| {
+        ctx.velocity.pending_camera = null;
         ctx.depth_pyramid.recorded = false;
         ctx.taa.discardFrame();
         screenshot.discardCapture(ctx);
@@ -521,6 +522,8 @@ pub fn endFrame(ctx: anytype) !void {
         return err;
     };
     if (transfer_cb != null) ctx.resources.submitted_transfer_fence = frame_fence;
+    if (ctx.velocity.pending_camera) |camera| ctx.velocity.submitted_camera = camera;
+    ctx.velocity.pending_camera = null;
     ctx.taa.commitFrame();
     if (ctx.depth_pyramid.recorded) {
         ctx.depth_pyramid.pyramid_layout = c.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
