@@ -523,6 +523,8 @@ pub fn endFrame(ctx: anytype) !void {
         return err;
     };
     if (transfer_cb != null) ctx.resources.submitted_transfer_fence = frame_fence;
+    // The frame slot and its timestamps have been submitted even if WSI fails.
+    ctx.runtime.frame_index += 1;
     if (ctx.velocity.pending_camera) |camera| ctx.velocity.submitted_camera = camera;
     ctx.velocity.pending_camera = null;
     ctx.taa.commitFrame(ctx.dynamic_resolution.getRenderExtent());
@@ -541,6 +543,4 @@ pub fn endFrame(ctx: anytype) !void {
     if (ctx.render_device) |device| {
         device.setStats(ctx.resources.stats());
     }
-
-    ctx.runtime.frame_index += 1;
 }

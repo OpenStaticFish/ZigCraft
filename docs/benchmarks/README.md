@@ -38,3 +38,11 @@ average total GPU time, and average draw calls.
 
 The harness enforces absolute preset limits for p1 FPS, worst frame time, draw
 calls, vertices, and GPU resource memory before writing a successful result.
+An SLO breach exits nonzero and writes `<scenario>.json.slo-failure.json` for
+diagnosis. This artifact cannot be used as a successful result or baseline.
+The hosted matrix uses `--keep-going` to collect all scenarios and fails the
+job if any scenario fails.
+`cpu_phase_ms_avg` breaks down host wall time (the fence wait is included in
+`begin_frame`). `gpu_ms.total` measures the enclosing GPU frame. Individual
+pass intervals can overlap or include earlier queued work, so they should not
+be added together or interpreted as exclusive shader costs.

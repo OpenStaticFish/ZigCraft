@@ -600,7 +600,13 @@ fn environmentFlag(name: [:0]const u8) bool {
 }
 
 fn provenanceFromEnvironment() BenchmarkProvenance {
-    return .{ .gpu_adapter = environmentLabel("ZIGCRAFT_BENCHMARK_GPU_ADAPTER"), .gpu_driver = environmentLabel("ZIGCRAFT_BENCHMARK_GPU_DRIVER"), .runner = environmentLabel("ZIGCRAFT_BENCHMARK_RUNNER"), .zig_toolchain = environmentLabel("ZIGCRAFT_BENCHMARK_ZIG_TOOLCHAIN") };
+    const toolchain = environmentLabel("ZIGCRAFT_BENCHMARK_ZIG_TOOLCHAIN");
+    return .{
+        .gpu_adapter = environmentLabel("ZIGCRAFT_BENCHMARK_GPU_ADAPTER"),
+        .gpu_driver = environmentLabel("ZIGCRAFT_BENCHMARK_GPU_DRIVER"),
+        .runner = environmentLabel("ZIGCRAFT_BENCHMARK_RUNNER"),
+        .zig_toolchain = if (std.mem.eql(u8, toolchain, "unknown")) @import("builtin").zig_version_string else toolchain,
+    };
 }
 
 fn validProvenance(provenance: BenchmarkProvenance) bool {

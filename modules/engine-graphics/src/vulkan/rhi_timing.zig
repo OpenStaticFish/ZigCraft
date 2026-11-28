@@ -95,7 +95,8 @@ fn readPassMs(ctx: anytype, frame: usize, pass: GpuPass, period: f32) ?f32 {
     );
 
     if (res != c.VK_SUCCESS) return null;
-    return @as(f32, @floatFromInt(results[1] -% results[0])) * period / 1e6;
+    const ticks = (results[1] -% results[0]) & ctx.vulkan_device.timestamp_mask;
+    return @as(f32, @floatFromInt(ticks)) * period / 1e6;
 }
 
 pub fn processTimingResults(ctx: anytype) void {

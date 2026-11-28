@@ -713,6 +713,7 @@ fn defineBuildSteps(
         .{ "game-core-input-settings", "modules/game-core/src/input_settings.zig", game_core },
         .{ "game-core-benchmark", "modules/game-core/src/benchmark.zig", game_core },
         .{ "world-runtime-streamer", "modules/world-runtime/src/world_streamer.zig", modules.world_runtime },
+        .{ "world-runtime-renderer", "modules/world-runtime/src/world_renderer.zig", modules.world_runtime },
     }) |entry| {
         const module_test_root = b.createModule(.{
             .root_source_file = b.path(entry[1]),

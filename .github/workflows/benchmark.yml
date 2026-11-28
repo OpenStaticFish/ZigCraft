@@ -49,13 +49,20 @@ jobs:
           name: Benchmark
           timeout: 55m
           log-file: benchmark.log
-          command: mkdir -p "$MESA_SHADER_CACHE_DIR" && devenv shell --profile graphics -- bash scripts/run_benchmark.sh --duration "$BENCHMARK_DURATION" --presets low,medium,high --scenarios stationary,traversal,rapid-turn,teleport-eviction --benchmark-world overworld --output-dir benchmark-results --per-preset-timeout 600
+          command: |
+            set -eu
+            mkdir -p "$MESA_SHADER_CACHE_DIR"
+            export ZIGCRAFT_BENCHMARK_GPU_DRIVER="$VK_ICD_FILENAMES"
+            devenv shell --profile graphics -- bash scripts/run_benchmark.sh --duration "$BENCHMARK_DURATION" --presets low,medium,high --scenarios stationary,traversal,rapid-turn,teleport-eviction --benchmark-world overworld --output-dir benchmark-results --per-preset-timeout 600 --keep-going
         env:
           XDG_RUNTIME_DIR: /tmp/runtime-runner
           WAYLAND_DISPLAY: headless
           MESA_SHADER_CACHE_DIR: /tmp/mesa_shader_cache
           SDL_AUDIODRIVER: dummy
           ZIGCRAFT_SAFE_MODE: "1"
+          ZIGCRAFT_BENCHMARK_EVIDENCE: "1"
+          ZIGCRAFT_BENCHMARK_RUNNER: blacksmith-2vcpu-ubuntu-2404
+          ZIGCRAFT_BENCHMARK_GPU_ADAPTER: Mesa Lavapipe
           BENCHMARK_DURATION: ${{ inputs.duration || '60' }}
 
       - name: Validate benchmark results
