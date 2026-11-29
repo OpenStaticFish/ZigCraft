@@ -40,17 +40,9 @@ pub const WorldLightingEngine = struct {
         defer rgb_queue.deinit(self.allocator);
 
         const center = component.get(.{ .x = cx, .z = cz }).?;
-        if (component.get(.{ .x = cx - 1, .z = cz })) |west| {
-            try seedChunkInterface(center, west, .west, self.allocator, &sky_queue, &rgb_queue);
-        }
-        if (component.get(.{ .x = cx + 1, .z = cz })) |east| {
-            try seedChunkInterface(center, east, .east, self.allocator, &sky_queue, &rgb_queue);
-        }
-        if (component.get(.{ .x = cx, .z = cz - 1 })) |north| {
-            try seedChunkInterface(center, north, .north, self.allocator, &sky_queue, &rgb_queue);
-        }
-        if (component.get(.{ .x = cx, .z = cz + 1 })) |south| {
-            try seedChunkInterface(center, south, .south, self.allocator, &sky_queue, &rgb_queue);
+        for (CHUNK_INTERFACES) |edge| {
+            const neighbor = component.get(.{ .x = cx + edge.dx, .z = cz + edge.dz }) orelse continue;
+            try seedChunkInterface(false, center, neighbor, edge.face, self.allocator, &sky_queue, &rgb_queue);
         }
 
         try spreadSkylight(&component, self.allocator, &sky_queue);
@@ -71,8 +63,11 @@ pub const WorldLightingEngine = struct {
 
         _ = local_x;
         _ = local_z;
-        // Light from a neighboring chunk can reach well into the edited chunk,
-        // so reset and reseed the complete local window on every recompute.
+        // Every horizontal step costs at least one level, even if the edit
+        // changes direct sunlight down its entire column. The neighboring
+        // chunks are a full chunk wide, so exterior light cannot depend on
+        // this edit and is safe to seed back into the reset window.
+        comptime std.debug.assert(MAX_LIGHT <= @min(CHUNK_SIZE_X, CHUNK_SIZE_Z));
         _ = try self.relightArea(center_cx, center_cz, -1, 1, -1, 1);
     }
 
@@ -80,10 +75,13 @@ pub const WorldLightingEngine = struct {
         self.storage.lighting_mutex.lock();
         defer self.storage.lighting_mutex.unlock();
 
-        const min_dx: i32 = if (local_x == 0) -1 else 0;
-        const max_dx: i32 = if (local_x == CHUNK_SIZE_X - 1) 1 else 0;
-        const min_dz: i32 = if (local_z == 0) -1 else 0;
-        const max_dz: i32 = if (local_z == CHUNK_SIZE_Z - 1) 1 else 0;
+        const reach = MAX_LIGHT - 1;
+        const x: i32 = @intCast(local_x);
+        const z: i32 = @intCast(local_z);
+        const min_dx = @divFloor(x - reach, CHUNK_SIZE_X);
+        const max_dx = @divFloor(x + reach, CHUNK_SIZE_X);
+        const min_dz = @divFloor(z - reach, CHUNK_SIZE_Z);
+        const max_dz = @divFloor(z + reach, CHUNK_SIZE_Z);
 
         var component = ComponentChunks.init(self.allocator);
         defer component.deinit();
@@ -121,20 +119,49 @@ pub const WorldLightingEngine = struct {
         var rgb_queue = std.ArrayListUnmanaged(RgbNode).empty;
         defer rgb_queue.deinit(self.allocator);
 
+        var completed = false;
+        defer {
+            var chunks = component.valueIterator();
+            while (chunks.next()) |chunk| {
+                chunk.*.dirty = true;
+                chunk.*.modified = true;
+                chunk.*.lighting_valid = completed;
+                chunk.*.markLightChanged();
+            }
+        }
+
         var chunks = component.valueIterator();
         while (chunks.next()) |chunk| {
             resetChunkLighting(chunk.*);
             try seedChunkSunlight(chunk.*, self.allocator, &sky_queue);
             try seedChunkBlockLight(chunk.*, self.allocator, &rgb_queue);
-            chunk.*.dirty = true;
-            chunk.*.modified = true;
-            chunk.*.lighting_valid = true;
-            chunk.*.markLightChanged();
         }
 
+        try self.seedRelightBoundary(&component, &sky_queue, &rgb_queue);
         try spreadSkylight(&component, self.allocator, &sky_queue);
         try spreadBlockLight(&component, self.allocator, &rgb_queue);
+        completed = true;
         return true;
+    }
+
+    fn seedRelightBoundary(self: *WorldLightingEngine, component: *const ComponentChunks, sky_queue: *std.ArrayListUnmanaged(SkyNode), rgb_queue: *std.ArrayListUnmanaged(RgbNode)) !void {
+        // The shared storage lock keeps the exterior pointers resident while
+        // reading them. Queue only interior voxels so propagation cannot
+        // write into chunks outside the reset window.
+        self.storage.chunks_mutex.lockShared();
+        defer self.storage.chunks_mutex.unlockShared();
+
+        var chunks = component.iterator();
+        while (chunks.next()) |entry| {
+            for (CHUNK_INTERFACES) |edge| {
+                const key = ChunkKey{ .x = entry.key_ptr.x + edge.dx, .z = entry.key_ptr.z + edge.dz };
+                if (component.contains(key)) continue;
+                const data = self.storage.chunks.get(key) orelse continue;
+                if (data.chunk.state == .generating or data.chunk.state == .unloading) continue;
+                if (!data.chunk.generated or !data.chunk.lighting_valid) continue;
+                try seedChunkInterface(true, entry.value_ptr.*, &data.chunk, edge.face, self.allocator, sky_queue, rgb_queue);
+            }
+        }
     }
 
     fn pinLoadedArea(self: *WorldLightingEngine, component: *ComponentChunks, center_cx: i32, center_cz: i32, min_dx: i32, max_dx: i32, min_dz: i32, max_dz: i32) !bool {
@@ -161,9 +188,15 @@ pub const WorldLightingEngine = struct {
 
 const ComponentChunks = std.AutoHashMap(ChunkKey, *Chunk);
 const SkyNode = struct { chunk: *Chunk, x: u8, y: u16, z: u8, light: u4 };
-const RgbNode = struct { chunk: *Chunk, x: u8, y: u16, z: u8, r: u4, g: u4, b: u4 };
+const RgbNode = struct { chunk: *Chunk, x: u8, y: u16, z: u8, light: PackedLight };
 const LoadedStep = struct { cx: i32, cz: i32, x: u32, y: u32, z: u32, chunk: *Chunk };
 const ChunkInterface = enum { west, east, north, south };
+const CHUNK_INTERFACES = [_]struct { dx: i32, dz: i32, face: ChunkInterface }{
+    .{ .dx = -1, .dz = 0, .face = .west },
+    .{ .dx = 1, .dz = 0, .face = .east },
+    .{ .dx = 0, .dz = -1, .face = .north },
+    .{ .dx = 0, .dz = 1, .face = .south },
+};
 const VOXEL_NEIGHBOR_OFFSETS = [_][3]i32{ .{ 1, 0, 0 }, .{ -1, 0, 0 }, .{ 0, 1, 0 }, .{ 0, -1, 0 }, .{ 0, 0, 1 }, .{ 0, 0, -1 } };
 
 fn resetChunkLighting(chunk: *Chunk) void {
@@ -199,8 +232,12 @@ fn seedChunkBlockLight(chunk: *Chunk, allocator: std.mem.Allocator, queue: *std.
     };
 }
 
-fn seedChunkInterface(center: *Chunk, neighbor: *Chunk, interface: ChunkInterface, allocator: std.mem.Allocator, sky_queue: *std.ArrayListUnmanaged(SkyNode), rgb_queue: *std.ArrayListUnmanaged(RgbNode)) !void {
-    for (0..CHUNK_SIZE_X) |horizontal| {
+fn seedChunkInterface(comptime incoming_only: bool, center: *Chunk, neighbor: if (incoming_only) *const Chunk else *Chunk, interface: ChunkInterface, allocator: std.mem.Allocator, sky_queue: *std.ArrayListUnmanaged(SkyNode), rgb_queue: *std.ArrayListUnmanaged(RgbNode)) !void {
+    const width: usize = switch (interface) {
+        .west, .east => CHUNK_SIZE_Z,
+        .north, .south => CHUNK_SIZE_X,
+    };
+    for (0..width) |horizontal| {
         const h: u32 = @intCast(horizontal);
         const positions = switch (interface) {
             .west => .{ .{ @as(u32, 0), h }, .{ @as(u32, CHUNK_SIZE_X - 1), h } },
@@ -209,8 +246,17 @@ fn seedChunkInterface(center: *Chunk, neighbor: *Chunk, interface: ChunkInterfac
             .south => .{ .{ h, @as(u32, CHUNK_SIZE_Z - 1) }, .{ h, @as(u32, 0) } },
         };
         // Saved/player-placed emitters can sit above generated surface heights.
-        for (0..CHUNK_SIZE_Y) |y| {
-            try seedInterfacePair(center, positions[0][0], @intCast(y), positions[0][1], neighbor, positions[1][0], positions[1][1], allocator, sky_queue, rgb_queue);
+        const ax, const az = positions[0];
+        const bx, const bz = positions[1];
+        for (0..CHUNK_SIZE_Y) |height| {
+            const y: u32 = @intCast(height);
+            if (incoming_only) {
+                const incoming = neighbor.getLight(bx, y, bz);
+                try propagateSkyInto(center, ax, y, az, incoming.getSkyLight(), allocator, sky_queue);
+                try propagateRgbInto(center, ax, y, az, incoming, allocator, rgb_queue);
+            } else {
+                try seedInterfacePair(center, ax, y, az, neighbor, bx, bz, allocator, sky_queue, rgb_queue);
+            }
         }
     }
 }
@@ -236,7 +282,7 @@ fn skyNode(chunk: *Chunk, x: u32, y: u32, z: u32, light: u4) SkyNode {
 }
 
 fn rgbNode(chunk: *Chunk, x: u32, y: u32, z: u32, light: PackedLight) RgbNode {
-    return .{ .chunk = chunk, .x = @intCast(x), .y = @intCast(y), .z = @intCast(z), .r = light.getBlockLightR(), .g = light.getBlockLightG(), .b = light.getBlockLightB() };
+    return .{ .chunk = chunk, .x = @intCast(x), .y = @intCast(y), .z = @intCast(z), .light = light };
 }
 
 fn seedSunlightColumn(component: *const ComponentChunks, allocator: std.mem.Allocator, queue: *std.ArrayListUnmanaged(SkyNode), cx: i32, cz: i32, x: u32, z: u32) !void {
@@ -304,16 +350,19 @@ fn spreadSkylight(component: *const ComponentChunks, allocator: std.mem.Allocato
         if (node.light <= 1) continue;
         for (VOXEL_NEIGHBOR_OFFSETS) |offset| {
             const pos = stepLoadedPos(component, node.chunk, node.x, node.y, node.z, offset) orelse continue;
-            const block = pos.chunk.getBlock(pos.x, pos.y, pos.z);
-            if (block_registry.getBlockDefinition(block).isOpaque()) continue;
-            const attenuation = block_registry.lightAttenuation(block);
-            const next_light: u4 = if (node.light > attenuation) node.light - attenuation else 0;
-            if (next_light <= pos.chunk.getSkyLight(pos.x, pos.y, pos.z)) continue;
-            pos.chunk.setSkyLight(pos.x, pos.y, pos.z, next_light);
-            pos.chunk.dirty = true;
-            try queue.append(allocator, skyNode(pos.chunk, pos.x, pos.y, pos.z, next_light));
+            try propagateSkyInto(pos.chunk, pos.x, pos.y, pos.z, node.light, allocator, queue);
         }
     }
+}
+
+fn propagateSkyInto(chunk: *Chunk, x: u32, y: u32, z: u32, incoming: u4, allocator: std.mem.Allocator, queue: *std.ArrayListUnmanaged(SkyNode)) !void {
+    const block = chunk.getBlock(x, y, z);
+    if (block_registry.getBlockDefinition(block).isOpaque()) return;
+    const sky = incoming -| block_registry.lightAttenuation(block);
+    if (sky <= chunk.getSkyLight(x, y, z)) return;
+    try queue.append(allocator, skyNode(chunk, x, y, z, sky));
+    chunk.setSkyLight(x, y, z, sky);
+    chunk.dirty = true;
 }
 
 fn spreadBlockLight(component: *const ComponentChunks, allocator: std.mem.Allocator, queue: *std.ArrayListUnmanaged(RgbNode)) !void {
@@ -322,20 +371,23 @@ fn spreadBlockLight(component: *const ComponentChunks, allocator: std.mem.Alloca
         const node = queue.items[head];
         for (VOXEL_NEIGHBOR_OFFSETS) |offset| {
             const pos = stepLoadedPos(component, node.chunk, node.x, node.y, node.z, offset) orelse continue;
-            if (block_registry.getBlockDefinition(pos.chunk.getBlock(pos.x, pos.y, pos.z)).isOpaque()) continue;
-            const current = pos.chunk.getLight(pos.x, pos.y, pos.z);
-            const next_r: u4 = if (node.r > 1) node.r - 1 else 0;
-            const next_g: u4 = if (node.g > 1) node.g - 1 else 0;
-            const next_b: u4 = if (node.b > 1) node.b - 1 else 0;
-            if (next_r <= current.getBlockLightR() and next_g <= current.getBlockLightG() and next_b <= current.getBlockLightB()) continue;
-            const r = @max(next_r, current.getBlockLightR());
-            const g = @max(next_g, current.getBlockLightG());
-            const b = @max(next_b, current.getBlockLightB());
-            pos.chunk.setBlockLightRGB(pos.x, pos.y, pos.z, r, g, b);
-            pos.chunk.dirty = true;
-            try queue.append(allocator, rgbNode(pos.chunk, pos.x, pos.y, pos.z, pos.chunk.getLight(pos.x, pos.y, pos.z)));
+            try propagateRgbInto(pos.chunk, pos.x, pos.y, pos.z, node.light, allocator, queue);
         }
     }
+}
+
+fn propagateRgbInto(chunk: *Chunk, x: u32, y: u32, z: u32, incoming: PackedLight, allocator: std.mem.Allocator, queue: *std.ArrayListUnmanaged(RgbNode)) !void {
+    if (block_registry.getBlockDefinition(chunk.getBlock(x, y, z)).isOpaque()) return;
+    const current = chunk.getLight(x, y, z);
+    const r = @max(incoming.getBlockLightR() -| 1, current.getBlockLightR());
+    const g = @max(incoming.getBlockLightG() -| 1, current.getBlockLightG());
+    const b = @max(incoming.getBlockLightB() -| 1, current.getBlockLightB());
+    if (r == current.getBlockLightR() and g == current.getBlockLightG() and b == current.getBlockLightB()) return;
+    var next = current;
+    next.setBlockLightRGB(r, g, b);
+    try queue.append(allocator, rgbNode(chunk, x, y, z, next));
+    chunk.setLight(x, y, z, next);
+    chunk.dirty = true;
 }
 
 fn stepLoadedPos(component: *const ComponentChunks, current_chunk: *Chunk, x: u8, y: u16, z: u8, offset: [3]i32) ?LoadedStep {

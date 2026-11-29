@@ -268,33 +268,121 @@ test "WorldMutationCoordinator relights dug tunnel from skylight shaft" {
     try testing.expectEqual(@as(u4, 0), data.chunk.getSkyLight(5, 4, 1));
 }
 
-test "WorldMutationCoordinator propagates skylight across loaded chunk border" {
+test "WorldMutationCoordinator opens and seals a lit tunnel one voxel inside a chunk border" {
     const testing = std.testing;
 
     var storage = ChunkStorage.init(testing.allocator);
     defer storage.deinitWithoutRHI();
+    var reference = ChunkStorage.init(testing.allocator);
+    defer reference.deinitWithoutRHI();
 
-    const center = try storage.getOrCreate(0, 0);
-    const east = try storage.getOrCreate(1, 0);
-    center.chunk.generated = true;
-    east.chunk.generated = true;
-    for (0..CHUNK_SIZE_Z) |z| {
-        for (0..CHUNK_SIZE_X) |x| {
-            center.chunk.setBlock(@intCast(x), 5, @intCast(z), .stone);
-            east.chunk.setBlock(@intCast(x), 5, @intCast(z), .stone);
-        }
+    const obstruction_x = CHUNK_SIZE_X - 2;
+    for ([_]*ChunkStorage{ &storage, &reference }) |world| {
+        const center = try addSolidLightingChunk(world, 0);
+        const east = try addSolidLightingChunk(world, 1);
+        _ = try addSolidLightingChunk(world, 2);
+        center.setBlock(obstruction_x - 2, 4, 4, .torch);
+        for (4..world_core.CHUNK_SIZE_Y) |y| center.setBlock(obstruction_x - 1, @intCast(y), 4, .air);
+        center.setBlock(CHUNK_SIZE_X - 1, 4, 4, .air);
+        east.setBlock(0, 4, 4, .air);
+        east.setBlock(1, 4, 4, .air);
+
+        var lighting = WorldLightingEngine.init(world, testing.allocator);
+        try testing.expect(try lighting.reconcileLegacyArea(1, 0));
     }
-    center.chunk.setBlock(CHUNK_SIZE_X - 1, 5, 1, .air);
-    east.chunk.setBlock(0, 4, 1, .stone);
-
-    var lighting = WorldLightingEngine.init(&storage, testing.allocator);
-    try lighting.recomputeArea(0, 0, CHUNK_SIZE_X - 1, 1);
+    const exterior = &storage.get(2, 0).?.chunk;
+    exterior.dirty = false;
+    exterior.modified = false;
+    const exterior_revision = exterior.light_revision.load(.acquire);
 
     var mutation = WorldMutationCoordinator.init(&storage, testing.allocator, null, false);
-    const result = (try mutation.applyBlockMutation(CHUNK_SIZE_X, 4, 1, .air)).?;
-    try mutation.updateLighting(result);
+    var clean = WorldLightingEngine.init(&reference, testing.allocator);
+    for ([_]BlockType{ .air, .stone }) |block| {
+        const result = (try mutation.applyBlockMutation(obstruction_x, 4, 4, block)).?;
+        try testing.expectEqual(if (block == .air) MutationResultKind.removal else .recompute, result.lighting_update);
+        try mutation.updateLighting(result);
 
-    try testing.expect(east.chunk.getSkyLight(2, 4, 1) > 0);
+        reference.get(0, 0).?.chunk.setBlock(obstruction_x, 4, 4, block);
+        try testing.expect(try clean.reconcileLegacyArea(1, 0));
+        try expectLightingMatches(&reference, &storage);
+        const across_seam = storage.get(1, 0).?.chunk.getLight(1, 4, 4);
+        try testing.expectEqual(block == .air, across_seam.getSkyLight() > 0);
+        try testing.expectEqual(block == .air, across_seam.getBlockLightB() > 0);
+        try testing.expectEqual(exterior_revision, exterior.light_revision.load(.acquire));
+        try testing.expect(exterior.lighting_valid and !exterior.dirty and !exterior.modified);
+    }
+}
+
+test "WorldMutationCoordinator local recompute keeps exterior skylight and RGB through gains and losses" {
+    const testing = std.testing;
+    var storage = ChunkStorage.init(testing.allocator);
+    defer storage.deinitWithoutRHI();
+    var reference = ChunkStorage.init(testing.allocator);
+    defer reference.deinitWithoutRHI();
+
+    const emitter_x = CHUNK_SIZE_X - 2;
+    for ([_]*ChunkStorage{ &storage, &reference }) |world| {
+        const center = try addSolidLightingChunk(world, 0);
+        const east = try addSolidLightingChunk(world, 1);
+        const exterior = try addSolidLightingChunk(world, 2);
+        center.setBlock(emitter_x, 4, 1, .air);
+        center.setBlock(CHUNK_SIZE_X - 1, 4, 1, .air);
+        east.setBlock(0, 4, 1, .air);
+        east.setBlock(1, 4, 1, .air);
+        // Independent channels enter the reset window from the exterior.
+        exterior.setBlock(0, 4, 4, .torch);
+        for (4..world_core.CHUNK_SIZE_Y) |y| exterior.setBlock(0, @intCast(y), 8, .air);
+        for (CHUNK_SIZE_X - 4..CHUNK_SIZE_X) |x| {
+            east.setBlock(@intCast(x), 4, 4, .air);
+            east.setBlock(@intCast(x), 4, 8, .air);
+        }
+        east.setBlock(CHUNK_SIZE_X - 1, 4, 8, .water);
+        var lighting = WorldLightingEngine.init(world, testing.allocator);
+        try testing.expect(try lighting.reconcileLegacyArea(1, 0));
+    }
+    const exterior = &storage.get(2, 0).?.chunk;
+    exterior.dirty = false;
+    exterior.modified = false;
+    const exterior_revision = exterior.light_revision.load(.acquire);
+    const east = &storage.get(1, 0).?.chunk;
+    const rgb_before = east.getLight(CHUNK_SIZE_X - 2, 4, 4);
+    const sky_before = east.getSkyLight(CHUNK_SIZE_X - 2, 4, 8);
+    try testing.expect(rgb_before.getBlockLightB() > 0);
+    try testing.expectEqual(@as(u4, world_core.MAX_LIGHT - 3), sky_before);
+
+    var mutation = WorldMutationCoordinator.init(&storage, testing.allocator, null, false);
+    var clean = WorldLightingEngine.init(&reference, testing.allocator);
+    for ([_]BlockType{ .torch, .air }) |block| {
+        const result = (try mutation.applyBlockMutation(emitter_x, 4, 1, block)).?;
+        try testing.expectEqual(MutationResultKind.recompute, result.lighting_update);
+        try mutation.updateLighting(result);
+
+        reference.get(0, 0).?.chunk.setBlock(emitter_x, 4, 1, block);
+        try testing.expect(try clean.reconcileLegacyArea(1, 0));
+        try expectLightingMatches(&reference, &storage);
+        try testing.expectEqual(block == .torch, east.getLight(1, 4, 1).getBlockLightB() > 0);
+        try testing.expectEqual(rgb_before, east.getLight(CHUNK_SIZE_X - 2, 4, 4));
+        try testing.expectEqual(sky_before, east.getSkyLight(CHUNK_SIZE_X - 2, 4, 8));
+        try testing.expectEqual(exterior_revision, exterior.light_revision.load(.acquire));
+        try testing.expect(exterior.lighting_valid and !exterior.dirty and !exterior.modified);
+    }
+}
+
+const MutationResultKind = WorldMutationCoordinator.MutationResult.LightingUpdate;
+
+fn addSolidLightingChunk(storage: *ChunkStorage, cx: i32) !*world_core.Chunk {
+    const data = try storage.getOrCreate(cx, 0);
+    data.chunk.generated = true;
+    data.chunk.fill(.stone);
+    return &data.chunk;
+}
+
+fn expectLightingMatches(reference: *ChunkStorage, actual: *ChunkStorage) !void {
+    for (0..3) |cx| {
+        const expected = &reference.get(@intCast(cx), 0).?.chunk.light;
+        const light = &actual.get(@intCast(cx), 0).?.chunk.light;
+        try std.testing.expectEqualSlices(world_core.PackedLight, expected, light);
+    }
 }
 
 test "WorldMutationCoordinator clears stale block light after emitter removal" {
