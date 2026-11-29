@@ -70,7 +70,7 @@ class PublisherTests(VisualTests):
     def publish(self, run, sha, failure_class="black-golden", artifact_attempt=1,
                 publisher_attempt=1, model_available=True, preflight=False,
                 checkout_sha=None, model_answer="@someone diagnosis", expected_status=0,
-                without_inference=False):
+                without_inference=False, missing_artifact=False):
         for name, records in (("issues", self.issues), ("comments", self.comments)):
             # Emit successive REST pages to exercise the same pagination as gh.
             (self.temp / name).write_text("[]\n" + "\n".join(json.dumps([record]) for record in records))
@@ -85,7 +85,7 @@ class PublisherTests(VisualTests):
             GITHUB_REF="refs/heads/dev", GITHUB_SERVER_URL="https://github.com",
             GITHUB_ACTOR="tester", GITHUB_TRIGGERING_ACTOR="tester", GITHUB_SHA=sha,
             GITHUB_RUN_ID=str(run), GITHUB_RUN_ATTEMPT=str(publisher_attempt),
-            VISUAL_ARTIFACT=f"visual-evidence-{run}-{artifact_attempt}",
+            VISUAL_ARTIFACT="" if missing_artifact else f"visual-evidence-{run}-{artifact_attempt}",
             VISUAL_FAILURE_CLASS=failure_class,
             MODEL_AVAILABLE=str(model_available).lower(),
             MODEL_ANSWER=model_answer, CHECKOUT_SHA=checkout_sha or sha,
@@ -148,6 +148,14 @@ class PublisherTests(VisualTests):
         self.issues.append({"number": 42, "state": "closed", "comments": 0, "body": body})
         self.evidence.rename(self.temp / "expired-evidence")
         self.assertEqual(self.publish(10, "first-sha", preflight=True), "published=true\n")
+        self.assertEqual(
+            self.publish(10, "first-sha", missing_artifact=True, preflight=True, model_available=False),
+            "published=true\n",
+        )
+        self.assertEqual(
+            self.publish(11, "first-sha", missing_artifact=True, preflight=True, expected_status=1),
+            "",
+        )
         self.assertEqual(self.publish(11, "first-sha", preflight=True), "published=false\n")
         self.assertEqual(self.publish(11, "first-sha", expected_status=1), "")
 

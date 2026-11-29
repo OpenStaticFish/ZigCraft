@@ -8,13 +8,6 @@ else
 fi
 
 evidence="$RUNNER_TEMP/visual-evidence"
-# Rerunning only the publisher can reuse an artifact from an earlier attempt.
-if [[ ! "$VISUAL_ARTIFACT" =~ ^visual-evidence-([0-9]+)-([0-9]+)$ || "${BASH_REMATCH[1]}" != "$GITHUB_RUN_ID" ]]; then
-    echo "Expected a visual evidence artifact for this run." >&2
-    exit 1
-fi
-run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/${BASH_REMATCH[2]}"
-
 case "$CAPTURE_RESULT" in
     success)
         failure_class=menu-appearance
@@ -72,6 +65,14 @@ find_tracker() {
 }
 
 find_tracker
+if [[ "$published" == false ]]; then
+    # Rerunning only the publisher can reuse an artifact from an earlier attempt.
+    if [[ ! "$VISUAL_ARTIFACT" =~ ^visual-evidence-([0-9]+)-([0-9]+)$ || "${BASH_REMATCH[1]}" != "$GITHUB_RUN_ID" ]]; then
+        echo "Expected a visual evidence artifact for this run." >&2
+        exit 1
+    fi
+    run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/${BASH_REMATCH[2]}"
+fi
 if [[ "${1:-}" == --preflight ]]; then
     if [[ "$published" == false && "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]]; then
         echo "Stale run has no previously published evidence for this failure class." >&2
