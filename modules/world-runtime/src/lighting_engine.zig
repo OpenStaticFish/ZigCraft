@@ -33,6 +33,7 @@ pub const RelightMeshes = struct {
 const Arrival = struct {
     chunk: *Chunk,
     token: u32,
+    rebuild_neighbors: bool = false,
 
     fn owns(self: Arrival, chunk: *const Chunk) bool {
         return self.chunk == chunk and chunk.state == .generating and chunk.job_token == self.token;
@@ -53,7 +54,7 @@ pub const WorldLightingEngine = struct {
     /// it and its neighbors from blocks before exposing it as boundary input.
     pub fn reconcileChunkArrivalLocked(self: *WorldLightingEngine, arriving: *Chunk, token: u32) !?RelightMeshes {
         var meshes: RelightMeshes = .{};
-        const arrival = Arrival{ .chunk = arriving, .token = token };
+        const arrival = Arrival{ .chunk = arriving, .token = token, .rebuild_neighbors = !arriving.lighting_valid };
         if (!try self.relightWithSnapshot(arriving.chunk_x, arriving.chunk_z, arrival, &meshes)) return null;
         return meshes;
     }
@@ -76,12 +77,7 @@ pub const WorldLightingEngine = struct {
         var rgb_queue: std.ArrayListUnmanaged(RgbNode) = .empty;
         defer rgb_queue.deinit(self.allocator);
         errdefer rollbackIncrementalLight(sky_queue.items, rgb_queue.items);
-        for (CHUNK_INTERFACES) |edge| {
-            const neighbor = component.get(.{ .x = cx + edge.dx, .z = cz + edge.dz }) orelse continue;
-            if (!neighbor.lighting_valid) continue;
-            try seedIncomingFace(arriving, neighbor, edge.face, self.allocator, &sky_queue, &rgb_queue);
-            try seedIncomingFace(neighbor, arriving, edge.face.opposite(), self.allocator, &sky_queue, &rgb_queue);
-        }
+        try seedResidentSeams(&component, arriving, self.allocator, &sky_queue, &rgb_queue);
         try spreadSkylight(&component, self.allocator, &sky_queue);
         try spreadBlockLight(&component, self.allocator, &rgb_queue);
         var meshes: RelightMeshes = .{};
@@ -219,12 +215,17 @@ pub const WorldLightingEngine = struct {
         const scratch = try self.allocator.alloc(Chunk, component.count());
         defer self.allocator.free(scratch);
         var entries = component.iterator();
+        const local_arrival = if (arriving) |arrival| !arrival.rebuild_neighbors else false;
         var index: usize = 0;
         while (entries.next()) |entry| : (index += 1) {
             const source = entry.value_ptr.*;
             const target = &scratch[index];
             target.* = Chunk.init(source.chunk_x, source.chunk_z);
             @memcpy(&target.blocks, &source.blocks);
+            if (local_arrival and source != arriving.?.chunk) {
+                @memcpy(&target.light, &source.light);
+                target.lighting_valid = source.lighting_valid;
+            }
             staged.putAssumeCapacity(entry.key_ptr.*, target);
         }
 
@@ -235,18 +236,30 @@ pub const WorldLightingEngine = struct {
 
         // Snapshot incoming light under the same lock as the block copies.
         // Apply it only after direct sunlight is initialized in scratch.
-        const boundaries = try self.allocator.alloc(BoundaryFace, staged.count() * CHUNK_INTERFACES.len);
+        const boundaries = try self.allocator.alloc(BoundaryFace, if (local_arrival) 0 else staged.count() * CHUNK_INTERFACES.len);
         defer self.allocator.free(boundaries);
-        const faces = self.captureRelightBoundary(&staged, boundaries);
+        const faces = if (local_arrival) boundaries else self.captureRelightBoundary(&staged, boundaries);
         {
             if (allow_concurrent_readers) self.storage.lighting_mutex.unlock();
             defer if (allow_concurrent_readers) self.storage.lighting_mutex.lock();
-            for (scratch) |*chunk| {
-                seedChunkSunlight(chunk);
-                try seedChunkBlockLight(chunk, self.allocator, &rgb_queue);
+            if (local_arrival) {
+                // A current-format save may contain stale incoming light;
+                // discard it only in the arriving chunk. Resident fields
+                // already reflect the sources in their own loaded blocks.
+                const center = staged.get(.{ .x = center_cx, .z = center_cz }).?;
+                seedChunkSunlight(center);
+                try seedChunkBlockLight(center, self.allocator, &rgb_queue);
+                const no_neighbors = ComponentChunks.init(self.allocator);
+                try seedDiffuseChunkSkylight(&no_neighbors, center, self.allocator, &sky_queue);
+                try seedResidentSeams(&staged, center, self.allocator, &sky_queue, &rgb_queue);
+            } else {
+                for (scratch) |*chunk| {
+                    seedChunkSunlight(chunk);
+                    try seedChunkBlockLight(chunk, self.allocator, &rgb_queue);
+                }
+                for (faces) |*face| try face.seed(self.allocator, &sky_queue, &rgb_queue);
+                try seedDiffuseSkylight(&staged, self.allocator, &sky_queue);
             }
-            for (faces) |*face| try face.seed(self.allocator, &sky_queue, &rgb_queue);
-            try seedDiffuseSkylight(&staged, self.allocator, &sky_queue);
             try spreadSkylight(&staged, self.allocator, &sky_queue);
             try spreadBlockLight(&staged, self.allocator, &rgb_queue);
         }
@@ -266,7 +279,7 @@ pub const WorldLightingEngine = struct {
             const chunk = entry.value_ptr.*;
             const updated = staged.get(entry.key_ptr.*).?;
             const was_valid = chunk.lighting_valid;
-            chunk.lighting_valid = true;
+            if (!local_arrival or chunk == arriving.?.chunk) chunk.lighting_valid = true;
             if (!was_valid and (arriving == null or chunk == arriving.?.chunk)) chunk.modified = true;
             if (std.mem.eql(u8, std.mem.asBytes(&chunk.light), std.mem.asBytes(&updated.light))) {
                 continue;
@@ -425,28 +438,29 @@ fn seedChunkSunlight(chunk: *Chunk) void {
 // never enters the propagation queue.
 fn seedDiffuseSkylight(component: *const ComponentChunks, allocator: std.mem.Allocator, queue: *std.ArrayListUnmanaged(SkyNode)) !void {
     var chunks = component.valueIterator();
-    while (chunks.next()) |entry| {
-        const chunk = entry.*;
-        for (0..CHUNK_SIZE_Y) |height| for (0..CHUNK_SIZE_Z) |depth| for (0..CHUNK_SIZE_X) |width| {
-            const x: u8 = @intCast(width);
-            const y: u16 = @intCast(height);
-            const z: u8 = @intCast(depth);
-            const current = chunk.getSkyLight(x, y, z);
-            if (current >= MAX_LIGHT - 1) continue;
-            const block = chunk.getBlock(x, y, z);
-            if (block_registry.getBlockDefinition(block).isOpaque()) continue;
-            var incoming = current;
-            for (VOXEL_NEIGHBOR_OFFSETS) |offset| {
-                const pos = stepLoadedPos(component, chunk, x, y, z, offset) orelse continue;
-                incoming = @max(incoming, pos.chunk.getSkyLight(pos.x, pos.y, pos.z));
-                if (incoming == MAX_LIGHT) break;
-            }
-            const next = incoming -| block_registry.lightAttenuation(block);
-            if (next <= current) continue;
-            try queue.append(allocator, skyNode(chunk, x, y, z, next));
-            chunk.setSkyLight(x, y, z, next);
-        };
-    }
+    while (chunks.next()) |entry| try seedDiffuseChunkSkylight(component, entry.*, allocator, queue);
+}
+
+fn seedDiffuseChunkSkylight(component: *const ComponentChunks, chunk: *Chunk, allocator: std.mem.Allocator, queue: *std.ArrayListUnmanaged(SkyNode)) !void {
+    for (0..CHUNK_SIZE_Y) |height| for (0..CHUNK_SIZE_Z) |depth| for (0..CHUNK_SIZE_X) |width| {
+        const x: u8 = @intCast(width);
+        const y: u16 = @intCast(height);
+        const z: u8 = @intCast(depth);
+        const current = chunk.getSkyLight(x, y, z);
+        if (current >= MAX_LIGHT - 1) continue;
+        const block = chunk.getBlock(x, y, z);
+        if (block_registry.getBlockDefinition(block).isOpaque()) continue;
+        var incoming = current;
+        for (VOXEL_NEIGHBOR_OFFSETS) |offset| {
+            const pos = stepLoadedPos(component, chunk, x, y, z, offset) orelse continue;
+            incoming = @max(incoming, pos.chunk.getSkyLight(pos.x, pos.y, pos.z));
+            if (incoming == MAX_LIGHT) break;
+        }
+        const next = incoming -| block_registry.lightAttenuation(block);
+        if (next <= current) continue;
+        try queue.append(allocator, skyNode(chunk, x, y, z, next));
+        chunk.setSkyLight(x, y, z, next);
+    };
 }
 
 fn seedChunkBlockLight(chunk: *Chunk, allocator: std.mem.Allocator, queue: *std.ArrayListUnmanaged(RgbNode)) !void {
@@ -506,6 +520,14 @@ fn seedIncomingFace(center: *Chunk, neighbor: *const Chunk, interface: ChunkInte
             try propagateSkyInto(center, ax, y, az, incoming.getSkyLight(), allocator, sky_queue);
             try propagateRgbInto(center, ax, y, az, incoming, allocator, rgb_queue);
         }
+    }
+}
+
+fn seedResidentSeams(component: *const ComponentChunks, center: *Chunk, allocator: std.mem.Allocator, sky: *std.ArrayListUnmanaged(SkyNode), rgb: *std.ArrayListUnmanaged(RgbNode)) !void {
+    for (CHUNK_INTERFACES) |edge| {
+        const neighbor = component.get(.{ .x = center.chunk_x + edge.dx, .z = center.chunk_z + edge.dz }) orelse continue;
+        if (neighbor.lighting_valid) try seedIncomingFace(center, neighbor, edge.face, allocator, sky, rgb);
+        try seedIncomingFace(neighbor, center, edge.face.opposite(), allocator, sky, rgb);
     }
 }
 

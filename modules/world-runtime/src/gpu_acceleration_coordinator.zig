@@ -59,6 +59,7 @@ pub const GpuAccelerationCoordinator = struct {
         while (reset_iter.next()) |entry| {
             const chunk = &entry.value_ptr.*.chunk;
             if (chunk.state == .mesh_ready or chunk.state == .uploading) {
+                chunk.job_token +%= 1;
                 chunk.state = .generated;
             }
         }

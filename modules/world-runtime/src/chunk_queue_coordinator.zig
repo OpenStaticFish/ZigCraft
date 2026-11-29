@@ -436,6 +436,7 @@ pub const ChunkQueueCoordinator = struct {
                     data.chunk.mesh_attempts +|= 1;
                     if (data.chunk.mesh_attempts < 3) {
                         log.log.warn("CHUNK_UPLOAD_STUCK: ({},{}) in uploading state too long, resetting to generated (attempt {})", .{ data.chunk.chunk_x, data.chunk.chunk_z, data.chunk.mesh_attempts });
+                        data.chunk.job_token +%= 1;
                         data.chunk.state = .generated;
                         if (recovery_count < recovery_enqueue.len) {
                             recovery_enqueue[recovery_count] = .{ .x = data.chunk.chunk_x, .z = data.chunk.chunk_z, .job_token = data.chunk.job_token };
@@ -1347,30 +1348,35 @@ test "deferred GPU upload preserves a newer remesh transition" {
     try testing.expectEqual(@as(usize, 0), coordinator.pending_upload_incoming.items.len);
 }
 
-test "pause invalidates a submitted GPU result even after its replacement begins uploading" {
+test "pause and upload recovery invalidate submitted GPU results before replacement upload" {
     const testing = std.testing;
     const GpuRequest = @import("gpu_mesher.zig").ChunkMeshRequest;
     var storage = ChunkStorage.init(testing.allocator);
     defer storage.deinitWithoutRHI();
     const data = try storage.getOrCreate(0, 0);
     data.chunk.generated = true;
-    data.chunk.state = .uploading;
-    const old = GpuRequest{ .cx = 0, .cz = 0, .gpu_slot = 1, .job_token = data.chunk.job_token };
-    try testing.expect(old.matchesUpload(&data.chunk));
-
     var gpu = GpuAccelerationCoordinator.init(null, null);
     var coordinator = try ChunkQueueCoordinator.init(testing.allocator, &storage, undefined, undefined, undefined, undefined, undefined, 1, &gpu);
     defer coordinator.deinit();
-    coordinator.resetPausedChunks();
-    try testing.expectEqual(Chunk.State.generated, data.chunk.state);
-
-    data.chunk.state = .mesh_ready;
-    coordinator.enqueuePendingUpload(0, 0);
-    coordinator.drainPendingUpload();
-    try testing.expectEqual(Chunk.State.uploading, data.chunk.state);
-    const replacement = GpuRequest{ .cx = 0, .cz = 0, .gpu_slot = 1, .job_token = data.chunk.job_token };
-    try testing.expect(!old.matchesUpload(&data.chunk));
-    try testing.expect(replacement.matchesUpload(&data.chunk));
+    for ([_]bool{ true, false }) |pause| {
+        data.chunk.state = .uploading;
+        const old = GpuRequest{ .cx = 0, .cz = 0, .gpu_slot = 1, .job_token = data.chunk.job_token };
+        try testing.expect(old.matchesUpload(&data.chunk));
+        if (pause) {
+            coordinator.resetPausedChunks();
+        } else {
+            coordinator.processChunkStates(0, 0, 1, RECOVERY_SCAN_PERIOD);
+            try testing.expectEqual(data.chunk.job_token, coordinator.pending_mesh_incoming.items[0].job_token);
+        }
+        try testing.expectEqual(Chunk.State.generated, data.chunk.state);
+        data.chunk.state = .mesh_ready;
+        coordinator.enqueuePendingUpload(0, 0);
+        coordinator.drainPendingUpload();
+        try testing.expectEqual(Chunk.State.uploading, data.chunk.state);
+        const replacement = GpuRequest{ .cx = 0, .cz = 0, .gpu_slot = 1, .job_token = data.chunk.job_token };
+        try testing.expect(!old.matchesUpload(&data.chunk));
+        try testing.expect(replacement.matchesUpload(&data.chunk));
+    }
 }
 
 test "stale mesh job resets chunk to generated" {
