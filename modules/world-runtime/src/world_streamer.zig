@@ -657,7 +657,7 @@ pub const WorldStreamer = struct {
             work.allocator = self.allocator;
             work.state.store(.queued, .release);
             errdefer work.state.store(.idle, .release);
-            if (!try self.mesh_queue.tryPush(.{ .type = .generic, .data = .{ .generic = .{
+            if (!try self.mesh_queue.tryPushUncontended(.{ .type = .generic, .data = .{ .generic = .{
                 .context = work,
                 .process_fn = UnloadJob.process,
                 .cleanup_fn = UnloadJob.cancel,
@@ -1295,18 +1295,31 @@ test "stationary eviction retries adjacent published chunks on the last discover
     streamer.queue_coordinator = try ChunkQueueCoordinator.init(testing.allocator, &storage, undefined, undefined, &queue, &queue, &vertices, 1, &streamer.gpu_acceleration);
     defer streamer.queue_coordinator.deinit();
     defer streamer.unload_candidates.deinit(testing.allocator);
-    for (10..18) |x| {
-        const chunk = &(try storage.getOrCreate(@intCast(x), 0)).chunk;
+    var batch: [8]ChunkKey = undefined;
+    for (&batch, 10..) |*key, x| {
+        key.* = .{ .x = @intCast(x), .z = 0 };
+        const chunk = &(try storage.getOrCreate(key.x, key.z)).chunk;
         chunk.generated = true;
         chunk.state = .generated;
         chunk.lighting_valid = true;
     }
     const center = ChunkKey{ .x = 0, .z = 0 };
     streamer.updateUnloadView(center);
+    {
+        // A worker is reprioritizing the queue as the frame discovers the last page.
+        queue.mutex.lock();
+        defer queue.mutex.unlock();
+        try streamer.processUnloads(center);
+        try testing.expectEqual(UnloadJob.State.idle, streamer.unload_job.state.load(.acquire));
+        try testing.expectEqualSlices(ChunkKey, &batch, streamer.unload_candidates.items);
+        try testing.expect(!streamer.has_processed_unloads);
+    }
+    try testing.expectEqual(@as(usize, 0), queue.count());
     for (0..8) |frame| {
         try streamer.processUnloads(center);
         try testing.expectEqual(@as(?usize, null), streamer.unload_discovery_cursor);
         try testing.expectEqual(@as(usize, 1), queue.count());
+        if (frame == 0) try testing.expectEqualSlices(ChunkKey, &batch, streamer.unload_job.keys[0..streamer.unload_job.count]);
         const job = queue.pop().?.data.generic;
         job.process_fn(job.context);
         streamer.finishUnloadJob();
