@@ -147,6 +147,7 @@ pub const WorldStreamer = struct {
     last_missing_scan_render_dist: i32 = 0,
     has_processed_unloads: bool = false,
     unload_candidates: std.ArrayListUnmanaged(ChunkKey) = .empty,
+    unload_discovery_cursor: ?usize = null,
     last_unload_pc_x: i32 = 0,
     last_unload_pc_z: i32 = 0,
     last_unload_render_dist: i32 = 0,
@@ -591,26 +592,36 @@ pub const WorldStreamer = struct {
         const unload_distance = @as(i128, self.render_distance) + CHUNK_UNLOAD_BUFFER;
         const unload_dist_sq = unload_distance * unload_distance;
 
-        if (self.unload_candidates.items.len == 0) {
-            self.storage.chunks_mutex.lockShared();
-            defer self.storage.chunks_mutex.unlockShared();
-            errdefer self.unload_candidates.clearRetainingCapacity();
-
-            var unload_iter = self.storage.iteratorUnsafe();
-            while (unload_iter.next()) |entry| {
-                const key = entry.key_ptr.*;
-                const data = entry.value_ptr.*;
-                if (outsideUnloadRange(key, center, unload_dist_sq) and canUnloadChunk(&data.chunk)) {
-                    try self.unload_candidates.append(self.allocator, key);
-                }
-            }
+        if (self.unload_candidates.items.len == 0 and self.unload_discovery_cursor == null) {
+            self.unload_discovery_cursor = 0;
             self.last_unload_pc_x = center.x;
             self.last_unload_pc_z = center.z;
             self.last_unload_render_dist = self.render_distance;
         }
 
+        try self.discoverUnloadCandidates(center, unload_dist_sq);
         self.processUnloadCandidates(center, unload_dist_sq);
-        self.has_processed_unloads = self.unload_candidates.items.len == 0;
+        self.has_processed_unloads = self.unload_candidates.items.len == 0 and self.unload_discovery_cursor == null;
+    }
+
+    fn discoverUnloadCandidates(self: *WorldStreamer, center: ChunkKey, unload_dist_sq: i128) !void {
+        var cursor = self.unload_discovery_cursor orelse return;
+        // Drain the bounded backlog before discovering another batch.
+        if (self.unload_candidates.items.len != 0) return;
+        const discovery_budget = 64;
+        try self.unload_candidates.ensureTotalCapacity(self.allocator, discovery_budget);
+        self.storage.chunks_mutex.lockShared();
+        defer self.storage.chunks_mutex.unlockShared();
+        const resident = self.storage.resident.items;
+        const end = @min(resident.len, cursor + discovery_budget);
+        while (cursor < end) : (cursor += 1) {
+            const chunk = &resident[cursor].chunk;
+            const key = ChunkKey{ .x = chunk.chunk_x, .z = chunk.chunk_z };
+            if (outsideUnloadRange(key, center, unload_dist_sq) and canUnloadChunk(chunk)) {
+                self.unload_candidates.appendAssumeCapacity(key);
+            }
+        }
+        self.unload_discovery_cursor = if (cursor < resident.len) cursor else null;
     }
 
     fn processUnloadCandidates(self: *WorldStreamer, center: ChunkKey, unload_dist_sq: i128) void {
@@ -651,6 +662,11 @@ pub const WorldStreamer = struct {
             if (self.storage.chunks.get(key)) |data| {
                 if (&data.chunk == chunk and data.chunk.state == .unloading) {
                     if (save_enqueued) data.chunk.modified = false;
+                    if (self.unload_discovery_cursor) |cursor| {
+                        // Storage fills a vacated slot from the end. Revisit
+                        // the slot if the scan previously passed it.
+                        self.unload_discovery_cursor = @min(cursor, data.resident_index);
+                    }
                     data.chunk.unpin();
                     _ = self.storage.removeUnlocked(key.x, key.z, self.vertex_allocator);
                 } else {
@@ -928,6 +944,7 @@ test "eviction clears cached corner light without losing an independent exterior
     streamer.save_manager = null;
     streamer.gpu_acceleration = GpuAccelerationCoordinator.init(null, null);
     streamer.unload_candidates = .empty;
+    streamer.unload_discovery_cursor = null;
     defer streamer.unload_candidates.deinit(testing.allocator);
     streamer.queue_coordinator = try ChunkQueueCoordinator.init(testing.allocator, &storage, undefined, undefined, undefined, undefined, &vertices, 1, &streamer.gpu_acceleration);
     defer streamer.queue_coordinator.deinit();
@@ -979,6 +996,14 @@ test "eviction clears cached corner light without losing an independent exterior
     try testing.expect(storage.get(0, 0) != null);
     streamer.processUnloadCandidates(.{ .x = 0, .z = 0 }, 0);
     try testing.expectEqual(@as(usize, 0), streamer.unload_candidates.items.len);
+
+    for (100..170) |x| _ = try storage.getOrCreate(@intCast(x), 0);
+    streamer.unload_discovery_cursor = 0;
+    try streamer.discoverUnloadCandidates(.{ .x = 0, .z = 0 }, 0);
+    try testing.expectEqual(@as(?usize, 64), streamer.unload_discovery_cursor);
+    try testing.expectEqual(@as(usize, 63), streamer.unload_candidates.items.len);
+    streamer.processUnloadCandidates(.{ .x = 0, .z = 0 }, 0);
+    try testing.expect(streamer.unload_discovery_cursor.? < 64);
 }
 
 /// Caller holds chunks_mutex. Queued edits pin the chunk; failed and canceled
@@ -1304,7 +1329,7 @@ test "two canceled edits stay resident until each seam relight finishes" {
     try testing.expect(!canUnloadChunk(left) and !canUnloadChunk(right));
     queue.setPaused(false);
     canceled.drain(true);
-    try testing.expect(!left.isPinned() and !right.isPinned());
+    try testing.expect(left.isPinned() and right.isPinned());
     try runQueuedRelightRetry(&queue, &canceled, &coordinator);
 
     // An unload boundary can now separate either edited chunk from the

@@ -115,6 +115,8 @@ pub const ChunkQueueCoordinator = struct {
     missing_scan_ring_index: i64 = 0,
     missing_rescan_requested: std.atomic.Value(bool) = .init(false),
     relight_retry_requested: std.atomic.Value(bool) = .init(false),
+    relight_retry_head: ?*Chunk = null,
+    relight_retry_tail: ?*Chunk = null,
 
     // Pending transition queues. Workers append under the respective mutex
     // when they flip a chunk into `.generated` or `.mesh_ready`; the main
@@ -142,6 +144,7 @@ pub const ChunkQueueCoordinator = struct {
     }
 
     pub fn deinit(self: *ChunkQueueCoordinator) void {
+        while (self.takeRelightRetry()) |chunk| chunk.unpin();
         self.upload_queue.deinit();
         self.pending_mesh_incoming.deinit(self.allocator);
         self.pending_upload_incoming.deinit(self.allocator);
@@ -167,32 +170,35 @@ pub const ChunkQueueCoordinator = struct {
         self.storage.chunks_mutex.lock();
         defer self.storage.chunks_mutex.unlock();
         const data = self.storage.chunks.get(key) orelse return;
-        if (!data.chunk.state.isPublished()) return;
-        if (data.chunk.lighting_valid) self.storage.lighting_epoch +%= 1;
-        data.chunk.relight_pending = true;
-        data.chunk.lighting_valid = false;
-        data.chunk.modified = true;
+        const chunk = &data.chunk;
+        if (!chunk.state.isPublished() or chunk.relight_pending) return;
+        if (chunk.lighting_valid) self.storage.lighting_epoch +%= 1;
+        chunk.relight_pending = true;
+        chunk.lighting_valid = false;
+        chunk.modified = true;
+        chunk.pin();
+        if (self.relight_retry_tail) |tail| {
+            tail.relight_next = chunk;
+        } else {
+            self.relight_retry_head = chunk;
+        }
+        self.relight_retry_tail = chunk;
         self.relight_retry_requested.store(true, .release);
     }
 
     pub fn takeRelightRetry(self: *ChunkQueueCoordinator) ?*Chunk {
-        if (!self.relight_retry_requested.swap(false, .acq_rel)) return null;
+        if (!self.relight_retry_requested.load(.acquire)) return null;
         self.storage.chunks_mutex.lock();
         defer self.storage.chunks_mutex.unlock();
-        var retry: ?*Chunk = null;
-        var chunks = self.storage.iteratorUnsafe();
-        while (chunks.next()) |entry| {
-            const chunk = &entry.value_ptr.*.chunk;
-            if (!chunk.state.isPublished() or !chunk.relight_pending) continue;
-            if (retry != null) {
-                self.relight_retry_requested.store(true, .release);
-                break;
-            }
-            chunk.relight_pending = false;
-            chunk.pin();
-            retry = chunk;
+        const chunk = self.relight_retry_head orelse return null;
+        self.relight_retry_head = chunk.relight_next;
+        if (self.relight_retry_head == null) {
+            self.relight_retry_tail = null;
+            self.relight_retry_requested.store(false, .release);
         }
-        return retry;
+        chunk.relight_next = null;
+        chunk.relight_pending = false;
+        return chunk;
     }
 
     pub fn hasInFlightWork(self: *const ChunkQueueCoordinator) bool {
@@ -330,11 +336,7 @@ pub const ChunkQueueCoordinator = struct {
             const dist_sq = clampedDistanceSquared(dx, dz);
 
             const key = ChunkKey{ .x = chunk_x, .z = chunk_z };
-            const data = self.storage.chunks.get(key) orelse data: {
-                const created = try self.storage.createChunkDataUnlocked(chunk_x, chunk_z);
-                try self.storage.chunks.put(key, created);
-                break :data created;
-            };
+            const data = try self.storage.getOrCreateUnlocked(key);
 
             switch (data.chunk.state) {
                 .missing => {
@@ -1089,6 +1091,33 @@ test "stale generation job resets chunk to missing" {
     ChunkQueueCoordinator.processGenJob(&coordinator, duplicate);
     try testing.expectEqual(Chunk.State.generating, data.chunk.state);
     try testing.expectEqual(@as(u32, 1), data.chunk.pin_count.load(.acquire));
+}
+
+test "failed mutation relight rejoins the retry queue behind waiting chunks" {
+    const testing = std.testing;
+    var storage = ChunkStorage.init(testing.allocator);
+    defer storage.deinitWithoutRHI();
+    const first = &(try storage.getOrCreate(0, 0)).chunk;
+    const second = &(try storage.getOrCreate(1, 0)).chunk;
+    first.state = .generated;
+    second.state = .generated;
+    var gpu = GpuAccelerationCoordinator.init(null, null);
+    var coordinator = try ChunkQueueCoordinator.init(testing.allocator, &storage, undefined, undefined, undefined, undefined, undefined, 1, &gpu);
+    defer coordinator.deinit();
+    const first_key = ChunkKey{ .x = 0, .z = 0 };
+    coordinator.requestRelightRetry(first_key);
+    coordinator.requestRelightRetry(first_key);
+    coordinator.requestRelightRetry(.{ .x = 1, .z = 0 });
+    for ([_]*Chunk{ first, second, first }) |expected| {
+        const next = coordinator.takeRelightRetry() orelse return error.MissingRetry;
+        defer next.unpin();
+        try testing.expectEqual(expected, next);
+        if (next == first) coordinator.requestRelightRetry(first_key);
+    }
+    const last = coordinator.takeRelightRetry() orelse return error.MissingRetry;
+    defer last.unpin();
+    try testing.expectEqual(first, last);
+    try testing.expect(coordinator.takeRelightRetry() == null);
 }
 
 test "saved arrival relight failure keeps the chunk unpublished until a rescan retries it" {

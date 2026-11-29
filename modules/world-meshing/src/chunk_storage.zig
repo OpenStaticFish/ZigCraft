@@ -54,6 +54,7 @@ pub const RenderPayload = struct {
 pub const ChunkData = struct {
     chunk: Chunk,
     render: RenderPayload,
+    resident_index: usize = 0,
 
     pub fn getMesh(self: *ChunkData) *ChunkMesh {
         return &self.render.mesh;
@@ -68,6 +69,7 @@ pub const ChunkStorage = struct {
     const CHUNK_POOL_CAPACITY = 256;
 
     chunks: std.HashMap(ChunkKey, *ChunkData, ChunkKeyContext, 80),
+    resident: std.ArrayListUnmanaged(*ChunkData) = .empty,
     free_list: std.ArrayListUnmanaged(*ChunkData),
     chunks_mutex: sync.RwLock,
     /// Serializes light/block writes against mesh and save readers.
@@ -131,6 +133,7 @@ pub const ChunkStorage = struct {
             self.allocator.destroy(data);
         }
         self.free_list.deinit(self.allocator);
+        self.resident.deinit(self.allocator);
         self.chunks.deinit();
     }
 
@@ -144,6 +147,7 @@ pub const ChunkStorage = struct {
             self.allocator.destroy(data);
         }
         self.free_list.deinit(self.allocator);
+        self.resident.deinit(self.allocator);
         self.chunks.deinit();
     }
 
@@ -195,17 +199,22 @@ pub const ChunkStorage = struct {
         self.chunks_mutex.lock();
         defer self.chunks_mutex.unlock();
 
-        if (self.chunks.get(key)) |data| return data;
+        return self.getOrCreateUnlocked(key);
+    }
 
-        const data = try self.createChunkDataUnlocked(cx, cz);
-        try self.chunks.put(key, data);
+    /// Caller holds chunks_mutex exclusively.
+    pub fn getOrCreateUnlocked(self: *ChunkStorage, key: ChunkKey) !*ChunkData {
+        if (self.chunks.get(key)) |data| return data;
+        try self.chunks.ensureUnusedCapacity(1);
+        try self.resident.ensureUnusedCapacity(self.allocator, 1);
+        const data = try self.createChunkDataUnlocked(key.x, key.z);
+        data.resident_index = self.resident.items.len;
+        self.resident.appendAssumeCapacity(data);
+        self.chunks.putAssumeCapacityNoClobber(key, data);
         return data;
     }
 
-    /// Create a fresh or pooled chunk data object without acquiring the lock.
-    /// SAFETY: Caller must hold chunks_mutex (exclusive lock) and insert the
-    /// returned pointer or destroy/re-pool it on failure.
-    pub fn createChunkDataUnlocked(self: *ChunkStorage, cx: i32, cz: i32) !*ChunkData {
+    fn createChunkDataUnlocked(self: *ChunkStorage, cx: i32, cz: i32) !*ChunkData {
         const data = if (self.free_list.items.len > 0) blk: {
             const last_index = self.free_list.items.len - 1;
             const pooled = self.free_list.items[last_index];
@@ -240,6 +249,9 @@ pub const ChunkStorage = struct {
     pub fn removeUnlocked(self: *ChunkStorage, cx: i32, cz: i32, vertex_allocator: anytype) bool {
         const key = ChunkKey{ .x = cx, .z = cz };
         if (self.chunks.fetchRemove(key)) |entry| {
+            const index = entry.value.resident_index;
+            _ = self.resident.swapRemove(index);
+            if (index < self.resident.items.len) self.resident.items[index].resident_index = index;
             entry.value.*.render.mesh.deinit(vertex_allocator);
             // Retain the large ChunkData allocation for future chunks. The mesh
             // has been fully deinitialized above; replace it with an empty mesh
