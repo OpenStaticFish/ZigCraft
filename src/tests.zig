@@ -145,6 +145,25 @@ test "benchmark matches measured submissions and drains the tail without adding 
     try std.testing.expectEqual(@as(f64, 24), results.gpu_ms.total.max);
 }
 
+test "AudioSystemManager teardown preserves allocator ownership" {
+    const audio = @import("engine-audio");
+    const AudioSystemManager = @import("game/audio_system_manager.zig").AudioSystemManager;
+    const allocator = std.testing.allocator;
+
+    // Exercise teardown without opening an SDL audio device.
+    const audio_system = try allocator.create(audio.AudioSystem);
+    errdefer allocator.destroy(audio_system);
+    audio_system.* = .{
+        .allocator = allocator,
+        .backend = undefined,
+        .manager = audio.manager.SoundManager.init(allocator),
+        .enabled = false,
+    };
+    const manager = try allocator.create(AudioSystemManager);
+    manager.* = .{ .audio_system = audio_system };
+    manager.deinit();
+}
+
 test {
     // Inline module test files (Issue #551)
     _ = @import("math_tests.zig");
