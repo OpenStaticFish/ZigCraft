@@ -188,8 +188,16 @@ pub const RenderGraph = struct {
         self.material_system = try MaterialSystem.init(self.allocator, atlas);
     }
 
-    pub fn materials(self: *RenderGraph) *MaterialSystem {
-        return self.material_system.?;
+    /// Scene draws share the frame-slot descriptor set. Resolve all its sampled
+    /// textures before even the first G-pass or sky bind, including when no
+    /// shadow or water-reflection draws precede them.
+    pub fn bindSceneTextures(self: *const RenderGraph, ctx: SceneContext) void {
+        if (self.material_system) |materials| {
+            materials.bindTerrainMaterial(ctx.render_ctx, ctx.env_map_handle);
+            ctx.render_ctx.bindTexture(ctx.lpv_textures.red, 11);
+            ctx.render_ctx.bindTexture(ctx.lpv_textures.green, 12);
+            ctx.render_ctx.bindTexture(ctx.lpv_textures.blue, 13);
+        }
     }
 
     pub fn getAtmosphereSystem(self: *RenderGraph) *AtmosphereSystem {
@@ -201,6 +209,7 @@ pub const RenderGraph = struct {
     }
 
     pub fn execute(self: *const RenderGraph, ctx: SceneContext) !void {
+        self.bindSceneTextures(ctx);
         var main_pass_started = false;
         for (self.passes.items) |pass| {
             updateMainPassState(ctx, pass, &main_pass_started);
@@ -234,12 +243,7 @@ const SHADOW_PASS_NAMES = [_][]const u8{ "ShadowPass0", "ShadowPass1", "ShadowPa
 
 pub const ShadowPass = struct {
     cascade_index: u32,
-    material_system: *MaterialSystem,
     enabled: bool = true,
-
-    pub fn init(cascade_index: u32, material_system: *MaterialSystem) ShadowPass {
-        return .{ .cascade_index = cascade_index, .material_system = material_system };
-    }
 
     const VTABLES = [_]IRenderPass.VTable{
         .{ .name = "ShadowPass0", .needs_main_pass = false, .enabled = isEnabled, .execute = execute },
@@ -306,10 +310,6 @@ pub const ShadowPass = struct {
             });
         }
 
-        // Keep cutout casters sampling the terrain atlas during the shadow pass.
-        // Without this, shadow.frag can alpha-clip against whatever texture was last bound.
-        self.material_system.bindTerrainMaterial(ctx.render_ctx, ctx.env_map_handle);
-
         ctx.shadow_ctx.beginPass(cascade_idx, light_space_matrix);
         errdefer ctx.shadow_ctx.endPass();
         const caster_bounds = CSM.computeCasterBounds(cascades.receiver_corners[cascade_idx], ctx.shadow_sun_dir, ctx.shadow.caster_distance);
@@ -325,12 +325,7 @@ pub const ShadowPass = struct {
 };
 
 pub const GPass = struct {
-    material_system: *MaterialSystem,
     enabled: bool = true,
-
-    pub fn init(material_system: *MaterialSystem) GPass {
-        return .{ .material_system = material_system };
-    }
 
     const VTABLE = IRenderPass.VTable{
         .name = "GPass",
@@ -350,11 +345,8 @@ pub const GPass = struct {
         return self.enabled and (ctx.ssao_enabled or ctx.taa_enabled);
     }
 
-    fn execute(ptr: *anyopaque, ctx: SceneContext) anyerror!void {
-        const self: *GPass = @ptrCast(@alignCast(ptr));
+    fn execute(_: *anyopaque, ctx: SceneContext) anyerror!void {
         ctx.render_ctx.beginGPass();
-        const atlas = self.material_system.getAtlasHandles(ctx.env_map_handle);
-        ctx.render_ctx.bindTexture(atlas.diffuse, 1);
         ctx.world.renderOpaque(ctx.view_proj, ctx.camera.position);
         ctx.render_ctx.endGPass();
     }
@@ -441,12 +433,6 @@ pub const CloudPass = struct {
 };
 
 pub const OpaquePass = struct {
-    material_system: *MaterialSystem,
-
-    pub fn init(material_system: *MaterialSystem) OpaquePass {
-        return .{ .material_system = material_system };
-    }
-
     const VTABLE = IRenderPass.VTable{
         .name = "OpaquePass",
         .needs_main_pass = true,
@@ -459,12 +445,7 @@ pub const OpaquePass = struct {
         };
     }
 
-    fn execute(ptr: *anyopaque, ctx: SceneContext) anyerror!void {
-        const self: *OpaquePass = @ptrCast(@alignCast(ptr));
-        self.material_system.bindTerrainMaterial(ctx.render_ctx, ctx.env_map_handle);
-        ctx.render_ctx.bindTexture(ctx.lpv_textures.red, 11);
-        ctx.render_ctx.bindTexture(ctx.lpv_textures.green, 12);
-        ctx.render_ctx.bindTexture(ctx.lpv_textures.blue, 13);
+    fn execute(_: *anyopaque, ctx: SceneContext) anyerror!void {
         ctx.world.renderOpaque(ctx.view_proj, ctx.camera.position);
     }
 };
@@ -594,12 +575,7 @@ pub const FXAAPass = struct {
 };
 
 pub const WaterReflectionPass = struct {
-    material_system: *MaterialSystem,
     enabled: bool = true,
-
-    pub fn init(material_system: *MaterialSystem) WaterReflectionPass {
-        return .{ .material_system = material_system };
-    }
 
     const VTABLE = IRenderPass.VTable{
         .name = "WaterReflectionPass",
@@ -619,9 +595,7 @@ pub const WaterReflectionPass = struct {
         return self.enabled;
     }
 
-    fn execute(ptr: *anyopaque, ctx: SceneContext) anyerror!void {
-        const self: *WaterReflectionPass = @ptrCast(@alignCast(ptr));
-
+    fn execute(_: *anyopaque, ctx: SceneContext) anyerror!void {
         const bounds = ctx.world.fluidReflectionBounds(ctx.view_proj, ctx.camera.position);
         ctx.water_ctx.beginReflectionRegion(bounds orelse .full);
         defer ctx.water_ctx.endReflectionPass();
@@ -630,11 +604,6 @@ pub const WaterReflectionPass = struct {
 
         const proj = ctx.camera.getProjectionMatrixReverseZ(ctx.aspect);
         const reflected_vp = ctx.water_ctx.computeReflectedViewProj(ctx.camera.getViewMatrixOriginCentered(), proj, ctx.camera.position);
-
-        self.material_system.bindTerrainMaterial(ctx.render_ctx, ctx.env_map_handle);
-        ctx.render_ctx.bindTexture(ctx.lpv_textures.red, 11);
-        ctx.render_ctx.bindTexture(ctx.lpv_textures.green, 12);
-        ctx.render_ctx.bindTexture(ctx.lpv_textures.blue, 13);
 
         ctx.world.renderOpaque(reflected_vp, ctx.camera.position);
     }

@@ -120,7 +120,7 @@ pub fn check(system: *graphics.RenderSystem, vk: *graphics.VulkanContext, world:
     defer testing.allocator.free(path);
     var full: ?[]u8 = null;
     defer if (full) |bytes| c.stbi_image_free(bytes.ptr);
-    var reflection = graphics.render_graph.WaterReflectionPass.init(system.getRenderGraph().materials());
+    var reflection = graphics.render_graph.WaterReflectionPass{};
     for ([_]ReflectionScene.Mode{ .full, .scissored, .clear_only }) |mode| {
         try testing.expect(try render.beginFrame());
         errdefer render.abortFrame();
@@ -132,8 +132,6 @@ pub fn check(system: *graphics.RenderSystem, vk: *graphics.VulkanContext, world:
         uniforms.sun_dir = .up;
         uniforms.ambient = 1;
         try render.updateGlobalUniforms(uniforms, .{ .view_proj = vp });
-        render.beginGPass();
-        render.endGPass();
         var fixture = ReflectionScene{ .mode = mode, .world = view, .render = render, .vertices = buffer };
         // Populate only the dependencies consumed by the reflection graph pass.
         var scene: graphics.SceneContext = undefined;
@@ -148,6 +146,9 @@ pub fn check(system: *graphics.RenderSystem, vk: *graphics.VulkanContext, world:
         scene.timing = gpu.timing();
         scene.env_map_handle = if (system.env_map) |env| env.handle else 0;
         scene.lpv_textures = .{};
+        system.getRenderGraph().bindSceneTextures(scene);
+        render.beginGPass();
+        render.endGPass();
         try reflection.pass().execute(scene);
         const uploaded: *const math.Mat4 = @ptrCast(@alignCast(vk.descriptors.global_ubos_mapped[vk.frames.current_frame].?));
         try testing.expectEqual(uploaded.*, fixture.bounds_matrix.?);
