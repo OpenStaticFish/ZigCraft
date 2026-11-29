@@ -70,12 +70,12 @@ For each issue, use this exact format:
 **Suggested Fix:** Specific code changes needed
 ```
 
-## ⚠️ High Priority Issues (Should Fix)
+## ⚠️ High Priority Issues (Must Fix - Blocks Merge)
 Same approach as Critical - check previous reviews first, acknowledge fixes, only report unresolved issues.
 
 Same format as Critical, but with **[HIGH]** prefix.
 
-## 💡 Medium Priority Issues (Nice to Fix)
+## 💡 Medium Priority Issues (Advisory)
 Same approach - verify previous reports, acknowledge fixes, report only still-present issues.
 
 Same format, with **[MEDIUM]** prefix.
@@ -102,8 +102,8 @@ Rate your confidence in this PR being ready to merge (0-100%).
 **How to interpret:**
 - 0-30%: Major concerns, do not merge without significant rework
 - 31-60%: Moderate concerns, several issues need addressing
-- 61-80%: Minor concerns, mostly ready with some fixes
-- 81-100%: High confidence, ready to merge or with trivial fixes
+- 61-79%: Minor concerns, mostly ready with some fixes
+- 80-100%: High confidence, ready to merge with any remaining advisory findings
 
 ### Confidence Breakdown:
 - **Code Quality:** XX% (how well-written is the code?)
@@ -112,9 +112,9 @@ Rate your confidence in this PR being ready to merge (0-100%).
 - **Test Coverage:** XX% (are changes adequately tested?)
 
 ### Merge Readiness:
-- [ ] All critical issues resolved
+- [ ] All critical and high priority issues resolved
 - [ ] SOLID average score >= 6.0
-- [ ] Overall confidence >= 60%
+- [ ] Overall confidence >= 80%
 - [ ] No security concerns
 - [ ] Tests present and passing (if applicable)
 
@@ -143,7 +143,7 @@ Rules for the JSON block:
 - Counts must be integers.
 - `overall_confidence_score` must be an integer from 0 to 100.
 - If any critical, high, or medium issues remain, the counts must reflect them.
-- Use `MERGE` only when there are no unresolved critical, high, or medium issues and the score is at least 80.
+- Use `MERGE` only when there are no unresolved critical or high priority issues and the score is at least 80. Medium priority issues are advisory and do not by themselves prevent a `MERGE` recommendation.
 
 ---
 

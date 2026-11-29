@@ -115,7 +115,7 @@ decision=$(jq -ser --arg head "$head" '
         and (.overall_confidence_score | nat and . <= 100)
         and (.recommendation | IN("MERGE","MERGE WITH FIXES","DO NOT MERGE")))
     then .[0] | if .recommendation == "MERGE" and .overall_confidence_score >= 80 and
-        ([.critical_issues,.high_priority_issues,.medium_priority_issues] | all(. == 0))
+        ([.critical_issues,.high_priority_issues] | all(. == 0))
         then "success" else "failure" end
     else error("invalid review verdict") end' "$tmp/verdict")
 
