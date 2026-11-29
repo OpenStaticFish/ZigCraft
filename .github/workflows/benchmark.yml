@@ -8,9 +8,16 @@ on:
         type: string
         required: false
         default: "60"
+      runner:
+        description: Lavapipe runner class (separate performance testbeds)
+        type: choice
+        default: blacksmith-2vcpu-ubuntu-2404
+        options:
+          - blacksmith-2vcpu-ubuntu-2404
+          - blacksmith-16vcpu-ubuntu-2404
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.runner }}
   cancel-in-progress: true
 
 env:
@@ -24,7 +31,11 @@ jobs:
   benchmark:
     permissions:
       contents: read
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    strategy:
+      matrix:
+        runner:
+          - ${{ inputs.runner == 'blacksmith-16vcpu-ubuntu-2404' && 'blacksmith-16vcpu-ubuntu-2404' || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -44,36 +55,58 @@ jobs:
         uses: ./.github/actions/setup-lavapipe
 
       - name: Run benchmark suite
+        id: suite
         uses: ./.github/actions/run-with-log
         with:
           name: Benchmark
           timeout: 55m
           log-file: benchmark.log
-          command: mkdir -p "$MESA_SHADER_CACHE_DIR" && devenv shell --profile graphics -- bash scripts/run_benchmark.sh --duration "$BENCHMARK_DURATION" --presets low,medium,high --scenarios stationary,traversal,rapid-turn,teleport-eviction --benchmark-world overworld --output-dir benchmark-results --per-preset-timeout 600
+          command: |
+            set -eu
+            mkdir -p "$MESA_SHADER_CACHE_DIR"
+            export ZIGCRAFT_BENCHMARK_GPU_DRIVER="$VK_ICD_FILENAMES"
+            devenv shell --profile graphics -- bash scripts/run_benchmark.sh --duration "$BENCHMARK_DURATION" --presets low,medium,high --scenarios stationary,traversal,rapid-turn,teleport-eviction --benchmark-world overworld --output-dir benchmark-results --per-preset-timeout 600 --keep-going
         env:
           XDG_RUNTIME_DIR: /tmp/runtime-runner
           WAYLAND_DISPLAY: headless
           MESA_SHADER_CACHE_DIR: /tmp/mesa_shader_cache
           SDL_AUDIODRIVER: dummy
           ZIGCRAFT_SAFE_MODE: "1"
+          ZIGCRAFT_BENCHMARK_EVIDENCE: "1"
+          ZIGCRAFT_BENCHMARK_REPORT_ONLY_TIMING: "1"
+          ZIGCRAFT_BENCHMARK_RUNNER: ${{ matrix.runner }}
+          ZIGCRAFT_BENCHMARK_GPU_ADAPTER: Mesa Lavapipe
           BENCHMARK_DURATION: ${{ inputs.duration || '60' }}
-
-      - name: Validate benchmark results
-        run: |
-          for result in benchmark-results/*/*.json; do
-            bash scripts/validate_benchmark_artifact.sh --result "$result"
-          done
 
       - name: Stop headless Wayland compositor
         if: always()
         uses: ./.github/actions/stop-weston
 
       - name: Reject Vulkan validation errors in benchmark log
+        id: validation
+        if: ${{ !cancelled() && steps.suite.outcome != 'skipped' }}
         run: |
-          if rg -n -i 'vuid-|validation.*(error|failed)|(error|failed).*validation' benchmark.log; then
+          test -s benchmark.log
+          if grep -Ein 'vuid-|validation.*(error|failed)|(error|failed).*validation' benchmark.log; then
             printf 'Vulkan validation errors were reported during the benchmark.\n' >&2
             exit 1
+          else
+            test "$?" -eq 1
           fi
+
+      - name: Assemble validated benchmark baseline
+        if: ${{ success() && steps.suite.outcome == 'success' && steps.validation.outcome == 'success' }}
+        id: baseline
+        run: python3 scripts/benchmark_baseline.py assemble --require-complete-gpu --output benchmark-baseline.json benchmark-results/*/*.json
+
+      - name: Upload validated benchmark baseline
+        if: ${{ steps.baseline.outcome == 'success' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: benchmark-baseline
+          path: benchmark-baseline.json
+          if-no-files-found: error
+          retention-days: 30
 
       - name: Install Bencher CLI
         if: env.BENCHER_API_TOKEN != '' && env.BENCHER_PROJECT != ''
@@ -83,17 +116,28 @@ jobs:
         if: env.BENCHER_API_TOKEN != '' && env.BENCHER_PROJECT != ''
         env:
           BENCHER_BRANCH: ${{ github.ref_name }}
+          BENCHER_TESTBED: ${{ matrix.runner }}-lavapipe-world-v2
         run: |
-          for preset in low medium high; do for scenario in stationary traversal rapid-turn teleport-eviction; do
-            bencher run \
-              --project "$BENCHER_PROJECT" \
-              --branch "$BENCHER_BRANCH" \
-              --testbed "github-actions-lavapipe" \
-              --token "$BENCHER_API_TOKEN" \
-              --adapter json \
-              --err \
-              "cat benchmark-results/${preset}/${scenario}.json"
-          done; done
+          report="$RUNNER_TEMP/bencher-results.json"
+          jq -e '
+            [.results[][] |
+              if .build.sampled_scene != "world" or .frame_time_method != "uncapped-wall-clock" then
+                error("incompatible scene or FPS method for the world-v2 testbed")
+              else
+                {key: "\(.preset)/\(.scenario)/\(.duration_s)s", value: {
+                  "fps-p1": {value: .fps.p1},
+                  "fps-avg": {value: .fps.avg},
+                  "gpu-total-avg-ms": {value: .gpu_ms.total.avg},
+                  "draw-calls-avg": {value: .draw_calls_avg}
+                }}
+              end] | from_entries
+          ' benchmark-baseline.json > "$report"
+          bencher run \
+            --project "$BENCHER_PROJECT" \
+            --branch "$BENCHER_BRANCH" \
+            --testbed "$BENCHER_TESTBED" \
+            --adapter json \
+            --file "$report"
 
       - name: Upload benchmark artifacts
         if: always()

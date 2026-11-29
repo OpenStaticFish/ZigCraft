@@ -713,6 +713,7 @@ fn defineBuildSteps(
         .{ "game-core-input-settings", "modules/game-core/src/input_settings.zig", game_core },
         .{ "game-core-benchmark", "modules/game-core/src/benchmark.zig", game_core },
         .{ "world-runtime-streamer", "modules/world-runtime/src/world_streamer.zig", modules.world_runtime },
+        .{ "world-runtime-renderer", "modules/world-runtime/src/world_renderer.zig", modules.world_runtime },
     }) |entry| {
         const module_test_root = b.createModule(.{
             .root_source_file = b.path(entry[1]),
@@ -838,6 +839,8 @@ fn defineBuildSteps(
 
     const test_integration_step = b.step("test-integration", "Run integration smoke test");
     const run_integration_tests = addRunArtifact(b, exe_integration_tests);
+    // Exercise the caster-coverage launch override in the offscreen world test.
+    if (opts.skip_present) run_integration_tests.setEnvironmentVariable("ZIGCRAFT_DEBUG_SHADER", "3");
     run_integration_tests.stdio_limit = .unlimited;
     run_integration_tests.step.dependOn(&shader_cmd.step);
     test_integration_step.dependOn(&run_integration_tests.step);

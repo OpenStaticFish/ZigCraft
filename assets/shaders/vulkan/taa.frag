@@ -8,22 +8,14 @@ layout(set = 0, binding = 1) uniform sampler2D uHistory;
 layout(set = 0, binding = 2) uniform sampler2D uVelocity;
 
 layout(push_constant) uniform TAAPush {
+    ivec2 active_extent;
     float blend_factor;
     float velocity_rejection;
     float reset_history;
-    float _pad;
 } taa;
 
-vec3 sampleHdr(vec2 uv) {
-    return texture(uCurrentHdr, uv).rgb;
-}
-
-vec3 sampleHistory(vec2 uv) {
-    return texture(uHistory, uv).rgb;
-}
-
-vec2 sampleVelocity(vec2 uv) {
-    return texture(uVelocity, uv).rg;
+vec3 sampleHdr(ivec2 pixel) {
+    return texelFetch(uCurrentHdr, clamp(pixel, ivec2(0), taa.active_extent - 1), 0).rgb;
 }
 
 vec3 rgbToYCoCg(vec3 c) {
@@ -49,29 +41,30 @@ vec3 clampToAabb(vec3 color, vec3 aabb_min, vec3 aabb_max) {
 }
 
 void main() {
-    vec3 current = sampleHdr(outUV);
+    ivec2 pixel = ivec2(gl_FragCoord.xy);
+    vec3 current = sampleHdr(pixel);
 
     if (taa.reset_history > 0.5) {
         outColor = vec4(current, 1.0);
         return;
     }
 
-    vec2 velocity = sampleVelocity(outUV);
+    // Motion vectors are in normalized scene coordinates, independent of scale.
+    vec2 velocity = texelFetch(uVelocity, pixel, 0).rg;
     float speed = length(velocity);
     if (speed > taa.velocity_rejection) {
         outColor = vec4(current, 1.0);
         return;
     }
 
-    vec2 texel_size = 1.0 / vec2(textureSize(uCurrentHdr, 0));
-    vec3 n0 = sampleHdr(outUV + vec2(-texel_size.x, -texel_size.y));
-    vec3 n1 = sampleHdr(outUV + vec2( 0.0,           -texel_size.y));
-    vec3 n2 = sampleHdr(outUV + vec2( texel_size.x,  -texel_size.y));
-    vec3 n3 = sampleHdr(outUV + vec2(-texel_size.x,   0.0));
-    vec3 n4 = sampleHdr(outUV + vec2( texel_size.x,   0.0));
-    vec3 n5 = sampleHdr(outUV + vec2(-texel_size.x,   texel_size.y));
-    vec3 n6 = sampleHdr(outUV + vec2( 0.0,            texel_size.y));
-    vec3 n7 = sampleHdr(outUV + vec2( texel_size.x,   texel_size.y));
+    vec3 n0 = sampleHdr(pixel + ivec2(-1, -1));
+    vec3 n1 = sampleHdr(pixel + ivec2( 0, -1));
+    vec3 n2 = sampleHdr(pixel + ivec2( 1, -1));
+    vec3 n3 = sampleHdr(pixel + ivec2(-1,  0));
+    vec3 n4 = sampleHdr(pixel + ivec2( 1,  0));
+    vec3 n5 = sampleHdr(pixel + ivec2(-1,  1));
+    vec3 n6 = sampleHdr(pixel + ivec2( 0,  1));
+    vec3 n7 = sampleHdr(pixel + ivec2( 1,  1));
 
     vec3 aabb_min = min(current, min(min(n0, n1), min(n2, n3)));
     aabb_min = min(aabb_min, min(min(n4, n5), min(n6, n7)));
@@ -91,13 +84,17 @@ void main() {
         return;
     }
 
-    vec3 history = sampleHistory(history_uv);
+    // History uses the same active extent as this frame, in a native-sized image.
+    vec2 history_pixel = clamp(history_uv * taa.active_extent, vec2(0.5), vec2(taa.active_extent) - 0.5);
+    vec3 history = texture(uHistory, history_pixel / vec2(textureSize(uHistory, 0))).rgb;
     vec3 history_ycocg = rgbToYCoCg(history);
     vec3 clamped_ycocg = clampToAabb(history_ycocg, aabb_min_ycocg, aabb_max_ycocg);
     vec3 clamped_history = yCoCgToRgb(clamped_ycocg);
 
     float blend = taa.blend_factor;
-    blend *= clamp(1.0 - speed / taa.velocity_rejection, 0.2, 1.0);
+    if (speed > 0.0) {
+        blend *= clamp(1.0 - speed / taa.velocity_rejection, 0.2, 1.0);
+    }
 
     vec3 result = mix(current, clamped_history, blend);
     outColor = vec4(result, 1.0);

@@ -10,7 +10,7 @@ const shader_registry = @import("shader_registry.zig");
 const BLOOM_MIP_COUNT = rhi.BLOOM_MIP_COUNT;
 
 pub const BloomPushConstants = extern struct {
-    texel_size: [2]f32,
+    source_extent: [2]f32,
     threshold_or_radius: f32, // Downsample: threshold, Upsample: filterRadius
     soft_threshold_or_intensity: f32, // Downsample: softThreshold, Upsample: bloomIntensity
     mip_level: i32, // Downsample: mipLevel, Upsample: unused
@@ -449,7 +449,7 @@ pub const BloomSystem = struct {
             const src_height: f32 = if (i == 0) @floatFromInt(hdr_extent.height) else @floatFromInt(self.mip_heights[i - 1]);
 
             const push = BloomPushConstants{
-                .texel_size = .{ 1.0 / src_width, 1.0 / src_height },
+                .source_extent = .{ src_width, src_height },
                 .threshold_or_radius = if (i == 0) self.threshold else 0.0,
                 .soft_threshold_or_intensity = 0.5,
                 .mip_level = @intCast(i),
@@ -498,7 +498,7 @@ pub const BloomSystem = struct {
             const src_height: f32 = @floatFromInt(self.mip_heights[src_mip]);
 
             const push = BloomPushConstants{
-                .texel_size = .{ 1.0 / src_width, 1.0 / src_height },
+                .source_extent = .{ src_width, src_height },
                 .threshold_or_radius = 1.0,
                 .soft_threshold_or_intensity = self.intensity,
                 .mip_level = 0,

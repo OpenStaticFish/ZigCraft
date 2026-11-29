@@ -6,11 +6,16 @@ const Utils = @import("utils.zig");
 const shader_registry = @import("shader_registry.zig");
 
 pub const TAAPushConstants = extern struct {
+    active_extent: [2]i32,
     blend_factor: f32,
     velocity_rejection: f32,
     reset_history: f32,
-    _pad: f32,
 };
+
+comptime {
+    std.debug.assert(@offsetOf(TAAPushConstants, "blend_factor") == 8);
+    std.debug.assert(@sizeOf(TAAPushConstants) == 20);
+}
 
 const DESCRIPTOR_SETS_PER_FRAME: usize = 2;
 const TAA_DESCRIPTOR_SET_COUNT: usize = rhi.MAX_FRAMES_IN_FLIGHT * DESCRIPTOR_SETS_PER_FRAME;
@@ -34,6 +39,7 @@ pub const TAASystem = struct {
     output_texture: rhi.TextureHandle = 0,
     framebuffers: [2]c.VkFramebuffer = .{ null, null },
     extent: c.VkExtent2D = .{ .width = 0, .height = 0 },
+    history_extent: c.VkExtent2D = .{ .width = 0, .height = 0 },
     history_index: usize = 0,
 
     pub fn ensureResources(
@@ -372,10 +378,10 @@ pub const TAASystem = struct {
         c.vkCmdBindDescriptorSets(command_buffer, c.VK_PIPELINE_BIND_POINT_GRAPHICS, self.pipeline_layout, 0, 1, &descriptor_set, 0, null);
 
         const push = TAAPushConstants{
+            .active_extent = .{ @intCast(extent.width), @intCast(extent.height) },
             .blend_factor = self.blend_factor,
             .velocity_rejection = self.velocity_rejection,
-            .reset_history = if (self.history_valid) 0.0 else 1.0,
-            ._pad = 0.0,
+            .reset_history = if (self.history_valid and std.meta.eql(self.history_extent, extent)) 0.0 else 1.0,
         };
         c.vkCmdPushConstants(command_buffer, self.pipeline_layout, c.VK_SHADER_STAGE_FRAGMENT_BIT, 0, @sizeOf(TAAPushConstants), &push);
 
@@ -389,10 +395,11 @@ pub const TAASystem = struct {
         self.ran_this_frame = true;
     }
 
-    pub fn commitFrame(self: *TAASystem) void {
+    pub fn commitFrame(self: *TAASystem, extent: c.VkExtent2D) void {
+        self.history_valid = self.ran_this_frame;
         if (!self.ran_this_frame) return;
         self.history_index = (self.history_index + 1) % self.history_textures.len;
-        self.history_valid = true;
+        self.history_extent = extent;
     }
 
     pub fn discardFrame(self: *TAASystem) void {

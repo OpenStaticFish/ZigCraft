@@ -86,5 +86,10 @@ jobs:
           python3 scripts/test_ci_changes.py
           ruby scripts/test_ci_diff.rb
 
+      - name: Test benchmark artifacts and trend publication
+        run: |
+          python3 scripts/test_run_benchmark.py
+          ruby scripts/test_benchmark_publication.rb
+
       - name: Validate devenv configuration
         run: devenv info >/dev/null

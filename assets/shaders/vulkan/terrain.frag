@@ -519,15 +519,26 @@ void main() {
     float skyVisibility = clamp(vSkyLight, 0.0, 1.0);
     float atmosphericVisibility = skyVisibilityFactor(skyVisibility);
     float cascadeDistance = max(vViewDepth, 0.0);
-    int layer = selectShadowCascade(vFragPosWorld, cascadeDistance);
+    // Cascade selection projects into up to four shadow maps. Only the
+    // cascade diagnostics still need that work when shadow strength is zero.
+    bool inspectCascades = global.viewport_size.z > 0.5 &&
+        global.viewport_size.w >= DEBUG_CASCADE_INDEX - 0.5 &&
+        global.viewport_size.w < DEBUG_SEAM_DIAG + 0.5;
+    int layer = 0;
     float shadowFactor = 0.0;
-    shadowFactor = computeShadowCascades(vFragPosWorld, N, L, cascadeDistance, layer);
-    shadowFactor *= 1.0 - smoothstep(shadows.fade_params.x, shadows.fade_params.y, cascadeDistance);
-    if (isCloud) shadowFactor = 0.0;
+    if (global.shadow_params.z > 0.0 || inspectCascades) {
+        layer = selectShadowCascade(vFragPosWorld, cascadeDistance);
+        shadowFactor = computeShadowCascades(vFragPosWorld, N, L, cascadeDistance, layer);
+        shadowFactor *= 1.0 - smoothstep(shadows.fade_params.x, shadows.fade_params.y, cascadeDistance);
+        if (isCloud) shadowFactor = 0.0;
+    }
     
     float totalShadow = shadowFactor * clamp(global.shadow_params.z, 0.0, 1.0);
 
-    float ssao = mix(1.0, texture(uSSAOMap, gl_FragCoord.xy / global.viewport_size.xy).r, global.pbr_params.w);
+    float ssao = 1.0;
+    if (global.pbr_params.w > 0.0) {
+        ssao = mix(1.0, texture(uSSAOMap, gl_FragCoord.xy / global.viewport_size.xy).r, global.pbr_params.w);
+    }
     float ao = mix(1.0, vAO, mix(0.4, 0.05, clamp(viewDistance / AO_FADE_DISTANCE, 0.0, 1.0)));
 
     vec3 albedo = vColor;

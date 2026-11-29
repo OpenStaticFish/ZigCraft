@@ -74,10 +74,53 @@ pub const Summary = struct {
 };
 
 pub const GpuSummary = struct {
+    total_method: []const u8 = "measured-submission-timestamps",
     shadow_avg: f64,
     opaque_avg: f64,
     total_avg: f64,
     total: Summary,
+    completed_samples: usize,
+    // Pass durations can overlap; their sum is not a device-wide frame timer.
+    completed_pass_ms_avg: GpuPassMs,
+};
+
+pub const CpuPhaseMs = struct {
+    begin_frame: f64 = 0,
+    fence_wait_within_begin_frame: f64 = 0,
+    screen_update: f64 = 0,
+    record_draw: f64 = 0,
+    end_frame_submit: f64 = 0,
+};
+
+const GpuPassMs = struct {
+    shadow: f64 = 0,
+    g_pass: f64 = 0,
+    ssao: f64 = 0,
+    lpv: f64 = 0,
+    sky: f64 = 0,
+    @"opaque": f64 = 0,
+    bloom: f64 = 0,
+    fxaa: f64 = 0,
+    post_process: f64 = 0,
+    water_reflection: f64 = 0,
+    water: f64 = 0,
+    cloud: f64 = 0,
+    entity: f64 = 0,
+    taa: f64 = 0,
+    mesh_build: f64 = 0,
+
+    fn fromTiming(gpu: GpuTimingResults) GpuPassMs {
+        var passes = GpuPassMs{};
+        for (gpu.shadow_pass_ms) |cascade| passes.shadow += cascade;
+        inline for (std.meta.fields(GpuPassMs)) |field| {
+            if (comptime std.mem.eql(u8, field.name, "g_pass")) {
+                passes.g_pass = gpu.g_pass_ms;
+            } else if (comptime !std.mem.eql(u8, field.name, "shadow")) {
+                @field(passes, field.name) = @field(gpu, field.name ++ "_pass_ms");
+            }
+        }
+        return passes;
+    }
 };
 
 pub const WorstFrame = struct {
@@ -86,11 +129,16 @@ pub const WorstFrame = struct {
     gpu_total_ms: f64,
     dominant_gpu_pass: []const u8,
     dominant_gpu_pass_ms: f64,
+    cpu_phase_ms: CpuPhaseMs = .{},
+    // Absolute submission ID of this sample's GPU work, once retired.
+    retired_gpu_frame_index: ?usize = null,
 };
 
 pub const BuildMetadata = struct {
     mode: []const u8,
     world: []const u8,
+    timing_limits_enforced: bool = true,
+    sampled_scene: []const u8 = "world",
     headless: bool = true,
     resolution: [2]u32 = .{ 1920, 1080 },
 };
@@ -125,10 +173,12 @@ pub const BenchmarkResults = struct {
     gpu_memory_mb_max: f64,
     frames: u32,
     duration_s: f32,
+    frame_time_method: []const u8 = "uncapped-wall-clock",
     fps: Summary,
     frame_ms: Summary,
     max_frame_ms: f64,
     cpu_ms_avg: f64,
+    cpu_phase_ms_avg: CpuPhaseMs,
     gpu_ms: GpuSummary,
     draw_calls_avg: f64,
     vertices_avg: f64,
@@ -138,11 +188,11 @@ pub const BenchmarkResults = struct {
 };
 
 const FrameSample = struct {
-    cpu_ms: f32,
+    frame_ms: f32,
+    cpu_phase_ms: CpuPhaseMs,
     fps: f32,
-    gpu_shadow_ms: f32,
-    gpu_opaque_ms: f32,
-    gpu_total_ms: f32,
+    submission_index: usize,
+    gpu: ?GpuTimingResults = null,
     draw_calls: u32,
     vertices: u64,
     chunks_rendered: u32,
@@ -155,6 +205,14 @@ pub const SloThresholds = struct {
     draw_calls_max: f64,
     vertices_max: f64,
     gpu_memory_mb_max: f64,
+
+    fn exceededBy(self: SloThresholds, results: BenchmarkResults) bool {
+        const slow = results.fps.p1 < self.fps_p1_min or results.max_frame_ms > self.max_frame_ms;
+        return (results.build.timing_limits_enforced and slow) or
+            results.draw_calls_avg > self.draw_calls_max or
+            results.vertices_avg > self.vertices_max or
+            results.gpu_memory_mb_max > self.gpu_memory_mb_max;
+    }
 };
 
 pub const BenchmarkRunner = struct {
@@ -186,7 +244,11 @@ pub const BenchmarkRunner = struct {
             .render_distance = render_distance,
             .duration_s = duration_s,
             .world_seed = world_seed,
-            .build = .{ .mode = build_mode, .world = benchmark_world },
+            .build = .{
+                .mode = build_mode,
+                .world = benchmark_world,
+                .timing_limits_enforced = !environmentFlag("ZIGCRAFT_BENCHMARK_REPORT_ONLY_TIMING"),
+            },
             .provenance = provenanceFromEnvironment(),
             .output_path = output_path,
             .start_ms = nowMs(),
@@ -213,7 +275,7 @@ pub const BenchmarkRunner = struct {
         player.target_block = null;
     }
 
-    pub fn recordFrame(self: *BenchmarkRunner, dt: f32, fps: f32, gpu: GpuTimingResults, world_stats: ?WorldStats, draw_calls: u32, gpu_memory_mb: f32) !void {
+    pub fn recordFrame(self: *BenchmarkRunner, dt: f32, cpu_phase_ms: CpuPhaseMs, gpu: GpuTimingResults, world_stats: ?WorldStats, draw_calls: u32, gpu_memory_mb: f32) !void {
         if (!std.math.isFinite(dt) or dt <= 0.0) return error.InvalidBenchmarkSample;
         self.elapsed_s += dt;
         if (!self.warmup_ready) {
@@ -224,20 +286,40 @@ pub const BenchmarkRunner = struct {
             if (wallElapsedSeconds(self) > 90.0) self.warmup_timed_out = true;
             return;
         }
-        const shadow_ms = averageArray(&gpu.shadow_pass_ms);
+        const submission = gpu.submitted_frame_index orelse return error.MissingBenchmarkSubmission;
+        if (self.samples.getLastOrNull()) |last| {
+            if (submission <= last.submission_index) return error.InvalidBenchmarkSubmission;
+        }
         try self.samples.append(self.allocator, .{
-            .cpu_ms = dt * 1000.0,
-            .fps = if (dt > 0.000001) 1.0 / dt else fps,
-            .gpu_shadow_ms = shadow_ms,
-            .gpu_opaque_ms = gpu.opaque_pass_ms,
-            .gpu_total_ms = gpu.total_gpu_ms,
+            .frame_ms = dt * 1000.0,
+            .cpu_phase_ms = cpu_phase_ms,
+            .fps = 1.0 / dt,
+            .submission_index = submission,
             .draw_calls = draw_calls,
             .vertices = if (world_stats) |stats| stats.vertices_rendered else 0,
             .chunks_rendered = if (world_stats) |stats| stats.chunks_rendered else 0,
             .gpu_memory_mb = gpu_memory_mb,
         });
+        self.recordGpuCompletion(gpu);
         self.sampled_s += dt;
         self.scenario_elapsed_s += dt;
+    }
+
+    pub fn recordGpuCompletion(self: *BenchmarkRunner, gpu: GpuTimingResults) void {
+        const id = gpu.completed_frame_index orelse return;
+        // Most completions are just two submissions behind. Only sampled IDs
+        // have entries: warmup work never contributes, and repeated reads of
+        // a slot update the same sample rather than counting it twice.
+        var i = self.samples.items.len;
+        while (i > 0) {
+            i -= 1;
+            const sample = &self.samples.items[i];
+            if (sample.submission_index < id) break;
+            if (sample.submission_index == id) {
+                sample.gpu = gpu;
+                break;
+            }
+        }
     }
 
     pub fn isComplete(self: *const BenchmarkRunner) bool {
@@ -254,11 +336,25 @@ pub const BenchmarkRunner = struct {
 
     pub fn writeResults(self: *const BenchmarkRunner) !void {
         const results = try self.makeResults();
-        try validateResults(results);
+        validateResults(results) catch |err| {
+            if (err == error.BenchmarkSloBreach) {
+                var diagnostic = results;
+                diagnostic.artifact_type = "benchmark-slo-failure";
+                const path = try std.fmt.allocPrint(self.allocator, "{s}.slo-failure.json", .{self.output_path});
+                defer self.allocator.free(path);
+                try self.writeJson(path, diagnostic);
+                std.log.warn("benchmark SLO timing diagnostic: {s}", .{path});
+            }
+            return err;
+        };
+        try self.writeJson(self.output_path, results);
+    }
+
+    fn writeJson(self: *const BenchmarkRunner, path: []const u8, results: BenchmarkResults) !void {
         const json = try results_json(results, self.allocator);
         defer self.allocator.free(json);
-        if (fs.path.dirname(self.output_path)) |dir| try fs.cwd().makePath(dir);
-        var file = try fs.cwd().createFile(self.output_path, .{ .truncate = true });
+        if (fs.path.dirname(path)) |dir| try fs.cwd().makePath(dir);
+        var file = try fs.cwd().createFile(path, .{ .truncate = true });
         defer file.close();
         try file.writeAll(json);
     }
@@ -268,13 +364,13 @@ pub const BenchmarkRunner = struct {
         defer self.allocator.free(fps);
         const frame_ms = try self.collect(frameMsField);
         defer self.allocator.free(frame_ms);
-        const gpu_total = try self.collect(gpuTotalField);
-        defer self.allocator.free(gpu_total);
+        var gpu_totals: std.ArrayListUnmanaged(f32) = .empty;
+        defer gpu_totals.deinit(self.allocator);
+        try gpu_totals.ensureTotalCapacity(self.allocator, self.samples.items.len);
 
         var cpu_sum: f64 = 0;
-        var shadow_sum: f64 = 0;
-        var opaque_sum: f64 = 0;
-        var gpu_sum: f64 = 0;
+        var cpu_phases = CpuPhaseMs{};
+        var gpu_passes = GpuPassMs{};
         var draw_sum: f64 = 0;
         var vertices_sum: f64 = 0;
         var chunks_sum: f64 = 0;
@@ -282,21 +378,50 @@ pub const BenchmarkRunner = struct {
         var memory_max: f64 = 0;
         var worst = WorstFrame{ .frame_index = 0, .frame_ms = 0, .gpu_total_ms = 0, .dominant_gpu_pass = "none", .dominant_gpu_pass_ms = 0 };
         for (self.samples.items, 0..) |sample, index| {
-            cpu_sum += sample.cpu_ms;
-            shadow_sum += sample.gpu_shadow_ms;
-            opaque_sum += sample.gpu_opaque_ms;
-            gpu_sum += sample.gpu_total_ms;
+            cpu_sum += sample.frame_ms;
+            inline for (std.meta.fields(CpuPhaseMs)) |field| {
+                @field(cpu_phases, field.name) += @field(sample.cpu_phase_ms, field.name);
+            }
+            if (sample.gpu) |gpu| {
+                gpu_totals.appendAssumeCapacity(gpu.total_gpu_ms);
+                const passes = GpuPassMs.fromTiming(gpu);
+                inline for (std.meta.fields(GpuPassMs)) |field| {
+                    @field(gpu_passes, field.name) += @field(passes, field.name);
+                }
+            }
             draw_sum += @floatFromInt(sample.draw_calls);
             vertices_sum += @floatFromInt(sample.vertices);
             chunks_sum += @floatFromInt(sample.chunks_rendered);
             memory_sum += sample.gpu_memory_mb;
             memory_max = @max(memory_max, sample.gpu_memory_mb);
-            if (sample.cpu_ms > worst.frame_ms) {
-                const opaque_is_dominant = sample.gpu_opaque_ms >= sample.gpu_shadow_ms;
-                worst = .{ .frame_index = @intCast(index), .frame_ms = sample.cpu_ms, .gpu_total_ms = sample.gpu_total_ms, .dominant_gpu_pass = if (opaque_is_dominant) "opaque" else "shadow", .dominant_gpu_pass_ms = if (opaque_is_dominant) sample.gpu_opaque_ms else sample.gpu_shadow_ms };
+            if (sample.frame_ms > worst.frame_ms) {
+                worst = .{
+                    .frame_index = @intCast(index),
+                    .frame_ms = sample.frame_ms,
+                    .cpu_phase_ms = sample.cpu_phase_ms,
+                    .gpu_total_ms = 0,
+                    .dominant_gpu_pass = "none",
+                    .dominant_gpu_pass_ms = 0,
+                };
+                if (sample.gpu) |gpu| {
+                    worst.retired_gpu_frame_index = gpu.completed_frame_index;
+                    worst.gpu_total_ms = gpu.total_gpu_ms;
+                    const passes = GpuPassMs.fromTiming(gpu);
+                    inline for (std.meta.fields(GpuPassMs)) |field| {
+                        const ms = @field(passes, field.name);
+                        if (ms > worst.dominant_gpu_pass_ms) {
+                            worst.dominant_gpu_pass = field.name;
+                            worst.dominant_gpu_pass_ms = ms;
+                        }
+                    }
+                }
             }
         }
         const count = @as(f64, @floatFromInt(@max(self.samples.items.len, 1)));
+        inline for (std.meta.fields(CpuPhaseMs)) |field| @field(cpu_phases, field.name) /= count;
+        const gpu_count: f64 = @floatFromInt(@max(gpu_totals.items.len, 1));
+        inline for (std.meta.fields(GpuPassMs)) |field| @field(gpu_passes, field.name) /= gpu_count;
+        const gpu_summary = try summarizeSeries(self.allocator, gpu_totals.items);
         var fps_summary = try summarizeSeries(self.allocator, fps);
         if (cpu_sum > 0) fps_summary.avg = @as(f64, @floatFromInt(self.samples.items.len)) / (cpu_sum / 1000.0);
         return .{
@@ -314,7 +439,17 @@ pub const BenchmarkRunner = struct {
             .frame_ms = try summarizeSeries(self.allocator, frame_ms),
             .max_frame_ms = worst.frame_ms,
             .cpu_ms_avg = cpu_sum / count,
-            .gpu_ms = .{ .shadow_avg = shadow_sum / count, .opaque_avg = opaque_sum / count, .total_avg = gpu_sum / count, .total = try summarizeSeries(self.allocator, gpu_total) },
+            .cpu_phase_ms_avg = cpu_phases,
+            .gpu_ms = .{
+                // Keep the historical per-cascade average; the pass breakdown
+                // reports the sum across all cascades for each completion.
+                .shadow_avg = gpu_passes.shadow / @as(f64, @floatFromInt(@import("engine-rhi").rhi.SHADOW_CASCADE_COUNT)),
+                .opaque_avg = gpu_passes.@"opaque",
+                .total_avg = gpu_summary.avg,
+                .total = gpu_summary,
+                .completed_samples = gpu_totals.items.len,
+                .completed_pass_ms_avg = gpu_passes,
+            },
             .draw_calls_avg = draw_sum / count,
             .vertices_avg = vertices_sum / count,
             .chunks_rendered_avg = chunks_sum / count,
@@ -363,19 +498,16 @@ pub fn validateResults(results: BenchmarkResults) !void {
         if (!std.math.isFinite(value)) return error.NonFiniteBenchmarkResult;
     }
     if (completion.evidence_mode and !validProvenance(results.provenance)) return error.MissingBenchmarkProvenance;
+    inline for (std.meta.fields(CpuPhaseMs)) |field| {
+        if (!std.math.isFinite(@field(results.cpu_phase_ms_avg, field.name))) return error.NonFiniteBenchmarkResult;
+    }
+    inline for (std.meta.fields(GpuPassMs)) |field| {
+        if (!std.math.isFinite(@field(results.gpu_ms.completed_pass_ms_avg, field.name))) return error.NonFiniteBenchmarkResult;
+    }
     const thresholds = thresholdsForResults(results);
-    const breached = results.fps.p1 < thresholds.fps_p1_min or
-        results.max_frame_ms > thresholds.max_frame_ms or
-        results.draw_calls_avg > thresholds.draw_calls_max or
-        results.vertices_avg > thresholds.vertices_max or
-        results.gpu_memory_mb_max > thresholds.gpu_memory_mb_max;
-    if (breached) {
-        std.log.err("benchmark SLO breach for {s}: p1 FPS {d:.2}/{d:.2}, max frame {d:.2}/{d:.2}ms, draw calls {d:.2}/{d:.2}, vertices {d:.2}/{d:.2}, GPU memory {d:.2}/{d:.2}MiB", .{
+    if (thresholds.exceededBy(results)) {
+        std.log.err("benchmark SLO breach for {s}: draw calls {d:.2}/{d:.2}, vertices {d:.2}/{d:.2}, GPU memory {d:.2}/{d:.2}MiB", .{
             results.preset,
-            results.fps.p1,
-            thresholds.fps_p1_min,
-            results.max_frame_ms,
-            thresholds.max_frame_ms,
             results.draw_calls_avg,
             thresholds.draw_calls_max,
             results.vertices_avg,
@@ -383,6 +515,13 @@ pub fn validateResults(results: BenchmarkResults) !void {
             results.gpu_memory_mb_max,
             thresholds.gpu_memory_mb_max,
         });
+        if (results.build.timing_limits_enforced) {
+            std.log.warn("benchmark timing limits: p1 FPS {d:.2}/{d:.2}, max frame {d:.2}/{d:.2}ms", .{ results.fps.p1, thresholds.fps_p1_min, results.max_frame_ms, thresholds.max_frame_ms });
+        }
+        const cpu = results.cpu_phase_ms_avg;
+        const gpu = results.gpu_ms.completed_pass_ms_avg;
+        std.log.warn("benchmark wall ms avg: frame={d:.2} beginFrame={d:.2} (fence wait={d:.2}) screen update={d:.2} record/draw={d:.2} endFrame/submit={d:.2}", .{ results.frame_ms.avg, cpu.begin_frame, cpu.fence_wait_within_begin_frame, cpu.screen_update, cpu.record_draw, cpu.end_frame_submit });
+        std.log.warn("benchmark GPU timestamp ms avg ({} completed slots): frame={d:.2}; overlapping pass intervals: postprocess={d:.2} opaque={d:.2} sky={d:.2} water reflection={d:.2} water={d:.2}", .{ results.gpu_ms.completed_samples, results.gpu_ms.total_avg, gpu.post_process, gpu.@"opaque", gpu.sky, gpu.water_reflection, gpu.water });
         return error.BenchmarkSloBreach;
     }
 }
@@ -403,6 +542,28 @@ fn thresholdsForResults(results: BenchmarkResults) SloThresholds {
         thresholds.draw_calls_max *= 1.0 + extra_chunks * 0.05;
     }
     return thresholds;
+}
+
+test "hosted timing is report-only and resource budgets still apply" {
+    var runner = try BenchmarkRunner.init(std.testing.allocator, "low", "stationary", 6, 1, 1, "Debug", "overworld", "unused.json");
+    defer runner.deinit();
+    runner.warmup_ready = true;
+    var gpu = std.mem.zeroes(GpuTimingResults);
+    gpu.submitted_frame_index = 1;
+    try runner.recordFrame(1, .{}, gpu, null, 1, 1);
+    var result = try runner.makeResults();
+    const limits = thresholdsForResults(result);
+    try std.testing.expectEqual(@as(f64, 1), result.fps.p1);
+    try std.testing.expectEqual(@as(f64, 1000), result.max_frame_ms);
+    result.build.timing_limits_enforced = true;
+    try std.testing.expect(limits.exceededBy(result));
+    result.build.timing_limits_enforced = false;
+    try validateResults(result);
+    inline for (.{ "draw_calls_avg", "vertices_avg", "gpu_memory_mb_max" }, .{ limits.draw_calls_max, limits.vertices_max, limits.gpu_memory_mb_max }) |field, limit| {
+        var over_budget = result;
+        @field(over_budget, field) = limit + 1;
+        try std.testing.expect(limits.exceededBy(over_budget));
+    }
 }
 
 fn results_json(results: BenchmarkResults, allocator: std.mem.Allocator) ![]u8 {
@@ -429,20 +590,11 @@ fn percentile(sorted: []const f32, fraction: f64) f64 {
     return @as(f64, sorted[lower]) * (1.0 - blend) + @as(f64, sorted[upper]) * blend;
 }
 
-fn averageArray(values: []const f32) f32 {
-    var sum: f32 = 0;
-    for (values) |value| sum += value;
-    return sum / @as(f32, @floatFromInt(values.len));
-}
-
 fn fpsField(sample: FrameSample) f32 {
     return sample.fps;
 }
 fn frameMsField(sample: FrameSample) f32 {
-    return sample.cpu_ms;
-}
-fn gpuTotalField(sample: FrameSample) f32 {
-    return sample.gpu_total_ms;
+    return sample.frame_ms;
 }
 
 const Pose = struct { pos: Vec3, look: Vec3 };
@@ -503,7 +655,13 @@ fn environmentFlag(name: [:0]const u8) bool {
 }
 
 fn provenanceFromEnvironment() BenchmarkProvenance {
-    return .{ .gpu_adapter = environmentLabel("ZIGCRAFT_BENCHMARK_GPU_ADAPTER"), .gpu_driver = environmentLabel("ZIGCRAFT_BENCHMARK_GPU_DRIVER"), .runner = environmentLabel("ZIGCRAFT_BENCHMARK_RUNNER"), .zig_toolchain = environmentLabel("ZIGCRAFT_BENCHMARK_ZIG_TOOLCHAIN") };
+    const toolchain = environmentLabel("ZIGCRAFT_BENCHMARK_ZIG_TOOLCHAIN");
+    return .{
+        .gpu_adapter = environmentLabel("ZIGCRAFT_BENCHMARK_GPU_ADAPTER"),
+        .gpu_driver = environmentLabel("ZIGCRAFT_BENCHMARK_GPU_DRIVER"),
+        .runner = environmentLabel("ZIGCRAFT_BENCHMARK_RUNNER"),
+        .zig_toolchain = if (std.mem.eql(u8, toolchain, "unknown")) @import("builtin").zig_version_string else toolchain,
+    };
 }
 
 fn validProvenance(provenance: BenchmarkProvenance) bool {

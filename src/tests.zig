@@ -38,16 +38,111 @@ test "benchmark warmup waits for stable geometry before sampling" {
         .mesh_queue = 0,
         .upload_queue = 0,
     };
-    const gpu_timing = std.mem.zeroes(GpuTimingResults);
+    var gpu_timing = std.mem.zeroes(GpuTimingResults);
+    gpu_timing.submitted_frame_index = 2;
 
-    try runner.recordFrame(0.5, 120, gpu_timing, world_stats, 1, 1);
+    try runner.recordFrame(0.5, .{}, gpu_timing, world_stats, 1, 1);
     try std.testing.expect(!runner.warmup_ready);
-    try runner.recordFrame(0.5, 120, gpu_timing, world_stats, 1, 1);
+    try runner.recordFrame(0.5, .{}, gpu_timing, world_stats, 1, 1);
     try std.testing.expect(runner.warmup_ready);
     try std.testing.expectEqual(@as(usize, 0), runner.samples.items.len);
 
-    try runner.recordFrame(0.5, 120, gpu_timing, world_stats, 1, 1);
+    try runner.recordFrame(0.5, .{}, gpu_timing, world_stats, 1, 1);
     try std.testing.expectEqual(@as(usize, 1), runner.samples.items.len);
+}
+
+test "benchmark FPS includes stalls longer than the simulation delta limit" {
+    const BenchmarkRunner = @import("game-core").BenchmarkRunner;
+    var gpu = std.mem.zeroes(@import("engine-rhi").GpuTimingResults);
+    var runner = try BenchmarkRunner.init(std.testing.allocator, "low", "stationary", 6, 1, 1, "Debug", "test", "unused.json");
+    defer runner.deinit();
+    runner.warmup_ready = true;
+    gpu.submitted_frame_index = 0;
+    try runner.recordFrame(0.75, .{ .begin_frame = 500, .fence_wait_within_begin_frame = 450 }, gpu, null, 1, 1);
+    gpu.submitted_frame_index = 1;
+    try runner.recordFrame(0.25, .{}, gpu, null, 1, 1);
+
+    const results = try runner.makeResults();
+    try std.testing.expect(runner.isComplete());
+    try std.testing.expectEqualStrings("uncapped-wall-clock", results.frame_time_method);
+    try std.testing.expectEqual(@as(f64, 2), results.fps.avg);
+    try std.testing.expectEqual(@as(f64, 750), results.max_frame_ms);
+    try std.testing.expectEqual(@as(f64, 225), results.cpu_phase_ms_avg.fence_wait_within_begin_frame);
+    try std.testing.expectEqual(@as(f64, 450), results.worst_frame.cpu_phase_ms.fence_wait_within_begin_frame);
+}
+
+test "benchmark ignores stale GPU values when a frame has no completed timestamps" {
+    const BenchmarkRunner = @import("game-core").BenchmarkRunner;
+    var gpu = std.mem.zeroes(@import("engine-rhi").GpuTimingResults);
+    var runner = try BenchmarkRunner.init(std.testing.allocator, "low", "stationary", 6, 1, 1, "Debug", "test", "unused.json");
+    defer runner.deinit();
+    runner.warmup_ready = true;
+    gpu.submitted_frame_index = 30;
+    gpu.completed_frame_index = 30;
+    gpu.post_process_pass_ms = 36;
+    gpu.total_gpu_ms = 36;
+    try runner.recordFrame(0.1, .{}, gpu, null, 1, 1);
+    gpu.completed_frame_index = null;
+    gpu.submitted_frame_index = 31;
+    gpu.post_process_pass_ms = 10;
+    gpu.total_gpu_ms = 10;
+    try runner.recordFrame(0.2, .{}, gpu, null, 1, 1);
+
+    const results = try runner.makeResults();
+    try std.testing.expectEqual(@as(usize, 1), results.gpu_ms.completed_samples);
+    try std.testing.expectEqual(@as(f64, 36), results.gpu_ms.total_avg);
+    try std.testing.expectEqual(@as(f64, 36), results.gpu_ms.completed_pass_ms_avg.post_process);
+    try std.testing.expectEqualStrings("none", results.worst_frame.dominant_gpu_pass);
+    try std.testing.expectEqual(null, results.worst_frame.retired_gpu_frame_index);
+}
+
+test "benchmark identifies the dominant retired pass and preserves the legacy per-cascade average" {
+    const BenchmarkRunner = @import("game-core").BenchmarkRunner;
+    var gpu = std.mem.zeroes(@import("engine-rhi").GpuTimingResults);
+    var runner = try BenchmarkRunner.init(std.testing.allocator, "low", "stationary", 6, 1, 1, "Debug", "test", "unused.json");
+    defer runner.deinit();
+    runner.warmup_ready = true;
+    gpu.submitted_frame_index = 15;
+    gpu.completed_frame_index = 15;
+    gpu.shadow_pass_ms = .{ 1, 2, 3, 2 };
+    gpu.opaque_pass_ms = 4;
+    gpu.water_reflection_pass_ms = 10;
+    gpu.total_gpu_ms = 22;
+    try runner.recordFrame(0.2, .{}, gpu, null, 1, 1);
+
+    const results = try runner.makeResults();
+    try std.testing.expectEqual(@as(f64, 2), results.gpu_ms.shadow_avg);
+    try std.testing.expectEqual(@as(f64, 8), results.gpu_ms.completed_pass_ms_avg.shadow);
+    try std.testing.expectEqualStrings("water_reflection", results.worst_frame.dominant_gpu_pass);
+    try std.testing.expectEqual(@as(?usize, 15), results.worst_frame.retired_gpu_frame_index);
+}
+
+test "benchmark matches measured submissions and drains the tail without adding wall frames" {
+    const BenchmarkRunner = @import("game-core").BenchmarkRunner;
+    var runner = try BenchmarkRunner.init(std.testing.allocator, "low", "stationary", 6, 1, 1, "Debug", "test", "unused.json");
+    defer runner.deinit();
+    runner.warmup_ready = true;
+    var gpu = std.mem.zeroes(@import("engine-rhi").GpuTimingResults);
+    for ([_]f32{ 500, 900, 3, 6 }, 10..) |ms, id| {
+        gpu.submitted_frame_index = id;
+        gpu.completed_frame_index = id - 2;
+        gpu.total_gpu_ms = ms;
+        try runner.recordFrame(0.25, .{}, gpu, null, 1, 1);
+    }
+    // Slots may retire in either order at teardown; repeated reads are harmless.
+    for ([_]usize{ 13, 12, 13 }) |id| {
+        gpu.completed_frame_index = id;
+        gpu.total_gpu_ms = if (id == 13) 24 else 15;
+        runner.recordGpuCompletion(gpu);
+    }
+    const results = try runner.makeResults();
+    try std.testing.expectEqual(@as(u32, 4), results.frames);
+    try std.testing.expectEqual(@as(f64, 1), results.completion.sampled_duration_s);
+    try std.testing.expectEqual(@as(f64, 4), results.fps.avg);
+    try std.testing.expectEqual(@as(usize, 4), results.gpu_ms.completed_samples);
+    try std.testing.expectEqual(@as(f64, 3), results.gpu_ms.total.min);
+    try std.testing.expectEqual(@as(f64, 12), results.gpu_ms.total.avg);
+    try std.testing.expectEqual(@as(f64, 24), results.gpu_ms.total.max);
 }
 
 test {

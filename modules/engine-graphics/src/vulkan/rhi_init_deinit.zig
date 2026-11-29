@@ -154,11 +154,13 @@ pub fn initContext(ctx: anytype, allocator: std.mem.Allocator, render_device: ?*
     }
     try lifecycle.initializeSampledFrameImages(ctx);
 
-    var query_pool_info = std.mem.zeroes(c.VkQueryPoolCreateInfo);
-    query_pool_info.sType = c.VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
-    query_pool_info.queryType = c.VK_QUERY_TYPE_TIMESTAMP;
-    query_pool_info.queryCount = TOTAL_QUERY_COUNT;
-    try Utils.checkVk(c.vkCreateQueryPool(ctx.vulkan_device.vk_device, &query_pool_info, null, &ctx.timing.query_pool));
+    if (ctx.vulkan_device.timestamp_mask != 0) {
+        var query_pool_info = std.mem.zeroes(c.VkQueryPoolCreateInfo);
+        query_pool_info.sType = c.VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+        query_pool_info.queryType = c.VK_QUERY_TYPE_TIMESTAMP;
+        query_pool_info.queryCount = TOTAL_QUERY_COUNT;
+        try Utils.checkVk(c.vkCreateQueryPool(ctx.vulkan_device.vk_device, &query_pool_info, null, &ctx.timing.query_pool));
+    }
 }
 
 pub fn deinit(ctx: anytype) void {
@@ -200,7 +202,6 @@ pub fn deinit(ctx: anytype) void {
         lifecycle.destroyFXAAResources(ctx);
         lifecycle.destroyTAAResources(ctx);
         lifecycle.destroyBloomResources(ctx);
-        lifecycle.destroyUpscaleResources(ctx);
         lifecycle.destroyVelocityResources(ctx);
         lifecycle.destroyPostProcessResources(ctx);
         lifecycle.destroyGPassResources(ctx);

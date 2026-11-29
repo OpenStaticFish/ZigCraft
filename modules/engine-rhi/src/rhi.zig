@@ -574,7 +574,7 @@ pub const IWaterContext = struct {
     vtable: *const VTable,
 
     pub const VTable = struct {
-        beginReflectionPass: *const fn (ptr: *anyopaque) void,
+        beginReflectionPass: *const fn (ptr: *anyopaque, bounds: UVRect) void,
         endReflectionPass: *const fn (ptr: *anyopaque) void,
         getReflectionTextureHandle: *const fn (ptr: *anyopaque) TextureHandle,
         getSceneDepthTextureHandle: *const fn (ptr: *anyopaque) TextureHandle,
@@ -584,7 +584,7 @@ pub const IWaterContext = struct {
     /// Begins rendering the reflected scene into the water reflection target.
     /// Must be paired with the matching end call and used from the render thread.
     pub fn beginReflectionPass(self: IWaterContext) void {
-        self.vtable.beginReflectionPass(self.ptr);
+        self.vtable.beginReflectionPass(self.ptr, .full);
     }
     /// Ends reflection rendering and makes the reflection texture available to water shading.
     /// All commands for that scope must be recorded before this call.
@@ -615,6 +615,9 @@ pub const WaterSystemWrapper = struct {
     /// Must be paired with the matching end call and used from the render thread.
     pub fn beginReflectionPass(self: WaterSystemWrapper) void {
         self.ctx.beginReflectionPass();
+    }
+    pub fn beginReflectionRegion(self: WaterSystemWrapper, bounds: UVRect) void {
+        self.ctx.vtable.beginReflectionPass(self.ctx.ptr, bounds);
     }
     /// Ends reflection rendering and makes the reflection texture available to water shading.
     /// All commands for that scope must be recorded before this call.
@@ -1375,10 +1378,12 @@ pub const IDeviceTiming = struct {
     ptr: *anyopaque,
     vtable: *const VTable,
 
+    pub const PendingResults = [MAX_FRAMES_IN_FLIGHT]?GpuTimingResults;
     pub const VTable = struct {
         beginPassTiming: *const fn (ptr: *anyopaque, pass_name: []const u8) void,
         endPassTiming: *const fn (ptr: *anyopaque, pass_name: []const u8) void,
         getTimingResults: *const fn (ptr: *anyopaque) GpuTimingResults,
+        collectPendingTimings: *const fn (ptr: *anyopaque) anyerror!PendingResults,
         isTimingEnabled: *const fn (ptr: *anyopaque) bool,
         setTimingEnabled: *const fn (ptr: *anyopaque, enabled: bool) void,
     };
@@ -1397,6 +1402,11 @@ pub const IDeviceTiming = struct {
     /// The returned value is backend-owned or diagnostic unless the specific type documents otherwise.
     pub fn getTimingResults(self: IDeviceTiming) GpuTimingResults {
         return self.vtable.getTimingResults(self.ptr);
+    }
+    /// Wait for submitted query slots without recording or advancing another frame.
+    /// Use after the final submission, outside the measured wall-clock interval.
+    pub fn collectPendingTimings(self: IDeviceTiming) !PendingResults {
+        return self.vtable.collectPendingTimings(self.ptr);
     }
     /// Reports whether GPU timing capture is enabled.
     /// Callers can use this to avoid timing-only work when profiling is disabled.
@@ -1419,6 +1429,7 @@ pub const IRenderQualityOptions = struct {
         setTexturesEnabled: *const fn (ctx: *anyopaque, enabled: bool) void,
         setDebugShadowView: *const fn (ctx: *anyopaque, enabled: bool) void,
         setShadowDebugChannel: *const fn (ctx: *anyopaque, channel: u32) void,
+        getTerrainDebugChannel: *const fn (ctx: *anyopaque) u32,
         setVSync: *const fn (ctx: *anyopaque, enabled: bool) void,
         setAnisotropicFiltering: *const fn (ctx: *anyopaque, level: u8) void,
         setVolumetricDensity: *const fn (ctx: *anyopaque, density: f32) void,
@@ -1458,6 +1469,10 @@ pub const IRenderQualityOptions = struct {
     /// The setting affects later frames or later commands according to backend state lifetime. Must be called from the render thread that owns the backend context.
     pub fn setShadowDebugChannel(self: IRenderQualityOptions, channel: u32) void {
         self.vtable.setShadowDebugChannel(self.ptr, channel);
+    }
+    /// The channel uploaded to terrain shaders, including diagnostic overrides; zero means off.
+    pub fn getTerrainDebugChannel(self: IRenderQualityOptions) u32 {
+        return self.vtable.getTerrainDebugChannel(self.ptr);
     }
     /// Sets v sync on the active graphics backend.
     /// The setting affects later frames or later commands according to backend state lifetime. Must be called from the render thread that owns the backend context.

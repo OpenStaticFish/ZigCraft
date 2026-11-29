@@ -23,18 +23,16 @@ float luminance(vec3 color) {
 void main() {
     vec2 texelSize = params.texelSize;
     
-    // Sample center and 4 neighbors
-    vec3 rgbNW = texture(uColorBuffer, inUV + vec2(-1.0, -1.0) * texelSize).rgb;
-    vec3 rgbNE = texture(uColorBuffer, inUV + vec2( 1.0, -1.0) * texelSize).rgb;
-    vec3 rgbSW = texture(uColorBuffer, inUV + vec2(-1.0,  1.0) * texelSize).rgb;
-    vec3 rgbSE = texture(uColorBuffer, inUV + vec2( 1.0,  1.0) * texelSize).rgb;
-    vec3 rgbM  = texture(uColorBuffer, inUV).rgb;
-    
-    // Convert to luminance
-    float lumaNW = luminance(rgbNW);
-    float lumaNE = luminance(rgbNE);
-    float lumaSW = luminance(rgbSW);
-    float lumaSE = luminance(rgbSE);
+    // FXAA's input and output extents match. Only the off-center samples
+    // along the edge below require bilinear filtering.
+    ivec2 p = ivec2(gl_FragCoord.xy);
+    ivec2 lo = max(p - 1, ivec2(0));
+    ivec2 hi = min(p + 1, textureSize(uColorBuffer, 0) - 1);
+    float lumaNW = luminance(texelFetch(uColorBuffer, lo, 0).rgb);
+    float lumaNE = luminance(texelFetch(uColorBuffer, ivec2(hi.x, lo.y), 0).rgb);
+    float lumaSW = luminance(texelFetch(uColorBuffer, ivec2(lo.x, hi.y), 0).rgb);
+    float lumaSE = luminance(texelFetch(uColorBuffer, hi, 0).rgb);
+    vec3 rgbM = texelFetch(uColorBuffer, p, 0).rgb;
     float lumaM  = luminance(rgbM);
     
     // Find min/max luminance
@@ -45,6 +43,10 @@ void main() {
     vec2 dir;
     dir.x = -((lumaNW + lumaNE) - (lumaSW + lumaSE));
     dir.y =  ((lumaNW + lumaSW) - (lumaNE + lumaSE));
+    if (all(equal(dir, vec2(0.0)))) {
+        outColor = vec4(rgbM, 1.0);
+        return;
+    }
     
     // Compute direction reduce factor
     float dirReduce = max(

@@ -385,9 +385,7 @@ pub fn beginPostProcessPassInternal(ctx: anytype) void {
 
         var source_view = ctx.hdr.hdr_view;
         var source_sampler = ctx.post_process.sampler;
-        if (ctx.dynamic_resolution.isActive() and ctx.taa.ran_this_frame and ctx.dynamic_resolution.upscale_view != null) {
-            source_view = ctx.dynamic_resolution.upscale_view;
-        } else if (ctx.taa.ran_this_frame and ctx.taa.output_texture != 0) {
+        if (ctx.taa.ran_this_frame and ctx.taa.output_texture != 0) {
             if (ctx.resources.textures.get(ctx.taa.output_texture)) |tex| {
                 source_view = tex.view;
                 source_sampler = tex.sampler;
@@ -397,7 +395,9 @@ pub fn beginPostProcessPassInternal(ctx: anytype) void {
 
         c.vkCmdBindDescriptorSets(command_buffer, c.VK_PIPELINE_BIND_POINT_GRAPHICS, ctx.post_process.pipeline_layout, 0, 1, &pp_ds, 0, null);
 
+        const extent = ctx.dynamic_resolution.getRenderExtent();
         const push = PostProcessPushConstants{
+            .source_extent = .{ @floatFromInt(extent.width), @floatFromInt(extent.height) },
             .bloom_enabled = if (ctx.bloom.enabled) 1.0 else 0.0,
             .bloom_intensity = ctx.bloom.intensity,
             .vignette_intensity = if (ctx.post_process_state.vignette_enabled) ctx.post_process_state.vignette_intensity else 0.0,
@@ -508,10 +508,13 @@ pub fn endFrame(ctx: anytype) !void {
     }
 
     const transfer_sem = ctx.resources.getTransferSemaphore();
-    const frame_fence = ctx.frames.in_flight_fences[ctx.frames.current_frame];
+    const submitted_slot = ctx.frames.current_frame;
+    const frame_fence = ctx.frames.in_flight_fences[submitted_slot];
 
     defer if (transfer_cb != null) ctx.resources.resetTransferState();
+    @import("rhi_timing.zig").endFrameTiming(ctx);
     ctx.frames.endFrame(&ctx.swapchain, transfer_cb, transfer_sem) catch |err| {
+        ctx.velocity.pending_camera = null;
         ctx.depth_pyramid.recorded = false;
         ctx.taa.discardFrame();
         screenshot.discardCapture(ctx);
@@ -521,7 +524,13 @@ pub fn endFrame(ctx: anytype) !void {
         return err;
     };
     if (transfer_cb != null) ctx.resources.submitted_transfer_fence = frame_fence;
-    ctx.taa.commitFrame();
+    // The frame slot and its timestamps have been submitted even if WSI fails.
+    ctx.timing.submitted_indices[submitted_slot] = ctx.runtime.frame_index;
+    ctx.timing.timing_results.submitted_frame_index = ctx.runtime.frame_index;
+    ctx.runtime.frame_index += 1;
+    if (ctx.velocity.pending_camera) |camera| ctx.velocity.submitted_camera = camera;
+    ctx.velocity.pending_camera = null;
+    ctx.taa.commitFrame(ctx.dynamic_resolution.getRenderExtent());
     if (ctx.depth_pyramid.recorded) {
         ctx.depth_pyramid.pyramid_layout = c.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         ctx.depth_pyramid.recorded = false;
@@ -537,6 +546,4 @@ pub fn endFrame(ctx: anytype) !void {
     if (ctx.render_device) |device| {
         device.setStats(ctx.resources.stats());
     }
-
-    ctx.runtime.frame_index += 1;
 }

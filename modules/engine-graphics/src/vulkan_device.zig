@@ -82,6 +82,7 @@ pub const VulkanDevice = struct {
     vkCmdDrawIndirectCountKHR: ?*const fn (c.VkCommandBuffer, c.VkBuffer, c.VkDeviceSize, c.VkBuffer, c.VkDeviceSize, u32, u32) callconv(.c) void = null,
     vkCmdDrawIndexedIndirectCountKHR: ?*const fn (c.VkCommandBuffer, c.VkBuffer, c.VkDeviceSize, c.VkBuffer, c.VkDeviceSize, u32, u32) callconv(.c) void = null,
     timestamp_period: f32 = 1.0,
+    timestamp_mask: u64 = 0,
 
     pub fn init(allocator: std.mem.Allocator, window: *c.SDL_Window) !VulkanDevice {
         var self = VulkanDevice{ .allocator = allocator };
@@ -261,6 +262,10 @@ pub const VulkanDevice = struct {
         }
         if (graphics_family == null) return error.NoGraphicsQueue;
         self.graphics_family = graphics_family.?;
+        const valid_bits = queue_families[self.graphics_family].timestampValidBits;
+        if (valid_bits != 0) {
+            self.timestamp_mask = @as(u64, std.math.maxInt(u64)) >> @intCast(64 - valid_bits);
+        }
 
         if (dedicated_transfer_family) |tf| {
             self.transfer_family = tf;

@@ -66,6 +66,9 @@ pub const ChunkMesh = struct {
     solid_allocation: ?VertexAllocation = null,
     cutout_allocation: ?VertexAllocation = null,
     fluid_allocation: ?VertexAllocation = null,
+    // These describe the uploaded mesh; pending or failed uploads must not
+    // change the region in which the current water draw can sample reflections.
+    fluid_bounds: ?struct { min: [3]f32, max: [3]f32 } = null,
 
     ready: bool = false,
 
@@ -329,6 +332,20 @@ pub const ChunkMesh = struct {
         }
 
         if (alloc_ok) {
+            self.fluid_bounds = null;
+            if (self.pending_fluid) |vertices| {
+                if (vertices.len > 0) {
+                    var min = vertices[0].pos;
+                    var max = min;
+                    for (vertices[1..]) |vertex| {
+                        inline for (0..3) |axis| {
+                            min[axis] = @min(min[axis], vertex.pos[axis]);
+                            max[axis] = @max(max[axis], vertex.pos[axis]);
+                        }
+                    }
+                    self.fluid_bounds = .{ .min = min, .max = max };
+                }
+            }
             if (self.pending_solid) |v| self.allocator.free(v);
             if (self.pending_cutout) |v| self.allocator.free(v);
             if (self.pending_fluid) |v| self.allocator.free(v);
@@ -379,6 +396,7 @@ pub const ChunkMesh = struct {
         self.solid_allocation = solid;
         self.cutout_allocation = cutout;
         self.fluid_allocation = fluid;
+        self.fluid_bounds = null;
         self.ready = true;
 
         if (old_solid) |a| allocator.free(a);

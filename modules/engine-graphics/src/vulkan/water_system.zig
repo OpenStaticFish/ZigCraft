@@ -471,7 +471,7 @@ pub const WaterSystem = struct {
         self.reflection_line_pipeline = owner.line_pipeline;
     }
 
-    pub fn beginReflectionPass(self: *WaterSystem, command_buffer: c.VkCommandBuffer) void {
+    pub fn beginReflectionPass(self: *WaterSystem, command_buffer: c.VkCommandBuffer, bounds: rhi.UVRect) void {
         if (self.reflection_render_pass == null or self.reflection_framebuffer == null) return;
 
         self.pass_active = true;
@@ -504,10 +504,18 @@ pub const WaterSystem = struct {
         viewport.maxDepth = 1.0;
         c.vkCmdSetViewport(command_buffer, 0, 1, &viewport);
 
-        var scissor: c.VkRect2D = undefined;
-        @memset(std.mem.asBytes(&scissor), 0);
-        scissor.offset = .{ .x = 0, .y = 0 };
-        scissor.extent = self.extent;
+        // water.frag displaces the lookup by at most 0.004 in either UV
+        // direction. Round outward and add a texel for its bilinear footprint.
+        const width: f32 = @floatFromInt(self.extent.width);
+        const height: f32 = @floatFromInt(self.extent.height);
+        const left: u32 = @intFromFloat(@max(0, @floor((bounds.u0 - 0.004) * width) - 1));
+        const top: u32 = @intFromFloat(@max(0, @floor((bounds.v0 - 0.004) * height) - 1));
+        const right: u32 = @intFromFloat(@min(width, @ceil((bounds.u1 + 0.004) * width) + 1));
+        const bottom: u32 = @intFromFloat(@min(height, @ceil((bounds.v1 + 0.004) * height) + 1));
+        const scissor = c.VkRect2D{
+            .offset = .{ .x = @intCast(left), .y = @intCast(top) },
+            .extent = .{ .width = right - left, .height = bottom - top },
+        };
         c.vkCmdSetScissor(command_buffer, 0, 1, &scissor);
     }
 

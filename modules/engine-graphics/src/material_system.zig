@@ -21,11 +21,12 @@ pub const MaterialSystem = struct {
     }
 
     pub fn bindTerrainMaterial(self: *MaterialSystem, ctx: RenderContext, env_map_handle: rhi.TextureHandle) void {
-        ctx.bindTexture(self.atlas.texture.handle, 1);
-        if (self.atlas.normal_texture) |t| ctx.bindTexture(t.handle, 6);
-        if (self.atlas.roughness_texture) |t| ctx.bindTexture(t.handle, 7);
-        if (self.atlas.displacement_texture) |t| ctx.bindTexture(t.handle, 8);
-        if (env_map_handle != 0) ctx.bindTexture(env_map_handle, 9);
+        const textures = self.getAtlasHandles(env_map_handle);
+        ctx.bindTexture(textures.diffuse, 1);
+        ctx.bindTexture(textures.normal, 6);
+        ctx.bindTexture(textures.roughness, 7);
+        ctx.bindTexture(textures.displacement, 8);
+        ctx.bindTexture(textures.env, 9);
     }
 
     /// Gets the handles for the current texture atlas

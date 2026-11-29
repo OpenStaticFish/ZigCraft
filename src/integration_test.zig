@@ -12,6 +12,8 @@ const fs = @import("fs");
 
 const App = @import("game/app.zig").App;
 const build_options = @import("build_options");
+const Mat4 = @import("engine-math").Mat4;
+const Vec3 = @import("engine-math").Vec3;
 
 const WorldScreen = @import("game-ui").WorldScreen;
 const Screen = @import("game-ui").screen;
@@ -211,6 +213,24 @@ const ReplaceDuringDrawScreen = struct {
 
 fn skipGraphicsFrame(_: *anyopaque) anyerror!bool {
     return false;
+}
+
+fn writeSceneCameraTestUniforms(app: *App, camera: rhi.GlobalUniforms, previous: ?rhi.GlobalUniforms) !void {
+    const render = app.render_system.getRHI().renderContext();
+    var defaults = camera;
+    defaults.view_proj = .identity;
+    defaults.cam_pos = .zero;
+    defaults.scene_camera = false;
+    try render.updateGlobalUniforms(defaults, .{});
+    const vk: *@import("engine-graphics").VulkanContext = @ptrCast(@alignCast(app.render_system.rhi.ptr));
+    try testing.expect(vk.velocity.pending_camera == null);
+    try render.updateGlobalUniforms(camera, .{});
+    if (previous) |prev| {
+        // Inspect the matrices that the G-pass will actually read from its UBO.
+        const matrices: *const [2]Mat4 = @ptrCast(@alignCast(vk.descriptors.global_ubos_mapped[vk.frames.current_frame].?));
+        try testing.expectEqual(camera.view_proj, matrices[0]);
+        try testing.expectEqual(prev.view_proj.multiply(Mat4.translate(camera.cam_pos.sub(prev.cam_pos))), matrices[1]);
+    }
 }
 
 fn timeOutImageAcquire(_: c.VkDevice, _: c.VkSwapchainKHR, _: u64, _: c.VkSemaphore, _: c.VkFence, _: [*c]u32) callconv(.c) c.VkResult {
@@ -416,7 +436,10 @@ test "smoke test: launch, generate, render, exit" {
 
     const graphics = @import("engine-graphics");
     const vulkan: *graphics.VulkanContext = @ptrCast(@alignCast(app.render_system.rhi.ptr));
+    const launch_channel = vulkan.options.shader_debug_override;
     if (build_options.skip_present) {
+        try testing.expectEqual(@as(u32, 3), launch_channel);
+        vulkan.options.shader_debug_override = 0;
         var device = try graphics.VulkanDevice.init(test_allocator, app.window_manager.window);
         {
             defer device.deinit();
@@ -475,6 +498,58 @@ test "smoke test: launch, generate, render, exit" {
     try app.runSingleFrame();
     try testing.expectEqual(requested_detail, world_screen.session.world.render_distance);
 
+    if (build_options.skip_present and vulkan.timing.query_pool != null and !app.render_system.getDisableShadowDraw() and !app.render_system.getSafeRenderMode()) {
+        const saved_settings = settings.*;
+        defer settings.* = saved_settings;
+        const saved_safe_mode = app.render_system.safe_mode;
+        defer app.render_system.safe_mode = saved_safe_mode;
+        const timing = app.render_system.rhi.timing();
+        const saved_timing = timing.isTimingEnabled();
+        defer timing.setTimingEnabled(saved_timing);
+        timing.setTimingEnabled(true);
+        app.render_system.safe_mode = true;
+        settings.shadow_sandbox_enabled = true;
+        @import("game-core").settings.data.clearTerrainDebugViews(settings);
+        settings.shadow_probe_enabled = false;
+        // Keep streaming busy while sampling, as it is after a benchmark teleport.
+        const world = world_screen.session.world;
+        world.pauseGeneration();
+        defer world.resumeGeneration();
+        world.streamer.has_scanned_missing_chunks = false;
+        var benchmark = try @import("game-core").BenchmarkRunner.init(test_allocator, "low", "stationary", 6, 1, 12345, "Debug", "overworld", "unused.json");
+        defer benchmark.deinit();
+        const original_context = world_screen.context;
+        defer world_screen.context = original_context;
+        world_screen.context.benchmark_runner = &benchmark;
+        world_screen.context.build_config.auto_world = "overworld";
+        defer vulkan.options.shader_debug_override = 0;
+        for (0..4) |phase| {
+            benchmark.warmup_ready = phase > 0;
+            settings.debug_shadow_caster_coverage = phase == 2;
+            // Last frame: no UI diagnostic, zero shadow strength, only the
+            // channel captured from the launch environment requests cascades.
+            const env_coverage = phase == 3;
+            vulkan.options.shader_debug_override = if (env_coverage) launch_channel else 0;
+            const frame_slot = vulkan.frames.current_frame;
+            const submission = vulkan.runtime.frame_index;
+            try app.runSingleFrame();
+            try testing.expect(world.isStartupBusy());
+            const slots = try timing.collectPendingTimings();
+            const gpu = for (slots) |slot| {
+                if (slot) |result| {
+                    if (result.completed_frame_index == submission) break result;
+                }
+            } else return error.MissingFinalTiming;
+            try testing.expectEqual(benchmark.warmup_ready, gpu.sky_pass_ms > 0);
+            for (gpu.shadow_pass_ms) |ms| try testing.expectEqual(settings.debug_shadow_caster_coverage or env_coverage, ms > 0);
+            if (env_coverage) {
+                const uniforms: *const @TypeOf(vulkan.descriptors).GlobalUniforms = @ptrCast(@alignCast(vulkan.descriptors.global_ubos_mapped[frame_slot].?));
+                try testing.expectEqual(@as(f32, 0), uniforms.shadow_params[2]);
+                try testing.expectEqual([2]f32{ 1, 3 }, uniforms.viewport_size[2..4].*);
+            }
+        }
+    }
+
     if (build_options.skip_present and app.render_system.g_pass.enabled) {
         const old_taa = settings.taa_enabled;
         const old_ssao = settings.ssao_enabled;
@@ -491,6 +566,10 @@ test "smoke test: launch, generate, render, exit" {
             try testing.expect(vulkan.runtime.g_pass_depth_ready);
             try testing.expect(vulkan.taa.ran_this_frame);
         }
+    }
+
+    if (build_options.skip_present) {
+        try @import("integration_reflection_pixels.zig").check(app.render_system, vulkan, world_screen.session.world);
     }
 
     var upload_screen: ?*UploadScreen = null;
@@ -782,19 +861,23 @@ test "smoke test: launch, generate, render, exit" {
             .{ .samples = 4, .scale = 1 },
             .{ .samples = 1, .scale = 0.75 },
         };
+        var previous_camera: ?rhi.GlobalUniforms = null;
         for (taa_modes) |mode| {
             if (mode.samples > vulkan.vulkan_device.max_msaa_samples) continue;
             quality.setMSAA(mode.samples);
             quality.setDynamicResolution(mode.scale < 1, mode.scale, mode.scale, 60);
-            // Start at the requested scale, without waiting for the rolling timer.
-            vulkan.dynamic_resolution.current_scale = mode.scale;
             for (0..4) |frame| {
                 if (!try render.beginFrame()) return error.TaaFrameSkipped;
                 errdefer render.abortFrame();
                 try testing.expectEqual(mode.scale < 1, vulkan.dynamic_resolution.isActive());
-                if (mode.scale < 1) try testing.expect(vulkan.dynamic_resolution.upscale_image != null);
                 const write_index = vulkan.taa.history_index;
                 const had_history = vulkan.taa.history_valid;
+                const x: f32 = @floatFromInt(frame + 1);
+                var camera = std.mem.zeroes(rhi.GlobalUniforms);
+                camera.scene_camera = true;
+                camera.view_proj = Mat4.scale(Vec3.init(x + 1, x + 2, 1));
+                camera.cam_pos = Vec3.init(x, 0, 0);
+                try writeSceneCameraTestUniforms(app, camera, previous_camera);
                 render.beginGPass();
                 render.endGPass();
                 render.beginMainPass();
@@ -810,19 +893,60 @@ test "smoke test: launch, generate, render, exit" {
                     continue;
                 }
                 try render.endFrame();
+                previous_camera = camera;
                 try testing.expect(vulkan.taa.history_valid);
                 try testing.expect(write_index != vulkan.taa.history_index);
             }
+        }
+        try @import("integration_taa_pixels.zig").check(app.render_system.getRHI(), vulkan);
+        if (vulkan.timing.query_pool != null) {
+            // Start at the fixed 75% scale from the pixel fixture. Retire
+            // enough real GPU frames to fill the controller's warmup window.
+            const timing = app.render_system.getRHI().timing();
+            const was_enabled = timing.isTimingEnabled();
+            defer timing.setTimingEnabled(was_enabled);
+            timing.setTimingEnabled(false);
+            quality.setDynamicResolution(true, 0.75, 1, 1);
+            const first_submission = vulkan.runtime.frame_index;
+            var completed: usize = 0;
+            for (0..rhi.rhi.MAX_FRAMES_IN_FLIGHT + 5) |_| {
+                try testing.expect(try render.beginFrame());
+                errdefer render.abortFrame();
+                const sample = timing.getTimingResults();
+                if (sample.completed_frame_index) |index| {
+                    if (index >= first_submission) {
+                        try testing.expect(sample.total_gpu_ms > 0);
+                        try testing.expectEqual(@as(f32, 0), sample.sky_pass_ms);
+                        completed += 1;
+                    }
+                }
+                timing.beginPassTiming("SkyPass");
+                render.beginMainPass();
+                render.endMainPass();
+                timing.endPassTiming("SkyPass");
+                try render.endFrame();
+            }
+            try testing.expectEqual(@as(usize, 5), completed);
+            try testing.expect(quality.getResolutionScale() > 0.75);
+            const next_submission = vulkan.runtime.frame_index;
+            var drained = [_]bool{false} ** rhi.MAX_FRAMES_IN_FLIGHT;
+            for (try timing.collectPendingTimings()) |result| {
+                const gpu = result orelse return error.MissingFinalTiming;
+                const index = gpu.completed_frame_index orelse return error.MissingFinalTiming;
+                try testing.expect(index >= first_submission + completed and index < next_submission);
+                try testing.expect(gpu.total_gpu_ms > 0);
+                drained[index - first_submission - completed] = true;
+            }
+            for (drained) |found| try testing.expect(found);
+            try testing.expectEqual(next_submission, vulkan.runtime.frame_index);
         }
         quality.setDynamicResolution(false, 0.5, 1, 60);
         quality.setBloom(original_bloom);
         try testing.expect(try render.beginFrame());
         render.computeTAA();
-        const history_valid_without_gpass = vulkan.taa.history_valid;
-        const taa_ran_without_gpass = vulkan.taa.ran_this_frame;
-        render.abortFrame();
-        try testing.expect(!history_valid_without_gpass);
-        try testing.expect(!taa_ran_without_gpass);
+        try testing.expect(!vulkan.taa.ran_this_frame);
+        try render.endFrame();
+        try testing.expect(!vulkan.taa.history_valid);
         vulkan.taa.enabled = original_taa;
         quality.setMSAA(original_samples);
         if (!try render.beginFrame()) return error.MsaaRestoreFrameSkipped;

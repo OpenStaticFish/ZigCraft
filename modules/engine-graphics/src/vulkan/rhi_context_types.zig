@@ -4,6 +4,7 @@ const c = @import("c").c;
 const rhi = @import("engine-rhi").rhi;
 const RenderDevice = @import("engine-rhi").render_device.RenderDevice;
 const Mat4 = @import("engine-math").Mat4;
+const Vec3 = @import("engine-math").Vec3;
 const build_options = @import("engine_graphics_options");
 
 const resource_manager_pkg = @import("resource_manager.zig");
@@ -64,11 +65,14 @@ const HDRResources = struct {
 };
 
 const VelocityResources = struct {
+    const SceneCamera = struct { view_proj: Mat4, origin: Vec3 };
+
     velocity_image: c.VkImage = null,
     velocity_memory: c.VkDeviceMemory = null,
     velocity_view: c.VkImageView = null,
     velocity_handle: rhi.TextureHandle = 0,
-    view_proj_prev: Mat4 = Mat4.identity,
+    submitted_camera: ?SceneCamera = null,
+    pending_camera: ?SceneCamera = null,
 };
 
 const UIState = struct {
@@ -133,6 +137,12 @@ const RenderOptions = struct {
     msaa_samples: u8 = 1,
     debug_shadows_active: bool = false,
     shadow_debug_channel: u32 = 0,
+    shader_debug_override: u32 = 0,
+
+    pub fn terrainDebugChannel(self: RenderOptions) u32 {
+        if (self.shader_debug_override != 0) return self.shader_debug_override;
+        return if (self.debug_shadows_active) self.shadow_debug_channel else 0;
+    }
 };
 
 const DrawState = struct {
@@ -200,7 +210,9 @@ const RuntimeState = struct {
 const TimingState = struct {
     query_pool: c.VkQueryPool = null,
     timing_enabled: bool = true,
+    record_passes: bool = false,
     timing_results: rhi.GpuTimingResults = undefined,
+    submitted_indices: [MAX_FRAMES_IN_FLIGHT]?usize = .{null} ** MAX_FRAMES_IN_FLIGHT,
     pass_written: [MAX_FRAMES_IN_FLIGHT][rhi_timing.PASS_COUNT]bool = .{.{false} ** rhi_timing.PASS_COUNT} ** MAX_FRAMES_IN_FLIGHT,
 };
 

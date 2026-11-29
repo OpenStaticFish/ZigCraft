@@ -75,27 +75,17 @@ pct_change() {
     }'
 }
 
-baseline_fps_avg=$(read_json '.fps.avg' "$baseline_source")
-new_fps_avg=$(read_json '.fps.avg' "$new")
-baseline_fps_p1=$(read_json '.fps.p1' "$baseline_source")
-new_fps_p1=$(read_json '.fps.p1' "$new")
-baseline_gpu=$(read_json '.gpu_ms.total.avg' "$baseline_source")
-new_gpu=$(read_json '.gpu_ms.total.avg' "$new")
+baseline_frame_method=$(read_json '.frame_time_method // "unlabeled"' "$baseline_source")
+new_frame_method=$(read_json '.frame_time_method // "unlabeled"' "$new")
+baseline_method=$(read_json '.gpu_ms.total_method // "unlabeled"' "$baseline_source")
+new_method=$(read_json '.gpu_ms.total_method // "unlabeled"' "$new")
 baseline_draws=$(read_json '.draw_calls_avg' "$baseline_source")
 new_draws=$(read_json '.draw_calls_avg' "$new")
 
-fps_avg_change=$(pct_change "$baseline_fps_avg" "$new_fps_avg")
-fps_p1_change=$(pct_change "$baseline_fps_p1" "$new_fps_p1")
-gpu_change=$(pct_change "$baseline_gpu" "$new_gpu")
 draw_change=$(pct_change "$baseline_draws" "$new_draws")
 
-printf 'FPS avg: %s -> %s (%s%%)\n' "$baseline_fps_avg" "$new_fps_avg" "$fps_avg_change"
-printf 'FPS p1: %s -> %s (%s%%)\n' "$baseline_fps_p1" "$new_fps_p1" "$fps_p1_change"
-printf 'GPU total avg: %s -> %s (%s%%)\n' "$baseline_gpu" "$new_gpu" "$gpu_change"
 printf 'Draw calls avg: %s -> %s (%s%%)\n' "$baseline_draws" "$new_draws" "$draw_change"
 
-fps_p1_drop=$(awk -v change="$fps_p1_change" 'BEGIN { if (change < 0) printf "%.2f", -change; else print 0 }')
-gpu_increase=$(awk -v change="$gpu_change" 'BEGIN { if (change > 0) printf "%.2f", change; else print 0 }')
 draw_increase=$(awk -v change="$draw_change" 'BEGIN { if (change > 0) printf "%.2f", change; else print 0 }')
 
 regressed=0
@@ -114,8 +104,30 @@ check_metric() {
     fi
 }
 
-check_metric "FPS p1" "$fps_p1_drop"
-check_metric "GPU total avg" "$gpu_increase"
+if [[ "$baseline_frame_method" == uncapped-wall-clock && "$new_frame_method" == uncapped-wall-clock ]]; then
+    baseline_fps_avg=$(read_json '.fps.avg' "$baseline_source")
+    new_fps_avg=$(read_json '.fps.avg' "$new")
+    baseline_fps_p1=$(read_json '.fps.p1' "$baseline_source")
+    new_fps_p1=$(read_json '.fps.p1' "$new")
+    fps_p1_change=$(pct_change "$baseline_fps_p1" "$new_fps_p1")
+    printf 'FPS avg: %s -> %s (%s%%)\n' "$baseline_fps_avg" "$new_fps_avg" "$(pct_change "$baseline_fps_avg" "$new_fps_avg")"
+    printf 'FPS p1: %s -> %s (%s%%)\n' "$baseline_fps_p1" "$new_fps_p1" "$fps_p1_change"
+    check_metric "FPS p1" "$(awk -v change="$fps_p1_change" 'BEGIN { print -change }')"
+else
+    printf 'Skipping FPS: frame time methods are %s and %s.\n' "$baseline_frame_method" "$new_frame_method"
+fi
+if [[ "$baseline_method" != measured-submission-timestamps || "$new_method" != measured-submission-timestamps ]]; then
+    printf 'Skipping GPU total: timing methods are %s and %s.\n' "$baseline_method" "$new_method"
+elif ! jq -e '.gpu_ms.completed_samples == .frames' "$baseline_source" >/dev/null ||
+     ! jq -e '.gpu_ms.completed_samples == .frames' "$new" >/dev/null; then
+    printf 'Skipping GPU total: incomplete measured submission timestamps in one or both results.\n'
+else
+    baseline_gpu=$(read_json '.gpu_ms.total.avg' "$baseline_source")
+    new_gpu=$(read_json '.gpu_ms.total.avg' "$new")
+    gpu_change=$(pct_change "$baseline_gpu" "$new_gpu")
+    printf 'GPU total avg: %s -> %s (%s%%)\n' "$baseline_gpu" "$new_gpu" "$gpu_change"
+    check_metric "GPU total avg" "$gpu_change"
+fi
 check_metric "draw calls avg" "$draw_increase"
 
 if [[ "$regressed" -ne 0 ]]; then

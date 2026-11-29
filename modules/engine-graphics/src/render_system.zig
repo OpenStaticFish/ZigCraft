@@ -213,19 +213,24 @@ pub const RenderSystem = struct {
             .env_map = env_map,
             .render_graph = render_graph,
             .cloud_system = cloud_system,
-            .shadow_passes = undefined,
-            .g_pass = undefined,
-            .ssao_pass = .{},
+            .shadow_passes = .{
+                .{ .cascade_index = 0 },
+                .{ .cascade_index = 1 },
+                .{ .cascade_index = 2 },
+                .{ .cascade_index = 3 },
+            },
+            .g_pass = .{ .enabled = !disable_gpass_draw },
+            .ssao_pass = .{ .enabled = !disable_ssao },
             .mesh_build_pass = .{},
             .sky_pass = .{},
             .cloud_pass = .{},
-            .opaque_pass = undefined,
+            .opaque_pass = .{},
             .entity_pass = .{},
             .taa_pass = .{ .enabled = !disable_taa and config.taa_enabled },
             .bloom_pass = .{ .enabled = !disable_bloom and config.bloom_enabled },
             .post_process_pass = .{},
             .fxaa_pass = .{ .enabled = !disable_fxaa and config.fxaa_enabled },
-            .water_reflection_pass = undefined,
+            .water_reflection_pass = .{ .enabled = !disable_water },
             .water_pass = .{ .enabled = !disable_water },
             .safe_mode = safe_mode,
             .safe_render_mode = safe_render_mode,
@@ -235,23 +240,9 @@ pub const RenderSystem = struct {
 
         log.log.info("RenderSystem.init: initializing render graph materials", .{});
         try self.render_graph.initMaterials(&self.atlas);
-        const material_system = self.render_graph.materials();
-        self.shadow_passes = .{
-            render_graph_pkg.ShadowPass.init(0, material_system),
-            render_graph_pkg.ShadowPass.init(1, material_system),
-            render_graph_pkg.ShadowPass.init(2, material_system),
-            render_graph_pkg.ShadowPass.init(3, material_system),
-        };
         if (disable_shadow_draw) {
             for (&self.shadow_passes) |*pass| pass.enabled = false;
         }
-        self.g_pass = render_graph_pkg.GPass.init(material_system);
-        self.g_pass.enabled = !disable_gpass_draw;
-        self.ssao_pass.enabled = !disable_ssao;
-        self.opaque_pass = render_graph_pkg.OpaquePass.init(material_system);
-        self.water_reflection_pass = render_graph_pkg.WaterReflectionPass.init(material_system);
-        self.water_reflection_pass.enabled = !disable_water;
-
         self.rhi.options().setFXAA((config.fxaa_enabled and !config.taa_enabled) and !disable_fxaa);
         self.rhi.options().setBloom(config.bloom_enabled and !disable_bloom);
         self.rhi.options().setBloomIntensity(config.bloom_intensity);

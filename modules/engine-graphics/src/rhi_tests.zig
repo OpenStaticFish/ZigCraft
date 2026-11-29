@@ -6,6 +6,7 @@ const Mat4 = @import("engine-math").Mat4;
 const Vec3 = @import("engine-math").Vec3;
 
 test {
+    _ = @import("vulkan/dynamic_resolution.zig");
     _ = @import("vulkan/rhi_frame_orchestration_tests.zig");
 }
 
@@ -184,6 +185,10 @@ const MockContext = struct {
     fn getTimingResults(ptr: *anyopaque) rhi.GpuTimingResults {
         _ = ptr;
         return std.mem.zeroes(rhi.GpuTimingResults);
+    }
+
+    fn collectPendingTimings(_: *anyopaque) anyerror!rhi.IDeviceTiming.PendingResults {
+        return .{null} ** rhi.MAX_FRAMES_IN_FLIGHT;
     }
 
     fn setDynamicResolution(ptr: *anyopaque, enabled: bool, min_scale: f32, max_scale: f32, target_fps: u32) void {
@@ -535,6 +540,7 @@ const MockContext = struct {
         .beginPassTiming = beginPassTiming,
         .endPassTiming = endPassTiming,
         .getTimingResults = getTimingResults,
+        .collectPendingTimings = collectPendingTimings,
         .isTimingEnabled = isTimingEnabled,
         .setTimingEnabled = setTimingEnabled,
     };
@@ -544,6 +550,7 @@ const MockContext = struct {
         .setTexturesEnabled = undefined,
         .setDebugShadowView = undefined,
         .setShadowDebugChannel = undefined,
+        .getTerrainDebugChannel = undefined,
         .setVSync = undefined,
         .setAnisotropicFiltering = undefined,
         .setVolumetricDensity = undefined,

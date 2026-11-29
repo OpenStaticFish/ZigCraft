@@ -111,6 +111,7 @@ pub const App = struct {
     render_settings_adapter: RenderSettingsAdapter,
     resize_debounce_frames: u32 = 0,
     benchmark_runner: ?*BenchmarkRunner = null,
+    last_benchmark_sample_ticks: ?u64 = null,
     pending_world_launch: ?PendingWorldLaunch = null,
     startup_world_delay_frames: u32 = 3,
     direct_launch_resize_guard_frames: u32 = 0,
@@ -462,12 +463,15 @@ pub const App = struct {
 
         self.render_system.setViewport(window_width, window_height);
 
+        const begin_started = benchmarkTicks();
         var frame_open = try self.render_system.beginFrame();
+        const begin_ended = benchmarkTicks();
         defer if (frame_open) self.render_system.abortFrame();
         if (frame_open) self.graphics_stall_timer = null;
 
         if (frame_open) try self.render_system.updateGlobalUniforms(.{
             .view_proj = Mat4.identity,
+            .scene_camera = false,
             .cam_pos = Vec3.zero,
             .sun_dir = Vec3.init(0, -1, 0),
             .sun_color = Vec3.one,
@@ -502,7 +506,9 @@ pub const App = struct {
             .lpv_origin = Vec3.zero,
         });
 
+        const update_started = benchmarkTicks();
         try self.screen_manager.updateCurrent(self.time.delta_time);
+        const update_ended = benchmarkTicks();
 
         // Screen updates can request shutdown (for example, a bounded startup
         // diagnostic). Discard commands recorded so far instead of submitting
@@ -510,7 +516,10 @@ pub const App = struct {
         if (self.input.interface().shouldQuit()) return;
 
         if (!frame_open) {
-            if (self.benchmark_runner) |runner| try runner.skipFrame();
+            if (self.benchmark_runner) |runner| {
+                self.last_benchmark_sample_ticks = null;
+                try runner.skipFrame();
+            }
             try self.checkScreenshotDeadline();
             if (build_options.smoke_test or build_options.screenshot_path.len > 0) {
                 const timer = self.graphics_stall_timer orelse MonotonicTimer{ .start_ticks = self.frame_start_counter };
@@ -528,6 +537,10 @@ pub const App = struct {
         }
 
         if (self.screen_manager.stack.items.len == 0) {
+            if (self.benchmark_runner) |runner| {
+                self.last_benchmark_sample_ticks = null;
+                try runner.skipFrame();
+            }
             frame_open = false;
             try self.render_system.endFrame();
             try self.applyPendingScreenTransitions();
@@ -536,7 +549,12 @@ pub const App = struct {
 
         const world_stats = self.getWorldStats();
         const cpu_ms = self.time.delta_time * 1000.0;
+        const draw_started = benchmarkTicks();
         try self.ui_manager.draw(&self.screen_manager, self.render_system.getRHI(), world_stats, cpu_ms, self.time.fps);
+        const draw_ended = benchmarkTicks();
+        // The overlay reads the previous draw. Benchmark geometry counts belong
+        // to this submission, before a screen transition can replace its world.
+        const benchmark_world_stats = if (build_options.benchmark) self.getWorldStats() else null;
 
         // The legacy immediate-mode menu resolves its Exit action while
         // drawing. Never submit that frame after the action requests quit.
@@ -609,7 +627,9 @@ pub const App = struct {
         // buffer is still open. Vulkan records the readback after its final
         // output pass and before submission/presentation.
         frame_open = false;
+        const submit_started = benchmarkTicks();
         try self.render_system.endFrame();
+        const submit_ended = benchmarkTicks();
         try self.applyPendingScreenTransitions();
         self.revealMenuWindowWhenReady();
 
@@ -619,9 +639,23 @@ pub const App = struct {
                 const rhi = self.render_system.getRHI();
                 const draw_calls = rhi.query().getDrawCallCount();
                 const gpu_memory_mb = if (rhi.device) |device| gpuMemoryMb(device.getStats()) else 0;
-                try runner.recordFrame(self.time.delta_time, self.time.fps, gpu_timing, world_stats, draw_calls, gpu_memory_mb);
+                // Use consecutive sample boundaries: stalls, bookkeeping and
+                // time between loop iterations all count toward benchmark FPS.
+                const sample_ticks = benchmarkTicks();
+                const frame_ms = benchmarkMs(self.last_benchmark_sample_ticks orelse self.frame_start_counter, sample_ticks);
+                self.last_benchmark_sample_ticks = sample_ticks;
+                try runner.recordFrame(@floatCast(frame_ms / 1000), .{
+                    .begin_frame = benchmarkMs(begin_started, begin_ended),
+                    .fence_wait_within_begin_frame = gpu_timing.fence_wait_ms,
+                    .screen_update = benchmarkMs(update_started, update_ended),
+                    .record_draw = benchmarkMs(draw_started, draw_ended),
+                    .end_frame_submit = benchmarkMs(submit_started, submit_ended),
+                }, gpu_timing, benchmark_world_stats, draw_calls, gpu_memory_mb);
 
                 if (runner.isComplete()) {
+                    for (try rhi.timing().collectPendingTimings()) |pending| {
+                        if (pending) |gpu| runner.recordGpuCompletion(gpu);
+                    }
                     try runner.writeResults();
                     log.log.info("BENCHMARK COMPLETE: {} frames written to '{s}'", .{ runner.samples.items.len, runner.output_path });
                     self.input.should_quit = true;
@@ -707,6 +741,14 @@ pub const App = struct {
         }
     }
 };
+
+fn benchmarkTicks() u64 {
+    return if (build_options.benchmark) c.SDL_GetPerformanceCounter() else 0;
+}
+
+fn benchmarkMs(start: u64, end: u64) f64 {
+    return @as(f64, @floatFromInt(end - start)) * 1000.0 / @as(f64, @floatFromInt(c.SDL_GetPerformanceFrequency()));
+}
 
 fn applyBenchmarkPreset(settings: *Settings, preset_name: []const u8) void {
     if (applyNamedPreset(settings, preset_name, "BENCHMARK")) {

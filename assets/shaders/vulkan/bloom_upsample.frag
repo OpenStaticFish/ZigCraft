@@ -10,7 +10,7 @@ layout(set = 0, binding = 0) uniform sampler2D uBloomMip;      // Current mip be
 layout(set = 0, binding = 1) uniform sampler2D uPreviousMip;   // Higher-resolution mip to blend with
 
 layout(push_constant) uniform BloomParams {
-    vec2 texelSize;       // 1.0 / source texture dimensions
+    vec2 sourceExtent;    // Source mip dimensions
     float filterRadius;   // Tent filter radius (default: 1.0)
     float bloomIntensity; // Intensity multiplier for this level
 } params;
@@ -18,7 +18,7 @@ layout(push_constant) uniform BloomParams {
 // 9-tap tent filter for smooth upsampling
 // Creates a nice 3x3 weighted blur centered on the sample
 vec3 upsampleTent(sampler2D tex, vec2 uv) {
-    vec2 texel = params.texelSize * params.filterRadius;
+    vec2 texel = params.filterRadius / params.sourceExtent;
     
     // 3x3 grid with tent filter weights
     // 1 2 1

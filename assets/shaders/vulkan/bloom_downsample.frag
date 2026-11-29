@@ -9,7 +9,7 @@ layout(location = 0) out vec4 outColor;
 layout(set = 0, binding = 0) uniform sampler2D uSourceTexture;
 
 layout(push_constant) uniform BloomParams {
-    vec2 texelSize;      // 1.0 / source texture dimensions
+    vec2 sourceExtent;   // Active HDR rectangle on the first pass, full mip thereafter
     float threshold;     // Brightness threshold for extraction
     float softThreshold; // Soft knee for threshold (0-1)
     int mipLevel;        // 0 = first pass with threshold, >0 = subsequent passes
@@ -44,7 +44,7 @@ vec3 applyThreshold(vec3 color) {
 // 13-tap downsample filter (CoD Advanced Warfare / Unreal Engine 4 style)
 // Provides good quality with box + tent filter combination
 vec3 downsample13Tap(vec2 uv) {
-    vec2 texel = params.texelSize;
+    vec2 texel = 1.0 / params.sourceExtent;
     
     // A B C
     //  D E
@@ -88,18 +88,23 @@ vec3 downsample13Tap(vec2 uv) {
     return downsample;
 }
 
+vec3 sampleScene(vec2 pixel) {
+    pixel = clamp(pixel, vec2(0.5), params.sourceExtent - 0.5);
+    return texture(uSourceTexture, pixel / vec2(textureSize(uSourceTexture, 0))).rgb;
+}
+
 void main() {
     vec3 color;
     
     if (params.mipLevel == 0) {
         // First downsample: apply threshold and use Karis average
-        vec2 texel = params.texelSize;
+        vec2 pixel = inUV * params.sourceExtent;
         
         // Sample 4 pixels in a box pattern
-        vec3 c0 = texture(uSourceTexture, inUV + vec2(-1.0, -1.0) * texel).rgb;
-        vec3 c1 = texture(uSourceTexture, inUV + vec2( 1.0, -1.0) * texel).rgb;
-        vec3 c2 = texture(uSourceTexture, inUV + vec2(-1.0,  1.0) * texel).rgb;
-        vec3 c3 = texture(uSourceTexture, inUV + vec2( 1.0,  1.0) * texel).rgb;
+        vec3 c0 = sampleScene(pixel + vec2(-1.0, -1.0));
+        vec3 c1 = sampleScene(pixel + vec2( 1.0, -1.0));
+        vec3 c2 = sampleScene(pixel + vec2(-1.0,  1.0));
+        vec3 c3 = sampleScene(pixel + vec2( 1.0,  1.0));
         
         // Apply threshold to each sample
         c0 = applyThreshold(c0);

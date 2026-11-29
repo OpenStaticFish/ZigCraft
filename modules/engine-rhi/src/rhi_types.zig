@@ -317,6 +317,8 @@ pub const FrameRenderParams = struct {
 
 pub const GlobalUniforms = struct {
     view_proj: Mat4,
+    /// Default/UI uniforms have no scene camera to contribute to motion vectors.
+    scene_camera: bool = true,
     cam_pos: Vec3,
     sun_dir: Vec3,
     sun_color: Vec3,
@@ -362,9 +364,17 @@ pub const UVRect = struct {
     v0: f32,
     u1: f32,
     v1: f32,
+
+    pub const full = UVRect{ .u0 = 0, .v0 = 0, .u1 = 1, .v1 = 1 };
 };
 
 pub const GpuTimingResults = struct {
+    /// ID of the frame just submitted by endFrame, independent of query availability.
+    submitted_frame_index: ?usize = null,
+    /// Frame-slot fence wait on the host in the current beginFrame.
+    fence_wait_ms: f32 = 0,
+    /// Submission whose timestamps became available at that fence, if any.
+    completed_frame_index: ?usize = null,
     shadow_pass_ms: [SHADOW_CASCADE_COUNT]f32,
     g_pass_ms: f32,
     ssao_pass_ms: f32,
@@ -375,6 +385,12 @@ pub const GpuTimingResults = struct {
     bloom_pass_ms: f32,
     fxaa_pass_ms: f32,
     post_process_pass_ms: f32,
+    water_reflection_pass_ms: f32 = 0,
+    water_pass_ms: f32 = 0,
+    cloud_pass_ms: f32 = 0,
+    entity_pass_ms: f32 = 0,
+    taa_pass_ms: f32 = 0,
+    mesh_build_pass_ms: f32 = 0,
     total_gpu_ms: f32,
 
     pub fn validate(self: GpuTimingResults) void {

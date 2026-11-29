@@ -14,6 +14,7 @@ layout(push_constant) uniform PostProcessParams {
     float filmGrainIntensity;     // 0.0 = none, 1.0 = heavy grain
     float colorGradingEnabled;    // 0.0 = disabled, 1.0 = enabled
     float colorGradingIntensity;  // LUT blend intensity (0.0 = original, 1.0 = full LUT)
+    vec2 sourceExtent;            // Rendered rectangle of the native-sized HDR/TAA image
 } postParams;
 
 layout(set = 0, binding = 1) uniform GlobalUniforms {
@@ -171,6 +172,11 @@ vec2 sunScreenUV() {
     return ndc * vec2(0.5, -0.5) + vec2(0.5);
 }
 
+vec3 sampleScene(vec2 uv) {
+    vec2 pixel = clamp(uv * postParams.sourceExtent, vec2(0.5), postParams.sourceExtent - 0.5);
+    return texture(uHDRBuffer, pixel / vec2(textureSize(uHDRBuffer, 0))).rgb;
+}
+
 float brightMask(vec3 color) {
     float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
     float greenBias = smoothstep(0.04, 0.24, color.g - max(color.r, color.b) * 0.45);
@@ -180,7 +186,7 @@ float brightMask(vec3 color) {
 vec3 computeScreenSunShafts(vec2 uv) {
     if (global.volumetric_params.x < 0.5 || global.render_flags.w < 0.5 || global.params.w <= 0.02) return vec3(0.0);
 
-    vec3 currentColor = texture(uHDRBuffer, uv).rgb;
+    vec3 currentColor = sampleScene(uv);
     float currentLuma = dot(currentColor, vec3(0.2126, 0.7152, 0.0722));
     float darkReceiver = 1.0 - smoothstep(0.03, 0.32, currentLuma);
     if (darkReceiver <= 0.001) return vec3(0.0);
@@ -197,7 +203,7 @@ vec3 computeScreenSunShafts(vec2 uv) {
         vec2 sampleUV = uv + toSource * t;
         if (sampleUV.x < 0.0 || sampleUV.x > 1.0 || sampleUV.y < 0.0 || sampleUV.y > 1.0) continue;
 
-        vec3 sampleColor = texture(uHDRBuffer, sampleUV).rgb;
+        vec3 sampleColor = sampleScene(sampleUV);
         float weight = pow(t, 1.2);
         shaft += brightMask(sampleColor) * weight;
         weightSum += weight;
@@ -212,7 +218,7 @@ vec3 computeScreenSunShafts(vec2 uv) {
 }
 
 void main() {
-    vec3 color = texture(uHDRBuffer, inUV).rgb;
+    vec3 color = sampleScene(inUV);
 
     if (postParams.bloomEnabled > 0.5) {
         color += texture(uBloomTexture, inUV).rgb * postParams.bloomIntensity;
