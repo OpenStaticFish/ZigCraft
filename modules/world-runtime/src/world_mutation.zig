@@ -57,14 +57,19 @@ pub const WorldMutationCoordinator = struct {
         defer self.storage.lighting_mutex.unlock();
 
         const cp = worldToChunk(world_x, world_z);
-        const data = self.storage.get(cp.chunk_x, cp.chunk_z) orelse return null;
-        if (!data.chunk.generated) return null;
         const local = worldToLocal(world_x, world_z);
-
         const local_y: u32 = @intCast(world_y);
-        const old_block = data.chunk.getBlock(local.x, local_y, local.z);
-        if (old_block == block) return null;
-        data.chunk.setBlock(local.x, local_y, local.z, block);
+        const data, const old_block = edit: {
+            self.storage.chunks_mutex.lock();
+            defer self.storage.chunks_mutex.unlock();
+            const data = self.storage.chunks.get(.{ .x = cp.chunk_x, .z = cp.chunk_z }) orelse return null;
+            if (data.chunk.state == .generating or data.chunk.state == .unloading or !data.chunk.generated) return null;
+            const old = data.chunk.getBlock(local.x, local_y, local.z);
+            if (old == block) return null;
+            data.chunk.setBlock(local.x, local_y, local.z, block);
+            self.invalidateNeighborsLocked(cp.chunk_x, cp.chunk_z, local.x, local.z);
+            break :edit .{ data, old };
+        };
 
         if (self.gpu_mesher_active) {
             if (self.gpu_block_buffer) |buf| {
@@ -84,8 +89,6 @@ pub const WorldMutationCoordinator = struct {
             .recompute
         else
             .none;
-
-        self.invalidateNeighbors(cp.chunk_x, cp.chunk_z, local.x, local.z);
 
         return .{
             .chunk_data = data,
@@ -107,24 +110,24 @@ pub const WorldMutationCoordinator = struct {
         }
     }
 
-    fn invalidateNeighbors(self: *WorldMutationCoordinator, cx: i32, cz: i32, local_x: u32, local_z: u32) void {
+    fn invalidateNeighborsLocked(self: *WorldMutationCoordinator, cx: i32, cz: i32, local_x: u32, local_z: u32) void {
         if (local_x == 0) {
-            if (self.storage.get(cx - 1, cz)) |neighbor| {
+            if (self.storage.chunks.get(.{ .x = cx - 1, .z = cz })) |neighbor| {
                 neighbor.chunk.dirty = true;
             }
         }
         if (local_x == CHUNK_SIZE_X - 1) {
-            if (self.storage.get(cx + 1, cz)) |neighbor| {
+            if (self.storage.chunks.get(.{ .x = cx + 1, .z = cz })) |neighbor| {
                 neighbor.chunk.dirty = true;
             }
         }
         if (local_z == 0) {
-            if (self.storage.get(cx, cz - 1)) |neighbor| {
+            if (self.storage.chunks.get(.{ .x = cx, .z = cz - 1 })) |neighbor| {
                 neighbor.chunk.dirty = true;
             }
         }
         if (local_z == CHUNK_SIZE_Z - 1) {
-            if (self.storage.get(cx, cz + 1)) |neighbor| {
+            if (self.storage.chunks.get(.{ .x = cx, .z = cz + 1 })) |neighbor| {
                 neighbor.chunk.dirty = true;
             }
         }

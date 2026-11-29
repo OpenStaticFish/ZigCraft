@@ -70,7 +70,9 @@ pub const ChunkStorage = struct {
     chunks: std.HashMap(ChunkKey, *ChunkData, ChunkKeyContext, 80),
     free_list: std.ArrayListUnmanaged(*ChunkData),
     chunks_mutex: sync.RwLock,
-    lighting_mutex: sync.Mutex,
+    /// Serializes light/block writes against mesh and save readers.
+    /// Acquire before chunks_mutex when both locks are needed.
+    lighting_mutex: sync.RwLock,
     allocator: std.mem.Allocator,
     next_job_token: u32,
     map_surface_revision: std.atomic.Value(u64),
@@ -251,6 +253,20 @@ pub const ChunkStorage = struct {
     /// Using next() on the returned iterator is not thread-safe without external locking.
     pub fn iteratorUnsafe(self: *ChunkStorage) std.HashMap(ChunkKey, *ChunkData, ChunkKeyContext, 80).Iterator {
         return self.chunks.iterator();
+    }
+
+    /// Caller holds chunks_mutex. Unpublished or evicting chunks cannot be
+    /// mesh inputs, even if their block and light arrays have been populated.
+    pub fn pinMeshNeighborLocked(self: *ChunkStorage, key: ChunkKey) ?*const Chunk {
+        const data = self.chunks.get(key) orelse return null;
+        const chunk = &data.chunk;
+        switch (chunk.state) {
+            .missing, .queued_for_generation, .generating, .unloading => return null,
+            else => {},
+        }
+        if (!chunk.generated) return null;
+        chunk.pin();
+        return chunk;
     }
 
     pub fn isChunkRenderable(cx: i32, cz: i32, ctx: *anyopaque) bool {

@@ -550,6 +550,8 @@ pub const WorldStreamer = struct {
     }
 
     fn finalizeChunkMesh(self: *WorldStreamer, cx: i32, cz: i32) void {
+        self.storage.lighting_mutex.lockShared();
+        defer self.storage.lighting_mutex.unlockShared();
         self.storage.chunks_mutex.lock();
         const chunk_data = self.storage.chunks.get(.{ .x = cx, .z = cz }) orelse {
             self.storage.chunks_mutex.unlock();
@@ -568,22 +570,10 @@ pub const WorldStreamer = struct {
 
         chunk_data.chunk.pin();
         const neighbors = NeighborChunks{
-            .north = if (self.storage.chunks.get(.{ .x = cx, .z = cz - 1 })) |d| d: {
-                d.chunk.pin();
-                break :d &d.chunk;
-            } else null,
-            .south = if (self.storage.chunks.get(.{ .x = cx, .z = cz + 1 })) |d| d: {
-                d.chunk.pin();
-                break :d &d.chunk;
-            } else null,
-            .east = if (self.storage.chunks.get(.{ .x = cx + 1, .z = cz })) |d| d: {
-                d.chunk.pin();
-                break :d &d.chunk;
-            } else null,
-            .west = if (self.storage.chunks.get(.{ .x = cx - 1, .z = cz })) |d| d: {
-                d.chunk.pin();
-                break :d &d.chunk;
-            } else null,
+            .north = self.storage.pinMeshNeighborLocked(.{ .x = cx, .z = cz - 1 }),
+            .south = self.storage.pinMeshNeighborLocked(.{ .x = cx, .z = cz + 1 }),
+            .east = self.storage.pinMeshNeighborLocked(.{ .x = cx + 1, .z = cz }),
+            .west = self.storage.pinMeshNeighborLocked(.{ .x = cx - 1, .z = cz }),
         };
         self.storage.chunks_mutex.unlock();
 

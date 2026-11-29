@@ -666,10 +666,13 @@ pub const World = struct {
     fn enqueueModifiedChunks(self: *World, sm: *SaveManager) std.ArrayListUnmanaged(ChunkKey) {
         var dirty_keys = std.ArrayListUnmanaged(ChunkKey).empty;
 
+        self.storage.lighting_mutex.lockShared();
+        defer self.storage.lighting_mutex.unlockShared();
         self.storage.chunks_mutex.lock();
         var iter = self.storage.iteratorUnsafe();
         while (iter.next()) |entry| {
             const chunk = &entry.value_ptr.*.chunk;
+            if (chunk.state == .generating or chunk.state == .unloading) continue;
             if (chunk.modified and chunk.generated) {
                 dirty_keys.append(self.allocator, entry.key_ptr.*) catch |err| {
                     log.log.err("Failed to track dirty chunk ({}, {}) for save: {}", .{ entry.key_ptr.*.x, entry.key_ptr.*.z, err });
@@ -778,7 +781,12 @@ pub const World = struct {
     pub fn getDebugLightInfo(self: *World, world_x: i32, world_y: i32, world_z: i32) ?DebugLightInfo {
         if (world_y < 0 or world_y >= CHUNK_SIZE_Y) return null;
         const cp = worldToChunk(world_x, world_z);
-        const data = self.getChunk(cp.chunk_x, cp.chunk_z) orelse return null;
+        self.storage.lighting_mutex.lockShared();
+        defer self.storage.lighting_mutex.unlockShared();
+        self.storage.chunks_mutex.lockShared();
+        defer self.storage.chunks_mutex.unlockShared();
+        const data = self.storage.chunks.get(.{ .x = cp.chunk_x, .z = cp.chunk_z }) orelse return null;
+        if (data.chunk.state == .generating or data.chunk.state == .unloading or !data.chunk.generated) return null;
         const local = worldToLocal(world_x, world_z);
         const light = data.chunk.getLight(local.x, @intCast(world_y), local.z);
         return .{

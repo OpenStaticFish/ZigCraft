@@ -685,6 +685,13 @@ pub const ChunkQueueCoordinator = struct {
                 var lighting = WorldLightingEngine.init(self.storage, self.allocator);
                 lighting.reconcileChunkArrivalLocked(&chunk_data.chunk) catch |err| {
                     log.log.warn("CHUNK_LIGHTING_ERROR: ({},{}) saved chunk relight failed: {}", .{ cx, cz, err });
+                    self.storage.chunks_mutex.lock();
+                    chunk_data.chunk.generated = false;
+                    chunk_data.chunk.state = .missing;
+                    self.missing_rescan_requested.store(true, .release);
+                    self.storage.chunks_mutex.unlock();
+                    self.storage.lighting_mutex.unlock();
+                    return;
                 };
             }
             self.storage.chunks_mutex.lock();
@@ -727,11 +734,19 @@ pub const ChunkQueueCoordinator = struct {
         const cx = job.data.chunk.x;
         const cz = job.data.chunk.z;
 
+        self.storage.lighting_mutex.lockShared();
+        defer self.storage.lighting_mutex.unlockShared();
         self.storage.chunks_mutex.lockShared();
         const chunk_data = self.storage.chunks.get(ChunkKey{ .x = cx, .z = cz }) orelse {
             self.storage.chunks_mutex.unlockShared();
             return;
         };
+        if ((chunk_data.chunk.state != .queued_for_mesh and chunk_data.chunk.state != .meshing) or
+            chunk_data.chunk.job_token != job.data.chunk.job_token)
+        {
+            self.storage.chunks_mutex.unlockShared();
+            return;
+        }
 
         const pc_x = self.last_pc_x.load(.acquire);
         const pc_z = self.last_pc_z.load(.acquire);
@@ -754,22 +769,10 @@ pub const ChunkQueueCoordinator = struct {
 
         chunk_data.chunk.pin();
         const neighbors = NeighborChunks{
-            .north = if (self.storage.chunks.get(ChunkKey{ .x = cx, .z = cz - 1 })) |d| d: {
-                d.chunk.pin();
-                break :d &d.chunk;
-            } else null,
-            .south = if (self.storage.chunks.get(ChunkKey{ .x = cx, .z = cz + 1 })) |d| d: {
-                d.chunk.pin();
-                break :d &d.chunk;
-            } else null,
-            .east = if (self.storage.chunks.get(ChunkKey{ .x = cx + 1, .z = cz })) |d| d: {
-                d.chunk.pin();
-                break :d &d.chunk;
-            } else null,
-            .west = if (self.storage.chunks.get(ChunkKey{ .x = cx - 1, .z = cz })) |d| d: {
-                d.chunk.pin();
-                break :d &d.chunk;
-            } else null,
+            .north = self.storage.pinMeshNeighborLocked(.{ .x = cx, .z = cz - 1 }),
+            .south = self.storage.pinMeshNeighborLocked(.{ .x = cx, .z = cz + 1 }),
+            .east = self.storage.pinMeshNeighborLocked(.{ .x = cx + 1, .z = cz }),
+            .west = self.storage.pinMeshNeighborLocked(.{ .x = cx - 1, .z = cz }),
         };
         self.storage.chunks_mutex.unlockShared();
 

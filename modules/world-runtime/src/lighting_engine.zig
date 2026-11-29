@@ -26,7 +26,6 @@ pub const WorldLightingEngine = struct {
     /// it and its neighbors from blocks before exposing it as boundary input.
     pub fn reconcileChunkArrivalLocked(self: *WorldLightingEngine, arriving: *Chunk) !void {
         const needs_migration = !arriving.lighting_valid;
-        arriving.lighting_valid = false;
         if (try self.relightArea(arriving.chunk_x, arriving.chunk_z, arriving)) {
             // Refreshing derived lighting shouldn't force neighbors to be
             // saved on unload. The worker still needs to migrate legacy saves.
@@ -91,35 +90,48 @@ pub const WorldLightingEngine = struct {
 
         if (!try self.pinLoadedArea(&component, center_cx, center_cz, -1, 1, -1, 1, arriving)) return false;
 
+        // Propagation can allocate. Keep the completed lighting (and its
+        // revision) intact until both passes have succeeded.
+        var staged = ComponentChunks.init(self.allocator);
+        defer staged.deinit();
+        try staged.ensureTotalCapacity(component.count());
+        const scratch = try self.allocator.alloc(Chunk, component.count());
+        defer self.allocator.free(scratch);
+        var entries = component.iterator();
+        var index: usize = 0;
+        while (entries.next()) |entry| : (index += 1) {
+            const source = entry.value_ptr.*;
+            const target = &scratch[index];
+            target.* = Chunk.init(source.chunk_x, source.chunk_z);
+            @memcpy(&target.blocks, &source.blocks);
+            staged.putAssumeCapacity(entry.key_ptr.*, target);
+        }
+
         var sky_queue = std.ArrayListUnmanaged(SkyNode).empty;
         defer sky_queue.deinit(self.allocator);
         var rgb_queue = std.ArrayListUnmanaged(RgbNode).empty;
         defer rgb_queue.deinit(self.allocator);
 
-        var completed = false;
-        defer {
-            self.storage.chunks_mutex.lock();
-            defer self.storage.chunks_mutex.unlock();
-            var chunks = component.valueIterator();
-            while (chunks.next()) |chunk| {
-                chunk.*.dirty = true;
-                if (arriving == null) chunk.*.modified = true;
-                chunk.*.lighting_valid = completed;
-                chunk.*.markLightChanged();
-            }
+        for (scratch) |*chunk| {
+            try seedChunkSunlight(chunk, self.allocator, &sky_queue);
+            try seedChunkBlockLight(chunk, self.allocator, &rgb_queue);
         }
 
-        var chunks = component.valueIterator();
-        while (chunks.next()) |chunk| {
-            resetChunkLighting(chunk.*);
-            try seedChunkSunlight(chunk.*, self.allocator, &sky_queue);
-            try seedChunkBlockLight(chunk.*, self.allocator, &rgb_queue);
-        }
+        try self.seedRelightBoundary(&staged, &sky_queue, &rgb_queue);
+        try spreadSkylight(&staged, self.allocator, &sky_queue);
+        try spreadBlockLight(&staged, self.allocator, &rgb_queue);
 
-        try self.seedRelightBoundary(&component, &sky_queue, &rgb_queue);
-        try spreadSkylight(&component, self.allocator, &sky_queue);
-        try spreadBlockLight(&component, self.allocator, &rgb_queue);
-        completed = true;
+        self.storage.chunks_mutex.lock();
+        defer self.storage.chunks_mutex.unlock();
+        entries = component.iterator();
+        while (entries.next()) |entry| {
+            const chunk = entry.value_ptr.*;
+            @memcpy(&chunk.light, &staged.get(entry.key_ptr.*).?.light);
+            chunk.dirty = true;
+            if (arriving == null) chunk.modified = true;
+            chunk.lighting_valid = true;
+            chunk.markLightChanged();
+        }
         return true;
     }
 
@@ -183,10 +195,6 @@ const CHUNK_INTERFACES = [_]struct { dx: i32, dz: i32, face: ChunkInterface }{
     .{ .dx = 0, .dz = 1, .face = .south },
 };
 const VOXEL_NEIGHBOR_OFFSETS = [_][3]i32{ .{ 1, 0, 0 }, .{ -1, 0, 0 }, .{ 0, 1, 0 }, .{ 0, -1, 0 }, .{ 0, 0, 1 }, .{ 0, 0, -1 } };
-
-fn resetChunkLighting(chunk: *Chunk) void {
-    for (&chunk.light) |*light| light.* = PackedLight.init(0, 0);
-}
 
 fn seedChunkSunlight(chunk: *Chunk, allocator: std.mem.Allocator, queue: *std.ArrayListUnmanaged(SkyNode)) !void {
     for (0..CHUNK_SIZE_Z) |z| {
@@ -397,6 +405,53 @@ test "WorldLightingEngine propagates RGB light through loaded chunk boundaries" 
     defer storage.lighting_mutex.unlock();
     try lighting.reconcileChunkArrivalLocked(&center.chunk);
     try testing.expect(east.chunk.getLight(2, 200, 1).getBlockLightR() > 0);
+}
+
+test "WorldLightingEngine saved arrival preserves resident light at every allocation failure" {
+    const testing = std.testing;
+    const Fixture = struct {
+        fn run(allocator: std.mem.Allocator) !void {
+            var storage = ChunkStorage.init(testing.allocator);
+            defer storage.deinitWithoutRHI();
+            const arriving = &(try storage.getOrCreate(0, 0)).chunk;
+            const east = &(try storage.getOrCreate(1, 0)).chunk;
+            for ([_]*Chunk{ arriving, east }) |chunk| {
+                chunk.generated = true;
+                chunk.fill(.stone);
+                chunk.lighting_valid = true;
+            }
+            arriving.state = .generating;
+            arriving.setBlock(CHUNK_SIZE_X - 1, 4, 4, .torch);
+            east.setBlock(0, 4, 4, .air);
+            east.setBlock(1, 4, 4, .air);
+            for (4..CHUNK_SIZE_Y) |y| east.setBlock(1, @intCast(y), 8, .air);
+            east.setLight(0, 4, 4, PackedLight.init(5, 2));
+            east.dirty = false;
+            east.modified = false;
+            const revision = east.light_revision.load(.acquire);
+            const before = try testing.allocator.dupe(PackedLight, &east.light);
+            defer testing.allocator.free(before);
+
+            storage.lighting_mutex.lock();
+            defer storage.lighting_mutex.unlock();
+            var lighting = WorldLightingEngine.init(&storage, allocator);
+            lighting.reconcileChunkArrivalLocked(arriving) catch |err| {
+                try testing.expectEqualSlices(PackedLight, before, &east.light);
+                try testing.expectEqual(revision, east.light_revision.load(.acquire));
+                try testing.expect(east.lighting_valid and !east.dirty and !east.modified);
+                try testing.expect(!east.isPinned() and !arriving.isPinned());
+
+                // Reattempt the same saved arrival with memory available.
+                lighting.allocator = testing.allocator;
+                try lighting.reconcileChunkArrivalLocked(arriving);
+                try testing.expect(east.getLight(1, 4, 4).getBlockLightB() > 0);
+                return err;
+            };
+            try testing.expect(east.getLight(1, 4, 4).getBlockLightB() > 0);
+            try testing.expectEqual(revision + 1, east.light_revision.load(.acquire));
+        }
+    };
+    try testing.checkAllAllocationFailures(testing.allocator, Fixture.run, .{});
 }
 
 test "WorldLightingEngine removes stale light across an affected chunk boundary" {
