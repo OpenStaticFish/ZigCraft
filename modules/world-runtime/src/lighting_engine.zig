@@ -54,14 +54,51 @@ pub const WorldLightingEngine = struct {
     pub fn reconcileChunkArrivalLocked(self: *WorldLightingEngine, arriving: *Chunk, token: u32) !?RelightMeshes {
         var meshes: RelightMeshes = .{};
         const arrival = Arrival{ .chunk = arriving, .token = token };
-        const completed = self.relightArea(arriving.chunk_x, arriving.chunk_z, arrival, &meshes, true) catch |err| switch (err) {
-            // A competing relight/edit/publication won the race. Retry once
-            // under the lock so continuous streaming cannot starve this chunk.
-            error.RelightInputsChanged => try self.relightArea(arriving.chunk_x, arriving.chunk_z, arrival, &meshes, false),
-            else => return err,
-        };
-        if (!completed) return null;
+        if (!try self.relightWithSnapshot(arriving.chunk_x, arriving.chunk_z, arrival, &meshes)) return null;
         return meshes;
+    }
+
+    /// Fresh chunks start with current local lighting and only need to
+    /// exchange light across their seams before publication.
+    pub fn reconcileFreshArrivalLocked(self: *WorldLightingEngine, arriving: *Chunk, token: u32) !?RelightMeshes {
+        const cx = arriving.chunk_x;
+        const cz = arriving.chunk_z;
+        var component = ComponentChunks.init(self.allocator);
+        defer component.deinit();
+        defer {
+            var chunks = component.valueIterator();
+            while (chunks.next()) |chunk| chunk.*.unpin();
+        }
+        if (!try self.pinLoadedArea(&component, cx, cz, -1, 1, -1, 1, .{ .chunk = arriving, .token = token })) return null;
+
+        var sky_queue: std.ArrayListUnmanaged(SkyNode) = .empty;
+        defer sky_queue.deinit(self.allocator);
+        var rgb_queue: std.ArrayListUnmanaged(RgbNode) = .empty;
+        defer rgb_queue.deinit(self.allocator);
+        errdefer rollbackIncrementalLight(sky_queue.items, rgb_queue.items);
+        for (CHUNK_INTERFACES) |edge| {
+            const neighbor = component.get(.{ .x = cx + edge.dx, .z = cz + edge.dz }) orelse continue;
+            if (!neighbor.lighting_valid) continue;
+            try seedIncomingFace(arriving, neighbor, edge.face, self.allocator, &sky_queue, &rgb_queue);
+            try seedIncomingFace(neighbor, arriving, edge.face.opposite(), self.allocator, &sky_queue, &rgb_queue);
+        }
+        try spreadSkylight(&component, self.allocator, &sky_queue);
+        try spreadBlockLight(&component, self.allocator, &rgb_queue);
+        var meshes: RelightMeshes = .{};
+        if (sky_queue.items.len != 0 or rgb_queue.items.len != 0) {
+            self.storage.lighting_epoch +%= 1;
+            self.publishIncrementalLighting(cx, cz, sky_queue.items, rgb_queue.items, &meshes);
+        }
+        return meshes;
+    }
+
+    fn relightWithSnapshot(self: *WorldLightingEngine, cx: i32, cz: i32, arrival: ?Arrival, meshes: *RelightMeshes) !bool {
+        return self.relightArea(cx, cz, arrival, meshes, true) catch |err| switch (err) {
+            // A competing relight/edit/publication won the race. Retry once
+            // under the lock so continuous mutations cannot starve a rebuild.
+            error.RelightInputsChanged => self.relightArea(cx, cz, arrival, meshes, false),
+            else => err,
+        };
     }
 
     pub fn recomputeArea(self: *WorldLightingEngine, center_cx: i32, center_cz: i32, local_x: u32, local_z: u32) !void {
@@ -80,7 +117,7 @@ pub const WorldLightingEngine = struct {
         // chunks are a full chunk wide, so exterior light cannot depend on
         // this edit and is safe to seed back into the reset window.
         comptime std.debug.assert(MAX_LIGHT <= @min(CHUNK_SIZE_X, CHUNK_SIZE_Z));
-        _ = try self.relightArea(center_cx, center_cz, null, meshes, false);
+        _ = try self.relightWithSnapshot(center_cx, center_cz, null, meshes);
     }
 
     pub fn afterBlockRemoval(self: *WorldLightingEngine, center_cx: i32, center_cz: i32, local_x: u32, local_y: u32, local_z: u32, edit_epoch: u64, meshes: *RelightMeshes) !void {
@@ -90,7 +127,7 @@ pub const WorldLightingEngine = struct {
         // Another job may already have lit the opening without reaching
         // this edit's whole window. An additive pass would stop at that light.
         if (edit_epoch != self.storage.lighting_epoch) {
-            _ = try self.relightArea(center_cx, center_cz, null, meshes, false);
+            _ = try self.relightWithSnapshot(center_cx, center_cz, null, meshes);
             return;
         }
         self.storage.lighting_epoch +%= 1;
@@ -116,20 +153,7 @@ pub const WorldLightingEngine = struct {
         defer sky_queue.deinit(self.allocator);
         var rgb_queue = std.ArrayListUnmanaged(RgbNode).empty;
         defer rgb_queue.deinit(self.allocator);
-        errdefer {
-            var rgb = rgb_queue.items.len;
-            while (rgb > 0) {
-                rgb -= 1;
-                const node = rgb_queue.items[rgb];
-                node.chunk.setLight(node.x, node.y, node.z, node.previous);
-            }
-            var sky = sky_queue.items.len;
-            while (sky > 0) {
-                sky -= 1;
-                const node = sky_queue.items[sky];
-                node.chunk.setSkyLight(node.x, node.y, node.z, node.previous);
-            }
-        }
+        errdefer rollbackIncrementalLight(sky_queue.items, rgb_queue.items);
 
         try seedSunlightColumn(&component, self.allocator, &sky_queue, center_cx, center_cz, local_x, local_z);
         try seedLightFromNeighbors(&component, self.allocator, &sky_queue, &rgb_queue, center_cx, center_cz, local_x, local_y, local_z);
@@ -320,7 +344,21 @@ const ComponentChunks = std.AutoHashMap(ChunkKey, *Chunk);
 const SkyNode = struct { chunk: *Chunk, x: u8, y: u16, z: u8, light: u4, previous: u4 };
 const RgbNode = struct { chunk: *Chunk, x: u8, y: u16, z: u8, light: PackedLight, previous: PackedLight };
 const LoadedStep = struct { cx: i32, cz: i32, x: u32, y: u32, z: u32, chunk: *Chunk };
-const ChunkInterface = enum { west, east, north, south };
+const ChunkInterface = enum {
+    west,
+    east,
+    north,
+    south,
+
+    fn opposite(self: ChunkInterface) ChunkInterface {
+        return switch (self) {
+            .west => .east,
+            .east => .west,
+            .north => .south,
+            .south => .north,
+        };
+    }
+};
 const IncrementalChange = struct {
     chunk: ?*Chunk = null,
     faces: packed struct {
@@ -428,12 +466,7 @@ fn faceLightChanged(before: *const Chunk, after: *const Chunk, interface: ChunkI
 }
 
 fn seedIncomingFace(center: *Chunk, neighbor: *const Chunk, interface: ChunkInterface, allocator: std.mem.Allocator, sky_queue: *std.ArrayListUnmanaged(SkyNode), rgb_queue: *std.ArrayListUnmanaged(RgbNode)) !void {
-    const opposite: ChunkInterface = switch (interface) {
-        .west => .east,
-        .east => .west,
-        .north => .south,
-        .south => .north,
-    };
+    const opposite = interface.opposite();
     for (0..faceWidth(interface)) |horizontal| {
         // Saved/player-placed emitters can sit above generated surface heights.
         const ax, const az = facePosition(interface, @intCast(horizontal));
@@ -444,6 +477,21 @@ fn seedIncomingFace(center: *Chunk, neighbor: *const Chunk, interface: ChunkInte
             try propagateSkyInto(center, ax, y, az, incoming.getSkyLight(), allocator, sky_queue);
             try propagateRgbInto(center, ax, y, az, incoming, allocator, rgb_queue);
         }
+    }
+}
+
+fn rollbackIncrementalLight(sky: []const SkyNode, rgb: []const RgbNode) void {
+    var rgb_index = rgb.len;
+    while (rgb_index > 0) {
+        rgb_index -= 1;
+        const node = rgb[rgb_index];
+        node.chunk.setLight(node.x, node.y, node.z, node.previous);
+    }
+    var sky_index = sky.len;
+    while (sky_index > 0) {
+        sky_index -= 1;
+        const node = sky[sky_index];
+        node.chunk.setSkyLight(node.x, node.y, node.z, node.previous);
     }
 }
 
@@ -626,7 +674,7 @@ test "WorldLightingEngine unchanged saved arrival preserves resident mesh revisi
     try testing.expect(!east.dirty and !east.modified and east.lighting_valid);
 }
 
-test "WorldLightingEngine retries a saved arrival when the unlocked snapshot becomes stale" {
+test "WorldLightingEngine retries saved arrivals and edits when an unlocked snapshot becomes stale" {
     const testing = std.testing;
     const EditDuringPropagation = struct {
         storage: *ChunkStorage,
@@ -668,9 +716,19 @@ test "WorldLightingEngine retries a saved arrival when the unlocked snapshot bec
         .remap = std.mem.Allocator.noRemap,
         .free = EditDuringPropagation.free,
     } });
-    storage.lighting_mutex.lock();
-    defer storage.lighting_mutex.unlock();
-    try testing.expect((try lighting.reconcileChunkArrivalLocked(arriving, arriving.job_token)) != null);
+    {
+        storage.lighting_mutex.lock();
+        defer storage.lighting_mutex.unlock();
+        try testing.expect((try lighting.reconcileChunkArrivalLocked(arriving, arriving.job_token)) != null);
+        arriving.state = .generated;
+    }
+    try testing.expect(edit.edited);
+    try testing.expectEqual(@as(u4, 0), east.getBlockLight(0, 4, 4));
+    try testing.expectEqual(revision, east.light_revision.load(.acquire));
+
+    east.setBlock(0, 4, 4, .air);
+    edit.edited = false;
+    try lighting.recomputeArea(0, 0, 0, 0);
     try testing.expect(edit.edited);
     try testing.expectEqual(@as(u4, 0), east.getBlockLight(0, 4, 4));
     try testing.expectEqual(revision, east.light_revision.load(.acquire));

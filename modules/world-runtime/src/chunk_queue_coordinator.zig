@@ -742,8 +742,7 @@ pub const ChunkQueueCoordinator = struct {
                     self.storage.chunks_mutex.unlock();
                     return;
                 }
-                // World generators already compute chunk-local lighting. Mark it
-                // current instead of rebuilding a loaded chunk neighborhood.
+                // The generator computes current lighting within this chunk.
                 chunk_data.chunk.lighting_valid = true;
             }
 
@@ -759,10 +758,14 @@ pub const ChunkQueueCoordinator = struct {
             // arrival or edit sees either a worker-owned chunk or current light.
             self.storage.lighting_mutex.lock();
             var relit_meshes: RelightMeshes = .{};
-            if (!generated_new and non_air_count != 0) {
+            if (non_air_count != 0) {
                 var lighting = WorldLightingEngine.init(self.storage, self.allocator);
-                const result = lighting.reconcileChunkArrivalLocked(&chunk_data.chunk, job.data.chunk.job_token) catch |err| {
-                    log.log.warn("CHUNK_LIGHTING_ERROR: ({},{}) saved chunk relight failed: {}", .{ cx, cz, err });
+                const reconciled = if (generated_new)
+                    lighting.reconcileFreshArrivalLocked(&chunk_data.chunk, job.data.chunk.job_token)
+                else
+                    lighting.reconcileChunkArrivalLocked(&chunk_data.chunk, job.data.chunk.job_token);
+                const result = reconciled catch |err| {
+                    log.log.warn("CHUNK_LIGHTING_ERROR: ({},{}) arrival lighting failed: {}", .{ cx, cz, err });
                     self.storage.chunks_mutex.lock();
                     if (chunk_data.chunk.state == .generating and chunk_data.chunk.job_token == job.data.chunk.job_token) {
                         chunk_data.chunk.generated = false;
@@ -1152,6 +1155,81 @@ test "saved arrival relight failure keeps the chunk unpublished until a rescan r
             break;
         }
     } else return error.DiagonalMeshNotQueued;
+}
+
+test "saved and freshly generated chunks restore seam light in either arrival order" {
+    const testing = std.testing;
+    const fs = @import("fs");
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buf: [fs.max_path_bytes]u8 = undefined;
+    const dir = fs.Dir{ .inner = tmp.dir };
+    const path = try dir.realpath(".", &path_buf);
+    const saves = try SaveManager.init(testing.allocator, path, "seam-arrivals", 0, "flat");
+    defer saves.deinit();
+    const generator = try @import("world-worldgen").createGeneratorById("flat", 0, testing.allocator);
+    defer generator.deinit(testing.allocator);
+
+    const y = world_core.CHUNK_SIZE_Y - 2;
+    var saved = Chunk.init(1, 0);
+    saved.fill(.stone);
+    saved.setBlock(0, y, 4, .air);
+    saved.setBlock(1, y, 4, .air);
+    saved.setSkyLight(0, y, 4, world_core.MAX_LIGHT - 1);
+    saved.setSkyLight(1, y, 4, world_core.MAX_LIGHT - 2);
+    saved.generated = true;
+    saved.lighting_valid = true;
+    saved.pin();
+    saves.enqueueSave(&saved);
+    saved.unpin();
+    try testing.expectEqual(@as(usize, 0), saves.flush().len);
+
+    var reference = ChunkStorage.init(testing.allocator);
+    defer reference.deinitWithoutRHI();
+    const expected_source = &(try reference.getOrCreate(0, 0)).chunk;
+    try generator.generate(expected_source, null);
+    expected_source.state = .generated;
+    const expected_receiver = &(try reference.getOrCreate(1, 0)).chunk;
+    expected_receiver.* = saved;
+    expected_receiver.state = .generated;
+    var lighting = WorldLightingEngine.init(&reference, testing.allocator);
+    try lighting.recomputeArea(0, 0, 0, 0);
+    try testing.expectEqual(@as(u4, world_core.MAX_LIGHT - 2), expected_receiver.getSkyLight(1, y, 4));
+
+    for ([_][2]i32{ .{ 1, 0 }, .{ 0, 1 } }) |order| {
+        var storage = ChunkStorage.init(testing.allocator);
+        defer storage.deinitWithoutRHI();
+        var gen_queue = JobQueue.init(testing.allocator);
+        defer gen_queue.deinit();
+        var gpu = GpuAccelerationCoordinator.init(null, null);
+        var coordinator = try ChunkQueueCoordinator.init(testing.allocator, &storage, generator, undefined, &gen_queue, undefined, undefined, 1, &gpu);
+        defer coordinator.deinit();
+        coordinator.setSaveManager(saves);
+        coordinator.setView(0, 0, 2);
+        for (order) |cx| {
+            const chunk = &(try storage.getOrCreate(cx, 0)).chunk;
+            chunk.state = .queued_for_generation;
+            ChunkQueueCoordinator.processGenJob(&coordinator, .{
+                .type = .chunk_generation,
+                .data = .{ .chunk = .{ .x = cx, .z = 0, .job_token = chunk.job_token } },
+            });
+            try testing.expectEqual(Chunk.State.generated, chunk.state);
+            if (cx == 1 and order[0] == 1 and storage.get(0, 0) == null) {
+                try testing.expectEqual(@as(u4, 0), chunk.getSkyLight(1, y, 4));
+                chunk.state = .renderable;
+                chunk.dirty = false;
+            }
+        }
+        const source = &storage.get(0, 0).?.chunk;
+        const receiver = &storage.get(1, 0).?.chunk;
+        try testing.expectEqualSlices(world_core.PackedLight, &expected_source.light, &source.light);
+        try testing.expectEqualSlices(world_core.PackedLight, &expected_receiver.light, &receiver.light);
+        if (order[0] == 1) {
+            for (coordinator.pending_mesh_incoming.items) |ref| {
+                if (ref.x == 1 and ref.z == 0 and ref.job_token == receiver.job_token) break;
+            } else return error.ReceiverMeshNotQueued;
+        }
+    }
 }
 
 test "paused generation remains excluded from relights and rescan until its worker unpins" {
