@@ -1373,13 +1373,13 @@ fn queueMutationLighting(queue: *JobQueue, canceled: *CanceledMutationLighting, 
         .work = .{ .edit = .{ .mutation = mutation, .result = result } },
     };
     errdefer context.release();
-    const queued = try submitMutationLighting(queue, context);
+    const queued = try queue.tryPush(mutationLightingJob(context));
     if (!queued) context.release();
     return queued;
 }
 
-fn submitMutationLighting(queue: *JobQueue, context: *MutationLightingJob) !bool {
-    return queue.tryPush(.{
+fn mutationLightingJob(context: *MutationLightingJob) engine_core.Job {
+    return .{
         .type = .generic,
         .priority = -1,
         .data = .{ .generic = .{
@@ -1387,7 +1387,7 @@ fn submitMutationLighting(queue: *JobQueue, context: *MutationLightingJob) !bool
             .process_fn = processMutationLighting,
             .cleanup_fn = cleanupMutationLighting,
         } },
-    });
+    };
 }
 
 const CanceledMutationLighting = struct {
@@ -1395,15 +1395,24 @@ const CanceledMutationLighting = struct {
     head: ?*MutationLightingJob = null,
 
     fn drain(self: *CanceledMutationLighting, retry: bool) void {
-        self.mutex.lock();
-        var next = self.head;
-        self.head = null;
-        self.mutex.unlock();
-        while (next) |job| {
-            next = job.next_canceled;
-            if (retry) job.queue_coordinator.requestRelightRetry(.{ .x = job.chunk.chunk_x, .z = job.chunk.chunk_z });
-            job.release();
+        while (self.take(retry)) |job| job.release();
+    }
+
+    fn take(self: *CanceledMutationLighting, retry: bool) ?*MutationLightingJob {
+        if (retry) {
+            if (!self.mutex.tryLock()) return null;
+        } else self.mutex.lock();
+        defer self.mutex.unlock();
+        const job = self.head orelse return null;
+        if (retry) {
+            const coordinator = job.queue_coordinator;
+            // Leave the context and its pin here if a writer is busy.
+            if (!coordinator.storage.chunks_mutex.tryLock()) return null;
+            defer coordinator.storage.chunks_mutex.unlock();
+            coordinator.requestRelightRetryLocked(job.chunk);
         }
+        self.head = job.next_canceled;
+        return job;
     }
 };
 
@@ -1431,18 +1440,19 @@ fn updateAndScheduleMutationLighting(coordinator: *ChunkQueueCoordinator, mutati
 }
 
 fn enqueueRelightRetry(queue: *JobQueue, canceled: *CanceledMutationLighting, coordinator: *ChunkQueueCoordinator) void {
-    const chunk = coordinator.takeRelightRetry() orelse return;
-    const key = ChunkKey{ .x = chunk.chunk_x, .z = chunk.chunk_z };
-    const job = coordinator.allocator.create(MutationLightingJob) catch {
-        coordinator.requestRelightRetry(key);
-        chunk.unpin();
-        return;
-    };
+    if (!coordinator.relight_retry_requested.load(.acquire)) return;
+    if (!coordinator.storage.chunks_mutex.tryLock()) return;
+    defer coordinator.storage.chunks_mutex.unlock();
+    const chunk = coordinator.relight_retry_head orelse return;
+    const job = coordinator.allocator.create(MutationLightingJob) catch return;
     job.* = .{ .allocator = coordinator.allocator, .queue_coordinator = coordinator, .canceled = canceled, .chunk = chunk, .work = .retry };
-    if (!(submitMutationLighting(queue, job) catch false)) {
-        coordinator.requestRelightRetry(key);
-        job.release();
+    // Only transfer the list's pin once the mesh queue owns the job. Neither
+    // lock contention nor allocation failure changes the retry's position.
+    if (!(queue.tryPushUncontended(mutationLightingJob(job)) catch false)) {
+        coordinator.allocator.destroy(job);
+        return;
     }
+    _ = coordinator.takeRelightRetryLocked();
 }
 
 fn retryMutationLighting(coordinator: *ChunkQueueCoordinator, key: ChunkKey) void {
@@ -1657,7 +1667,7 @@ test "interrupted incremental lighting rolls back and retries on the mesh queue"
     try testing.expectEqualSlices(world_core.PackedLight, &reference_east.light, &east.light);
 }
 
-test "pausing the mesh queue preserves pending seam lighting edits" {
+test "canceled seam edit retries without waiting for lighting or storage writers" {
     const testing = std.testing;
     const Lighting = @import("lighting_engine.zig").WorldLightingEngine;
     var storage = ChunkStorage.init(testing.allocator);
@@ -1695,9 +1705,45 @@ test "pausing the mesh queue preserves pending seam lighting edits" {
     try testing.expectEqual(@as(usize, 0), mesh_queue.count());
     try testing.expectEqual(@as(u4, 0), storage.get(1, 0).?.chunk.getBlockLight(0, 4, 4));
 
-    mesh_queue.setPaused(false);
-    canceled.drain(true);
-    try runQueuedRelightRetry(&mesh_queue, &canceled, &coordinator);
+    const chunk = &result.chunk_data.chunk;
+    const canceled_job = canceled.head.?;
+    {
+        storage.lighting_mutex.lock();
+        defer storage.lighting_mutex.unlock();
+        {
+            storage.chunks_mutex.lock();
+            defer storage.chunks_mutex.unlock();
+            canceled.drain(true);
+            try testing.expectEqual(canceled_job, canceled.head.?);
+            try testing.expectEqual(@as(u32, 1), chunk.pin_count.load(.acquire));
+        }
+        // The frame can move the pin from the canceled job to the retry list
+        // despite the lighting writer. The paused mesh queue cannot accept it.
+        canceled.drain(true);
+        try testing.expect(canceled.head == null);
+        enqueueRelightRetry(&mesh_queue, &canceled, &coordinator);
+        mesh_queue.setPaused(false);
+        {
+            storage.chunks_mutex.lock();
+            defer storage.chunks_mutex.unlock();
+            enqueueRelightRetry(&mesh_queue, &canceled, &coordinator);
+        }
+        {
+            mesh_queue.mutex.lock();
+            defer mesh_queue.mutex.unlock();
+            enqueueRelightRetry(&mesh_queue, &canceled, &coordinator);
+        }
+        try testing.expectEqual(@as(usize, 0), mesh_queue.count());
+        try testing.expect(chunk.relight_pending);
+        try testing.expectEqual(@as(u32, 1), chunk.pin_count.load(.acquire));
+        enqueueRelightRetry(&mesh_queue, &canceled, &coordinator);
+        try testing.expect(!chunk.relight_pending);
+        try testing.expectEqual(@as(u32, 1), chunk.pin_count.load(.acquire));
+    }
+    try testing.expectEqual(@as(usize, 1), mesh_queue.count());
+    const job = mesh_queue.pop().?.data.generic;
+    job.process_fn(job.context);
+    try testing.expect(!chunk.isPinned());
     for ([_]i32{ 0, 1 }) |cx| {
         try testing.expectEqualSlices(world_core.PackedLight, &reference.get(cx, 0).?.chunk.light, &storage.get(cx, 0).?.chunk.light);
     }
@@ -1745,6 +1791,16 @@ test "two canceled edits stay resident until each seam relight finishes" {
     queue.setPaused(false);
     canceled.drain(true);
     try testing.expect(left.isPinned() and right.isPinned());
+    const first = coordinator.relight_retry_head.?;
+    {
+        var failing = testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 0 });
+        coordinator.allocator = failing.allocator();
+        defer coordinator.allocator = testing.allocator;
+        enqueueRelightRetry(&queue, &canceled, &coordinator);
+        try testing.expectEqual(@as(usize, 0), queue.count());
+        try testing.expectEqual(first, coordinator.relight_retry_head.?);
+        try testing.expectEqual(@as(u32, 1), first.pin_count.load(.acquire));
+    }
     try runQueuedRelightRetry(&queue, &canceled, &coordinator);
 
     // An unload boundary can now separate either edited chunk from the

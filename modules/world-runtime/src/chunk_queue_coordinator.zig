@@ -197,12 +197,14 @@ pub const ChunkQueueCoordinator = struct {
     }
 
     pub fn requestRelightRetry(self: *ChunkQueueCoordinator, key: ChunkKey) void {
-        self.storage.lighting_mutex.lock();
-        defer self.storage.lighting_mutex.unlock();
         self.storage.chunks_mutex.lock();
         defer self.storage.chunks_mutex.unlock();
         const data = self.storage.chunks.get(key) orelse return;
-        const chunk = &data.chunk;
+        self.requestRelightRetryLocked(&data.chunk);
+    }
+
+    /// Caller holds chunks_mutex. Retry membership owns one pin per chunk.
+    pub fn requestRelightRetryLocked(self: *ChunkQueueCoordinator, chunk: *Chunk) void {
         if (!chunk.state.isPublished() or chunk.relight_pending) return;
         chunk.relight_pending = true;
         chunk.pin();
@@ -219,6 +221,11 @@ pub const ChunkQueueCoordinator = struct {
         if (!self.relight_retry_requested.load(.acquire)) return null;
         self.storage.chunks_mutex.lock();
         defer self.storage.chunks_mutex.unlock();
+        return self.takeRelightRetryLocked();
+    }
+
+    /// Remove the head and transfer its pin to the caller under chunks_mutex.
+    pub fn takeRelightRetryLocked(self: *ChunkQueueCoordinator) ?*Chunk {
         const chunk = self.relight_retry_head orelse return null;
         self.relight_retry_head = chunk.relight_next;
         if (self.relight_retry_head == null) {
