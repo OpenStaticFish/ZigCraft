@@ -10,6 +10,8 @@ on:
         type: string
       capture-result:
         type: string
+      visual-failure-class:
+        type: string
     secrets:
       # Explicitly forward these names; the job environment supplies their values.
       OPENCODE_PROXY_BASE_URL:
@@ -38,6 +40,7 @@ jobs:
       TASK: ${{ inputs.task }}
       CAPTURE_RESULT: ${{ inputs.capture-result }}
       VISUAL_ARTIFACT: ${{ inputs.visual-artifact }}
+      VISUAL_FAILURE_CLASS: ${{ inputs.visual-failure-class }}
     outputs:
       tests-artifact: ${{ steps.tests.outputs.artifact-id && format('opencode-tests-{0}-{1}', github.run_id, github.run_attempt) }}
     steps:
@@ -64,19 +67,21 @@ jobs:
           ref: ${{ steps.trusted.outputs.sha }}
           persist-credentials: false
           fetch-depth: 0
-      - if: inputs.task == 'visual'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: ${{ inputs.visual-artifact }}
-          path: ${{ runner.temp }}/visual-evidence
       - name: Check for previously published visual evidence
         id: visual-preflight
         if: inputs.task == 'visual'
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/opencode_visual.sh --preflight
+      - if: inputs.task == 'visual' && steps.trusted.outputs.sha == github.sha && steps.visual-preflight.outputs.published == 'false'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: ${{ inputs.visual-artifact }}
+          path: ${{ runner.temp }}/visual-evidence
       - name: Install pinned OpenCode CLI
+        id: install
         if: steps.trusted.outputs.sha == github.sha && (inputs.task != 'visual' || steps.visual-preflight.outputs.published == 'false')
+        continue-on-error: ${{ inputs.task == 'visual' && inputs.capture-result == 'failure' }}
         run: |
           mkdir -p "$RUNNER_TEMP/opencode-bin"
           archive="$RUNNER_TEMP/opencode.tar.gz"
@@ -88,7 +93,8 @@ jobs:
           echo "$RUNNER_TEMP/opencode-bin" >> "$GITHUB_PATH"
       - name: Join the private proxy network
         id: join
-        if: steps.trusted.outputs.sha == github.sha && (inputs.task != 'visual' || steps.visual-preflight.outputs.published == 'false')
+        if: steps.install.outcome == 'success'
+        continue-on-error: ${{ inputs.task == 'visual' && inputs.capture-result == 'failure' }}
         uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4
         with:
           oauth-client-id: ${{ vars.TS_OIDC_CLIENT_ID }}
@@ -105,9 +111,15 @@ jobs:
           OPENCODE_PROXY_BASE_URL: ${{ secrets.OPENCODE_PROXY_BASE_URL }}
           OPENCODE_PROXY_KEY: ${{ secrets.OPENCODE_PROXY_KEY }}
           GH_TOKEN: ${{ github.token }}
+          PROXY_JOINED: ${{ steps.join.outcome }}
         run: |
-          sudo -n tailscale set --accept-routes=false
-          [[ "$OPENCODE_PROXY_BASE_URL" =~ ^https://[a-z0-9.-]+\.ts\.net(:[0-9]+)?/v1$ && -n "$OPENCODE_PROXY_KEY" ]]
+          if [[ "$PROXY_JOINED" != success ]] ||
+            ! sudo -n tailscale set --accept-routes=false ||
+            [[ ! "$OPENCODE_PROXY_BASE_URL" =~ ^https://[a-z0-9.-]+\.ts\.net(:[0-9]+)?/v1$ || -z "$OPENCODE_PROXY_KEY" ]]; then
+            echo "OpenCode inference setup is unavailable." >&2
+            [[ "$TASK" == visual && "$CAPTURE_RESULT" == failure ]] || exit 1
+            exec bash scripts/opencode_visual.sh --without-inference
+          fi
           if [[ "$TASK" == smoke ]]; then
             reply=$(opencode-ci <<< 'Reply with exactly ZIGCRAFT_PROXY_OK')
             [[ "$reply" == ZIGCRAFT_PROXY_OK ]]

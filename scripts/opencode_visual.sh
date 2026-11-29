@@ -20,7 +20,7 @@ case "$CAPTURE_RESULT" in
         failure_class=menu-appearance
         ;;
     failure)
-        failure_class=$(cat "$evidence/failure-class.txt")
+        failure_class=$VISUAL_FAILURE_CLASS
         case "$failure_class" in
             setup-error|devenv-setup-error|weston-setup-error|lavapipe-setup-error|\
             capture-failed|comparison-error|black-golden|black-actual|rmse-mismatch|cleanup-error) ;;
@@ -82,15 +82,17 @@ if [[ "${1:-}" == --preflight ]]; then
 fi
 [[ "$published" == false ]] || exit 0
 
+[[ -d "$evidence" ]] || { echo "Expected downloaded visual evidence." >&2; exit 1; }
 prompt="$RUNNER_TEMP/visual-prompt.md"
 answer="$RUNNER_TEMP/visual-answer.txt"
 pass='VISUAL TEST PASSED: Menu screenshot looks correct'
-attachments=()
-if [[ "$CAPTURE_RESULT" == success ]]; then
-    test -s "$evidence/screenshot.png"
-    attachments=(--file "$evidence/screenshot.png")
-    cat .github/prompts/visual-test-verify.md > "$prompt"
-    cat >> "$prompt" <<EOF
+diagnose() {
+    local -a attachments=()
+    if [[ "$CAPTURE_RESULT" == success ]]; then
+        test -s "$evidence/screenshot.png"
+        attachments=(--file "$evidence/screenshot.png")
+        cat .github/prompts/visual-test-verify.md > "$prompt"
+        cat >> "$prompt" <<EOF
 
 CI delivery: inspect the attached screenshot.png directly. Do not execute a command,
 edit files, or file an issue. If every check passes, return exactly this single line:
@@ -98,29 +100,37 @@ $pass
 Otherwise return the issue description as text: name the failed check, the
 expected appearance and what is actually visible. The CI publisher files the issue.
 EOF
-else
-    sed "s|\\\$WORKFLOW_URL|$run_url|g" .github/prompts/visual-test-diagnose.md > "$prompt"
-    for log in outcomes.txt build-output.log comparison.log weston.log; do
-        if [[ -f "$evidence/$log" ]]; then
-            printf '\n--- %s (tail) ---\n' "$log" >> "$prompt"
-            tail -c 16384 "$evidence/$log" >> "$prompt"
-        fi
-    done
-fi
+    else
+        sed "s|\\\$WORKFLOW_URL|$run_url|g" .github/prompts/visual-test-diagnose.md > "$prompt"
+        for log in outcomes.txt build-output.log comparison.log weston.log; do
+            if [[ -f "$evidence/$log" ]]; then
+                printf '\n--- %s (tail) ---\n' "$log" >> "$prompt"
+                tail -c 16384 "$evidence/$log" >> "$prompt"
+            fi
+        done
+    fi
 
-opencode-ci "${attachments[@]}" < "$prompt" > "$answer"
-if ! grep -q '[^[:space:]]' "$answer" || (( $(wc -c < "$answer") > 32768 )); then
-    echo "Visual inference returned an empty or oversized response." >&2
-    exit 1
+    if ! timeout --kill-after=10s 10m opencode-ci "${attachments[@]}" < "$prompt" > "$answer" ||
+        ! grep -q '[^[:space:]]' "$answer" || (( $(wc -c < "$answer") > 32768 )); then
+        echo "Visual inference did not return a usable diagnosis." >&2
+        : > "$answer"
+    fi
+}
+if [[ "${1:-}" == --without-inference ]]; then
+    : > "$answer"
+else
+    diagnose
 fi
-if [[ $(cat "$answer") == "$pass" ]]; then
-    if [[ "$CAPTURE_RESULT" == success ]]; then
+if [[ "$CAPTURE_RESULT" == success ]]; then
+    [[ -s "$answer" ]] || exit 1
+    if [[ $(cat "$answer") == "$pass" ]]; then
         echo "$pass"
         exit 0
     fi
+elif [[ ! -s "$answer" || $(cat "$answer") == "$pass" ]]; then
     {
         printf 'Deterministic visual check failed: %s.\n' "$failure_class"
-        printf 'The model returned a pass marker instead of a diagnosis.\n'
+        printf 'No model diagnosis was available for this failure.\n'
         if [[ -f "$evidence/outcomes.txt" ]]; then
             tail -c 16384 "$evidence/outcomes.txt"
         fi

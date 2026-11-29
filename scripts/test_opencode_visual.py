@@ -69,14 +69,16 @@ class PublisherTests(VisualTests):
 
     def publish(self, run, sha, failure_class="black-golden", artifact_attempt=1,
                 publisher_attempt=1, model_available=True, preflight=False,
-                checkout_sha=None, model_answer="@someone diagnosis", expected_status=0):
-        (self.evidence / "failure-class.txt").write_text(f"{failure_class}\n")
+                checkout_sha=None, model_answer="@someone diagnosis", expected_status=0,
+                without_inference=False):
         for name, records in (("issues", self.issues), ("comments", self.comments)):
             # Emit successive REST pages to exercise the same pagination as gh.
             (self.temp / name).write_text("[]\n" + "\n".join(json.dumps([record]) for record in records))
         output = self.temp / "preflight-output"
         output.write_text("")
         args = ["--preflight"] if preflight else []
+        if without_inference:
+            args.append("--without-inference")
         result = self.run_script(
             "opencode_visual.sh", *args, CAPTURE_RESULT="failure",
             GITHUB_EVENT_NAME="schedule", GITHUB_REPOSITORY="OpenStaticFish/ZigCraft",
@@ -84,6 +86,7 @@ class PublisherTests(VisualTests):
             GITHUB_ACTOR="tester", GITHUB_TRIGGERING_ACTOR="tester", GITHUB_SHA=sha,
             GITHUB_RUN_ID=str(run), GITHUB_RUN_ATTEMPT=str(publisher_attempt),
             VISUAL_ARTIFACT=f"visual-evidence-{run}-{artifact_attempt}",
+            VISUAL_FAILURE_CLASS=failure_class,
             MODEL_AVAILABLE=str(model_available).lower(),
             MODEL_ANSWER=model_answer, CHECKOUT_SHA=checkout_sha or sha,
             GITHUB_OUTPUT=str(output),
@@ -125,6 +128,28 @@ class PublisherTests(VisualTests):
         self.assertIn("Deterministic visual check failed: black-golden.", body)
         self.assertIn("Golden comparison: failure", body)
         self.assertIn("/runs/10/attempts/1", body)
+
+    def test_deterministic_fallback_when_inference_is_unavailable(self):
+        (self.evidence / "outcomes.txt").write_text("Golden comparison: failure\n")
+        for options in (
+            {"model_available": False},
+            {"model_available": False, "without_inference": True},
+            {"model_answer": " \n "},
+            {"model_answer": "x" * 32769},
+        ):
+            with self.subTest(options=list(options)):
+                action, body = self.publish(10, "first-sha", **options).split("\n", 1)
+                self.assertEqual(action, "create")
+                self.assertIn("Deterministic visual check failed: black-golden.", body)
+                self.assertIn("Golden comparison: failure", body)
+
+    def test_replay_preflight_does_not_need_the_artifact(self):
+        _, body = self.publish(10, "first-sha").split("\n", 1)
+        self.issues.append({"number": 42, "state": "closed", "comments": 0, "body": body})
+        self.evidence.rename(self.temp / "expired-evidence")
+        self.assertEqual(self.publish(10, "first-sha", preflight=True), "published=true\n")
+        self.assertEqual(self.publish(11, "first-sha", preflight=True), "published=false\n")
+        self.assertEqual(self.publish(11, "first-sha", expected_status=1), "")
 
     def test_fresh_run_replaces_tracker_closed_during_inference(self):
         _, body = self.publish(10, "first-sha").split("\n", 1)

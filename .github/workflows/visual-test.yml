@@ -26,6 +26,7 @@ jobs:
       contents: read
     outputs:
       artifact: ${{ steps.upload.outputs.artifact-id && format('visual-evidence-{0}-{1}', github.run_id, github.run_attempt) }}
+      failure-class: ${{ steps.outcomes.outputs.failure-class }}
     steps:
       - name: Prepare evidence directory
         run: mkdir "$RUNNER_TEMP/visual-evidence"
@@ -69,6 +70,7 @@ jobs:
         if: always()
         uses: ./.github/actions/stop-weston
       - name: Record capture and comparison outcomes
+        id: outcomes
         if: ${{ !cancelled() }}
         env:
           DEVENV_SETUP: ${{ steps.devenv.outcome }}
@@ -97,7 +99,7 @@ jobs:
           else
             failure_class=none
           fi
-          printf '%s\n' "$failure_class" > "$evidence/failure-class.txt"
+          printf 'failure-class=%s\n' "$failure_class" >> "$GITHUB_OUTPUT"
           {
             printf 'Devenv setup: %s\nWeston setup: %s\nLavapipe setup: %s\n' \
               "$DEVENV_SETUP" "$WESTON_SETUP" "$LAVAPIPE_SETUP"
@@ -134,3 +136,4 @@ jobs:
       task: visual
       visual-artifact: ${{ needs.prepare.outputs.artifact }}
       capture-result: ${{ needs.prepare.result }}
+      visual-failure-class: ${{ needs.prepare.outputs.failure-class }}
