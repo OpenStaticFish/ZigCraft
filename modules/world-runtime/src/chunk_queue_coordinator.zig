@@ -892,9 +892,23 @@ pub const ChunkQueueCoordinator = struct {
     }
 
     pub fn requestRelitMeshes(self: *ChunkQueueCoordinator, meshes: RelightMeshes) void {
-        var pending: [21]PendingMeshRef = undefined;
-        var count: usize = 0;
         self.storage.chunks_mutex.lock();
+        const pending = self.takeRelitMeshesLocked(meshes);
+        self.storage.chunks_mutex.unlock();
+        pending.enqueue(self);
+    }
+
+    pub const RelitMeshRequests = struct {
+        refs: [21]PendingMeshRef = undefined,
+        count: usize = 0,
+
+        pub fn enqueue(self: *const RelitMeshRequests, coordinator: *ChunkQueueCoordinator) void {
+            for (self.refs[0..self.count]) |ref| coordinator.enqueuePendingMesh(ref.x, ref.z, ref.job_token);
+        }
+    };
+
+    pub fn takeRelitMeshesLocked(self: *ChunkQueueCoordinator, meshes: RelightMeshes) RelitMeshRequests {
+        var pending = RelitMeshRequests{};
         for (meshes.items()) |key| {
             const data = self.storage.chunks.get(key) orelse continue;
             const chunk = &data.chunk;
@@ -903,14 +917,13 @@ pub const ChunkQueueCoordinator = struct {
                     if (!chunk.dirty) continue;
                     self.storage.renewJobTokenLocked(chunk);
                     chunk.state = .generated;
-                    pending[count] = .{ .x = key.x, .z = key.z, .job_token = chunk.job_token };
-                    count += 1;
+                    pending.refs[pending.count] = .{ .x = key.x, .z = key.z, .job_token = chunk.job_token };
+                    pending.count += 1;
                 },
                 else => {},
             }
         }
-        self.storage.chunks_mutex.unlock();
-        for (pending[0..count]) |ref| self.enqueuePendingMesh(ref.x, ref.z, ref.job_token);
+        return pending;
     }
 
     pub fn processMeshJob(ctx: *anyopaque, job: Job) void {

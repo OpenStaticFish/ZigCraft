@@ -247,26 +247,43 @@ pub const ChunkStorage = struct {
     /// Remove a chunk without acquiring the lock.
     /// SAFETY: Caller must hold chunks_mutex (exclusive lock)!
     pub fn removeUnlocked(self: *ChunkStorage, cx: i32, cz: i32, vertex_allocator: anytype) bool {
-        const key = ChunkKey{ .x = cx, .z = cz };
-        if (self.chunks.fetchRemove(key)) |entry| {
-            const index = entry.value.resident_index;
-            _ = self.resident.swapRemove(index);
-            if (index < self.resident.items.len) self.resident.items[index].resident_index = index;
-            entry.value.*.render.mesh.deinit(vertex_allocator);
-            // Retain the large ChunkData allocation for future chunks. The mesh
-            // has been fully deinitialized above; replace it with an empty mesh
-            // so pooled entries are safe to destroy directly during storage
-            // shutdown without double-freeing stale pointers.
-            entry.value.*.render.mesh = ChunkMesh.init(self.allocator);
-            if (self.free_list.items.len < CHUNK_POOL_CAPACITY) {
-                self.free_list.append(self.allocator, entry.value) catch self.allocator.destroy(entry.value);
-            } else {
-                self.allocator.destroy(entry.value);
-            }
-            self.markMapSurfaceChanged();
-            return true;
+        const data = self.detachLocked(.{ .x = cx, .z = cz }) orelse return false;
+        data.render.mesh.deinit(vertex_allocator);
+        self.recycleUnlocked(data);
+        return true;
+    }
+
+    /// Under the exclusive storage lock, transfer ownership from the resident
+    /// map to the caller. No worker may retain a pin when the caller disposes it.
+    pub fn detachLocked(self: *ChunkStorage, key: ChunkKey) ?*ChunkData {
+        const entry = self.chunks.fetchRemove(key) orelse return null;
+        const index = entry.value.resident_index;
+        _ = self.resident.swapRemove(index);
+        if (index < self.resident.items.len) self.resident.items[index].resident_index = index;
+        self.markMapSurfaceChanged();
+        return entry.value;
+    }
+
+    /// Frame-thread cleanup after detaching. Pooling is optional: never wait
+    /// for a streaming worker just to cache a now-unused allocation.
+    pub fn releaseDetached(self: *ChunkStorage, data: *ChunkData, vertex_allocator: anytype) void {
+        std.debug.assert(!data.chunk.isPinned());
+        data.render.mesh.deinit(vertex_allocator);
+        if (!self.chunks_mutex.tryLock()) {
+            self.allocator.destroy(data);
+            return;
         }
-        return false;
+        defer self.chunks_mutex.unlock();
+        self.recycleUnlocked(data);
+    }
+
+    fn recycleUnlocked(self: *ChunkStorage, data: *ChunkData) void {
+        data.render.mesh = ChunkMesh.init(self.allocator);
+        if (self.free_list.items.len < CHUNK_POOL_CAPACITY) {
+            self.free_list.append(self.allocator, data) catch self.allocator.destroy(data);
+        } else {
+            self.allocator.destroy(data);
+        }
     }
 
     /// Unsafe iterator - caller must hold chunks_mutex!

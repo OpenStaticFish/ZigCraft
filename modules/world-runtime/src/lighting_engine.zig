@@ -42,8 +42,6 @@ const Arrival = struct {
 
 pub const Eviction = struct {
     chunk: *Chunk,
-    view_revision: *const u64,
-    expected_revision: u64,
     inputs: Inputs = undefined,
     scratch: []Chunk = &.{},
     changed: std.StaticBitSet(9) = .initEmpty(),
@@ -355,7 +353,7 @@ pub const WorldLightingEngine = struct {
 
         if (eviction) |plan| {
             self.storage.chunks_mutex.lockShared();
-            const current = plan.view_revision.* == plan.expected_revision and plan.canCommitLocked(self.storage);
+            const current = plan.canCommitLocked(self.storage);
             self.storage.chunks_mutex.unlockShared();
             if (!current) return error.RelightInputsChanged;
             // Compute face changes here. The frame only validates revisions,

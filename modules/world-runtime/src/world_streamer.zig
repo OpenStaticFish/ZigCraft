@@ -150,9 +150,6 @@ pub const WorldStreamer = struct {
     unload_candidates: std.ArrayListUnmanaged(ChunkKey) = .empty,
     unload_discovery_cursor: ?usize = null,
     unload_job: UnloadJob = .{},
-    unload_view: ?ChunkKey = null,
-    unload_view_distance: i32 = 0,
-    unload_view_revision: u64 = 0,
     last_unload_pc_x: i32 = 0,
     last_unload_pc_z: i32 = 0,
     last_unload_render_dist: i32 = 0,
@@ -432,14 +429,9 @@ pub const WorldStreamer = struct {
     }
 
     fn updateUnloadView(self: *WorldStreamer, center: ChunkKey) void {
-        if (self.unload_view) |previous| {
-            if (previous.eql(center) and self.unload_view_distance == self.render_distance) return;
-        }
-        self.storage.chunks_mutex.lock();
-        defer self.storage.chunks_mutex.unlock();
-        self.unload_view = center;
-        self.unload_view_distance = self.render_distance;
-        self.unload_view_revision +%= 1;
+        self.unload_job.view_mutex.lock();
+        defer self.unload_job.view_mutex.unlock();
+        self.unload_job.view = UnloadView.init(center, self.render_distance);
     }
 
     fn logChunkStateSummary(self: *WorldStreamer) void {
@@ -615,8 +607,7 @@ pub const WorldStreamer = struct {
     }
 
     fn processUnloads(self: *WorldStreamer, center: ChunkKey) !void {
-        const unload_distance = @as(i128, self.render_distance) + CHUNK_UNLOAD_BUFFER;
-        const unload_dist_sq = unload_distance * unload_distance;
+        const unload_dist_sq = UnloadView.init(center, self.render_distance).distance_squared;
 
         if (self.unload_candidates.items.len == 0 and self.unload_discovery_cursor == null) {
             self.unload_discovery_cursor = 0;
@@ -664,8 +655,6 @@ pub const WorldStreamer = struct {
         if (work.count != 0) {
             work.storage = self.storage;
             work.allocator = self.allocator;
-            work.view_revision = &self.unload_view_revision;
-            work.expected_revision = self.unload_view_revision;
             work.state.store(.queued, .release);
             errdefer work.state.store(.idle, .release);
             if (!try self.mesh_queue.tryPush(.{ .type = .generic, .data = .{ .generic = .{
@@ -686,60 +675,58 @@ pub const WorldStreamer = struct {
     fn finishUnloadJob(self: *WorldStreamer) void {
         const work = &self.unload_job;
         if (work.state.load(.acquire) != .ready) return;
-        var accepted = std.StaticBitSet(UnloadJob.max_candidates).initEmpty();
-        if (work.completed_count != 0) {
-            if (!self.storage.lighting_mutex.tryLock()) return;
-            defer self.storage.lighting_mutex.unlock();
-            if (!self.storage.chunks_mutex.tryLock()) return;
-            defer self.storage.chunks_mutex.unlock();
-            const distance = @as(i128, self.render_distance) + CHUNK_UNLOAD_BUFFER;
-            for (work.completed[0..work.completed_count], 0..) |*plan, i| {
-                const key = ChunkKey{ .x = plan.chunk.chunk_x, .z = plan.chunk.chunk_z };
-                if (!outsideUnloadRange(key, self.unload_view.?, distance * distance)) continue;
-                if (!plan.canCommitLocked(self.storage)) continue;
-                // The frame owns the view through removal below. Workers see
-                // either the old world or an unloading source and its new seams.
-                plan.publishLocked(self.storage);
-                accepted.set(i);
+        var detached: [UnloadJob.max_candidates]DetachedUnload = undefined;
+        const count = self.tryDetachUnloads(&detached) orelse return;
+        self.retireUnloadJob(detached[0..count]);
+    }
+
+    /// Make lighting, remesh invalidation and residency visible together.
+    /// A busy lock leaves the entire batch untouched for the next frame.
+    fn tryDetachUnloads(self: *WorldStreamer, detached: *[UnloadJob.max_candidates]DetachedUnload) ?usize {
+        const work = &self.unload_job;
+        if (work.completed_count == 0) return 0;
+        const view = work.currentView();
+        if (!self.storage.lighting_mutex.tryLock()) return null;
+        defer self.storage.lighting_mutex.unlock();
+        if (!self.storage.chunks_mutex.tryLock()) return null;
+        defer self.storage.chunks_mutex.unlock();
+        var count: usize = 0;
+        for (work.completed[0..work.completed_count]) |*plan| {
+            const key = ChunkKey{ .x = plan.chunk.chunk_x, .z = plan.chunk.chunk_z };
+            if (!view.outside(key) or !plan.canCommitLocked(self.storage)) {
+                plan.chunk.unpin();
+                continue;
             }
+            plan.publishLocked(self.storage);
+            const data = self.storage.detachLocked(key).?;
+            if (self.unload_discovery_cursor) |cursor| {
+                // A resident from the end now occupies the detached slot.
+                self.unload_discovery_cursor = @min(cursor, data.resident_index);
+            }
+            detached[count] = .{ .data = data, .remesh = self.queue_coordinator.takeRelitMeshesLocked(plan.meshes) };
+            count += 1;
         }
+        return count;
+    }
+
+    /// Each detached allocation is private to this frame. Saving, retiring
+    /// GPU allocations, and dispatching notifications need no residency lock.
+    fn retireUnloadJob(self: *WorldStreamer, detached: []const DetachedUnload) void {
+        const work = &self.unload_job;
         for (work.deferred[0..work.deferred_count]) |key| {
             self.unload_candidates.appendAssumeCapacity(key);
             self.has_processed_unloads = false;
         }
-        for (work.completed[0..work.completed_count], 0..) |*plan, i| {
-            work.allocator.free(plan.scratch);
-            const chunk = plan.chunk;
-            if (!accepted.isSet(i)) {
-                chunk.unpin();
-                continue;
+        for (work.completed[0..work.completed_count]) |*plan| work.allocator.free(plan.scratch);
+        for (detached) |*retired| {
+            const chunk = &retired.data.chunk;
+            if (chunk.modified and chunk.generated) {
+                if (self.save_manager) |sm| sm.enqueueSave(chunk);
             }
-            const key = ChunkKey{ .x = chunk.chunk_x, .z = chunk.chunk_z };
-
-            const save_enqueued = chunk.modified and chunk.generated and self.save_manager != null;
-            if (save_enqueued) self.save_manager.?.enqueueSave(chunk);
-
-            self.gpu_acceleration.freeChunk(key.x, key.z);
-
-            self.storage.chunks_mutex.lock();
-            if (self.storage.chunks.get(key)) |data| {
-                if (&data.chunk == chunk and data.chunk.state == .unloading) {
-                    if (save_enqueued) data.chunk.modified = false;
-                    if (self.unload_discovery_cursor) |cursor| {
-                        // Storage fills a vacated slot from the end. Revisit
-                        // the slot if the scan previously passed it.
-                        self.unload_discovery_cursor = @min(cursor, data.resident_index);
-                    }
-                    data.chunk.unpin();
-                    _ = self.storage.removeUnlocked(key.x, key.z, self.vertex_allocator);
-                } else {
-                    chunk.unpin();
-                }
-            } else {
-                chunk.unpin();
-            }
-            self.storage.chunks_mutex.unlock();
-            self.queue_coordinator.requestRelitMeshes(plan.meshes);
+            self.gpu_acceleration.freeChunk(chunk.chunk_x, chunk.chunk_z);
+            chunk.unpin();
+            self.storage.releaseDetached(retired.data, self.vertex_allocator);
+            retired.remesh.enqueue(&self.queue_coordinator);
         }
         work.state.store(.idle, .release);
     }
@@ -907,14 +894,30 @@ const MutationLightingJob = struct {
 
 const UnloadPreparation = union(enum) { skip, deferred, ready: Eviction };
 
+const DetachedUnload = struct { data: *world_meshing.ChunkData, remesh: ChunkQueueCoordinator.RelitMeshRequests };
+
+const UnloadView = struct {
+    center: ChunkKey,
+    distance_squared: i128,
+
+    fn init(center: ChunkKey, render_distance: i32) UnloadView {
+        const distance = @as(i128, render_distance) + CHUNK_UNLOAD_BUFFER;
+        return .{ .center = center, .distance_squared = distance * distance };
+    }
+
+    fn outside(self: UnloadView, key: ChunkKey) bool {
+        return outsideUnloadRange(key, self.center, self.distance_squared);
+    }
+};
+
 const UnloadJob = struct {
     const State = enum(u8) { idle, queued, ready };
     const max_candidates = 8;
     state: std.atomic.Value(State) = .init(.idle),
     storage: *ChunkStorage = undefined,
     allocator: std.mem.Allocator = undefined,
-    view_revision: *const u64 = undefined,
-    expected_revision: u64 = 0,
+    view_mutex: engine_core.sync.Mutex = .{},
+    view: UnloadView = undefined,
     keys: [max_candidates]ChunkKey = undefined,
     count: usize = 0,
     deferred: [max_candidates]ChunkKey = undefined,
@@ -922,13 +925,20 @@ const UnloadJob = struct {
     completed: [max_candidates]Eviction = undefined,
     completed_count: usize = 0,
 
+    fn currentView(work: *UnloadJob) UnloadView {
+        work.view_mutex.lock();
+        defer work.view_mutex.unlock();
+        return work.view;
+    }
+
     fn process(raw: *anyopaque) void {
         const work: *UnloadJob = @ptrCast(@alignCast(raw));
         work.deferred_count = 0;
         work.completed_count = 0;
         var budget: usize = 1;
         for (work.keys[0..work.count]) |key| {
-            const result = prepareChunkUnload(work.storage, work.allocator, key, &budget, work.view_revision, work.expected_revision) catch |err| {
+            if (!work.currentView().outside(key)) continue;
+            const result = prepareChunkUnload(work.storage, work.allocator, key, &budget) catch |err| {
                 log.log.warn("Chunk ({},{}) eviction relight failed: {}", .{ key.x, key.z, err });
                 continue;
             };
@@ -962,7 +972,7 @@ fn outsideUnloadRange(key: ChunkKey, center: ChunkKey, distance_squared: i128) b
     return dx * dx + dz * dz > distance_squared;
 }
 
-fn prepareChunkUnload(storage: *ChunkStorage, allocator: std.mem.Allocator, key: ChunkKey, budget: *usize, view_revision: *const u64, expected_revision: u64) !UnloadPreparation {
+fn prepareChunkUnload(storage: *ChunkStorage, allocator: std.mem.Allocator, key: ChunkKey, budget: *usize) !UnloadPreparation {
     storage.lighting_mutex.lock();
     defer storage.lighting_mutex.unlock();
     var plan = claim: {
@@ -970,10 +980,9 @@ fn prepareChunkUnload(storage: *ChunkStorage, allocator: std.mem.Allocator, key:
         defer storage.chunks_mutex.unlock();
         const data = storage.chunks.get(key) orelse return .skip;
         const chunk = &data.chunk;
-        if (view_revision.* != expected_revision) return .deferred;
         if (!canUnloadChunk(chunk)) return .skip;
         chunk.pin();
-        var plan = Eviction{ .chunk = chunk, .view_revision = view_revision, .expected_revision = expected_revision };
+        var plan = Eviction{ .chunk = chunk };
         plan.inputs = plan.captureInputsLocked(storage);
         break :claim plan;
     };
@@ -995,17 +1004,14 @@ test "eviction clears cached corner light without losing an independent exterior
     const testing = std.testing;
     const Lighting = @import("lighting_engine.zig").WorldLightingEngine;
     const MoveDuringRelight = struct {
-        storage: *ChunkStorage,
-        revision: *u64,
+        streamer: *WorldStreamer,
         moved: bool = false,
 
         fn alloc(raw: *anyopaque, len: usize, alignment: std.mem.Alignment, ret_addr: usize) ?[*]u8 {
             const self: *@This() = @ptrCast(@alignCast(raw));
-            if (!self.moved and self.storage.lighting_mutex.tryLockShared()) {
-                self.storage.chunks_mutex.lock();
-                self.revision.* += 1;
-                self.storage.chunks_mutex.unlock();
-                self.storage.lighting_mutex.unlockShared();
+            if (!self.moved and self.streamer.storage.lighting_mutex.tryLockShared()) {
+                self.streamer.updateUnloadView(.{ .x = -11, .z = 0 });
+                self.streamer.storage.lighting_mutex.unlockShared();
                 self.moved = true;
             }
             return testing.allocator.rawAlloc(len, alignment, ret_addr);
@@ -1073,8 +1079,6 @@ test "eviction clears cached corner light without losing an independent exterior
     streamer.gpu_acceleration = GpuAccelerationCoordinator.init(null, null);
     streamer.unload_candidates = .empty;
     streamer.unload_job = .{};
-    streamer.unload_view = null;
-    streamer.unload_view_revision = 0;
     streamer.render_distance = 0;
     streamer.has_processed_unloads = false;
     streamer.unload_discovery_cursor = null;
@@ -1107,29 +1111,27 @@ test "eviction clears cached corner light without losing an independent exterior
     try testing.expect(exterior.getLight(0, 4, edge_z).getBlockLightB() > 0);
 
     var budget: usize = 0;
-    var view_revision: u64 = 0;
-    try testing.expect((try prepareChunkUnload(&storage, testing.allocator, key, &budget, &view_revision, 0)) == .deferred);
+    try testing.expect((try prepareChunkUnload(&storage, testing.allocator, key, &budget)) == .deferred);
     try testing.expect(!departing.isPinned());
-    budget = 1;
-    var move = MoveDuringRelight{ .storage = &storage, .revision = &view_revision };
+    var move = MoveDuringRelight{ .streamer = &streamer };
     const move_allocator: std.mem.Allocator = .{ .ptr = &move, .vtable = &.{
         .alloc = MoveDuringRelight.alloc,
         .resize = std.mem.Allocator.noResize,
         .remap = std.mem.Allocator.noRemap,
         .free = MoveDuringRelight.free,
     } };
-    try testing.expect((try prepareChunkUnload(&storage, move_allocator, key, &budget, &view_revision, 0)) == .skip);
-    try testing.expect(move.moved and !departing.isPinned() and departing.state == .generated);
-    try testing.expect(exterior.getLight(0, 4, edge_z).getBlockLightB() > 0);
     const away = ChunkKey{ .x = -10, .z = 0 };
     const live_revision = exterior.light_revision.load(.acquire);
     try streamer.unload_candidates.append(testing.allocator, key);
+    streamer.allocator = move_allocator;
     try stageTestUnloadBatch(&streamer, away);
+    try testing.expect(move.moved);
     try testing.expectEqual(@as(usize, 1), streamer.unload_job.completed_count);
     try testing.expect(departing.isPinned() and departing.state == .generated);
     try testing.expect(exterior.getLight(0, 4, edge_z).getBlockLightB() > 0);
     streamer.updateUnloadView(key);
     streamer.finishUnloadJob();
+    streamer.allocator = testing.allocator;
     try testing.expect(&storage.get(key.x, key.z).?.chunk == departing and !departing.isPinned());
     try testing.expectEqual(live_revision, exterior.light_revision.load(.acquire));
 
@@ -1142,14 +1144,29 @@ test "eviction clears cached corner light without losing an independent exterior
     try testing.expectEqual(live_revision, exterior.light_revision.load(.acquire));
     exterior.setBlock(3, 4, 3, .stone);
 
+    exterior.state = .renderable;
     try streamer.unload_candidates.append(testing.allocator, key);
     try stageTestUnloadBatch(&streamer, away);
     storage.lighting_mutex.lockShared();
     streamer.finishUnloadJob();
     storage.lighting_mutex.unlockShared();
     try testing.expectEqual(UnloadJob.State.ready, streamer.unload_job.state.load(.acquire));
-    streamer.finishUnloadJob();
+    var retired: [UnloadJob.max_candidates]DetachedUnload = undefined;
+    const count = streamer.tryDetachUnloads(&retired).?;
+    try testing.expectEqual(@as(usize, 1), count);
+    try testing.expectEqual(Chunk.State.generated, exterior.state);
     try testing.expect(storage.get(key.x, key.z) == null);
+    {
+        // Another worker wins both locks immediately after acceptance.
+        // Cleanup must finish, including remesh notification and pool disposal.
+        storage.lighting_mutex.lock();
+        defer storage.lighting_mutex.unlock();
+        storage.chunks_mutex.lock();
+        defer storage.chunks_mutex.unlock();
+        streamer.retireUnloadJob(retired[0..count]);
+        const pending = streamer.queue_coordinator.pending_mesh_incoming.items;
+        try testing.expectEqual(exterior.job_token, pending[pending.len - 1].job_token);
+    }
     try testing.expectEqual(@as(u4, 0), exterior.getBlockLight(0, 4, edge_z));
     const exterior_revision = exterior.light_revision.load(.acquire);
 
@@ -1173,14 +1190,13 @@ test "eviction clears cached corner light without losing an independent exterior
         _ = try storage.getOrCreate(cx, 0);
         try streamer.unload_candidates.append(testing.allocator, .{ .x = cx, .z = 0 });
     }
-    // Two batches lose their view before running. Deferred keys go behind
+    // Two batches are canceled before running. Deferred keys go behind
     // the untried tail, so (36, 0) is examined on the next submission.
     for (0..2) |_| {
         streamer.updateUnloadView(away);
         try streamer.queueUnloadCandidates(away, 0);
         streamer.updateUnloadView(key);
-        const job = mesh_queue.pop().?.data.generic;
-        job.process_fn(job.context);
+        mesh_queue.clear();
         streamer.finishUnloadJob();
     }
     const origin = ChunkKey{ .x = 0, .z = 0 };
@@ -1198,6 +1214,21 @@ test "eviction clears cached corner light without losing an independent exterior
     try testing.expectEqual(@as(usize, 63), streamer.unload_candidates.items.len);
     try drainTestUnloadBatch(&streamer, .{ .x = 0, .z = 0 });
     try testing.expect(streamer.unload_discovery_cursor.? < 64);
+
+    // Move before *every* worker batch. Chunks from both discovery pages
+    // stay outside every view and must retire without waiting for a stop.
+    var center = origin;
+    for (0..32) |i| {
+        streamer.updateUnloadView(center);
+        try streamer.processUnloads(center);
+        if (mesh_queue.count() == 0) break;
+        const job = mesh_queue.pop().?;
+        center.z = if (i % 2 == 0) 1 else 0;
+        streamer.updateUnloadView(center);
+        job.data.generic.process_fn(job.data.generic.context);
+        streamer.finishUnloadJob();
+    }
+    for (100..170) |x| try testing.expect(storage.get(@intCast(x), 0) == null);
 }
 
 fn drainTestUnloadBatch(streamer: *WorldStreamer, center: ChunkKey) !void {
