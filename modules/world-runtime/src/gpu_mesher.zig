@@ -42,6 +42,10 @@ pub const ChunkMeshRequest = struct {
     cz: i32,
     gpu_slot: usize,
     job_token: u32,
+
+    pub fn matchesUpload(self: ChunkMeshRequest, chunk: *const @import("world-core").Chunk) bool {
+        return chunk.state == .uploading and chunk.job_token == self.job_token;
+    }
 };
 
 pub const GpuMesherStats = struct {
@@ -186,7 +190,7 @@ pub const GpuMesher = struct {
             const result = results[idx];
 
             if (storage.chunks.get(.{ .x = req.cx, .z = req.cz })) |data| {
-                if (data.chunk.state != .uploading or data.chunk.job_token != req.job_token) continue;
+                if (!req.matchesUpload(&data.chunk)) continue;
 
                 if (result.overflow_mask != 0) {
                     log.log.warn("GpuMesher overflow for chunk ({}, {}), falling back to CPU meshing", .{ req.cx, req.cz });

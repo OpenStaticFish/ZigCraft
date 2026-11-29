@@ -273,6 +273,7 @@ pub const ChunkQueueCoordinator = struct {
                 chunk.job_token +%= 1;
                 chunk.state = .missing;
             } else if (chunk.state == .queued_for_mesh or chunk.state == .meshing or chunk.state == .uploading) {
+                chunk.job_token +%= 1;
                 chunk.state = .generated;
             }
         }
@@ -1344,6 +1345,32 @@ test "deferred GPU upload preserves a newer remesh transition" {
     try testing.expectEqual(@as(usize, 1), coordinator.pending_mesh_incoming.items.len);
     try testing.expectEqual(data.chunk.job_token, coordinator.pending_mesh_incoming.items[0].job_token);
     try testing.expectEqual(@as(usize, 0), coordinator.pending_upload_incoming.items.len);
+}
+
+test "pause invalidates a submitted GPU result even after its replacement begins uploading" {
+    const testing = std.testing;
+    const GpuRequest = @import("gpu_mesher.zig").ChunkMeshRequest;
+    var storage = ChunkStorage.init(testing.allocator);
+    defer storage.deinitWithoutRHI();
+    const data = try storage.getOrCreate(0, 0);
+    data.chunk.generated = true;
+    data.chunk.state = .uploading;
+    const old = GpuRequest{ .cx = 0, .cz = 0, .gpu_slot = 1, .job_token = data.chunk.job_token };
+    try testing.expect(old.matchesUpload(&data.chunk));
+
+    var gpu = GpuAccelerationCoordinator.init(null, null);
+    var coordinator = try ChunkQueueCoordinator.init(testing.allocator, &storage, undefined, undefined, undefined, undefined, undefined, 1, &gpu);
+    defer coordinator.deinit();
+    coordinator.resetPausedChunks();
+    try testing.expectEqual(Chunk.State.generated, data.chunk.state);
+
+    data.chunk.state = .mesh_ready;
+    coordinator.enqueuePendingUpload(0, 0);
+    coordinator.drainPendingUpload();
+    try testing.expectEqual(Chunk.State.uploading, data.chunk.state);
+    const replacement = GpuRequest{ .cx = 0, .cz = 0, .gpu_slot = 1, .job_token = data.chunk.job_token };
+    try testing.expect(!old.matchesUpload(&data.chunk));
+    try testing.expect(replacement.matchesUpload(&data.chunk));
 }
 
 test "stale mesh job resets chunk to generated" {

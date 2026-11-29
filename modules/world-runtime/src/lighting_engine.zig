@@ -234,8 +234,10 @@ pub const WorldLightingEngine = struct {
         defer rgb_queue.deinit(self.allocator);
 
         // Snapshot incoming light under the same lock as the block copies.
-        // The subsequent passes only touch scratch memory.
-        try self.seedRelightBoundary(&staged, &sky_queue, &rgb_queue);
+        // Apply it only after direct sunlight is initialized in scratch.
+        const boundaries = try self.allocator.alloc(BoundaryFace, staged.count() * CHUNK_INTERFACES.len);
+        defer self.allocator.free(boundaries);
+        const faces = self.captureRelightBoundary(&staged, boundaries);
         {
             if (allow_concurrent_readers) self.storage.lighting_mutex.unlock();
             defer if (allow_concurrent_readers) self.storage.lighting_mutex.lock();
@@ -243,6 +245,7 @@ pub const WorldLightingEngine = struct {
                 seedChunkSunlight(chunk);
                 try seedChunkBlockLight(chunk, self.allocator, &rgb_queue);
             }
+            for (faces) |*face| try face.seed(self.allocator, &sky_queue, &rgb_queue);
             try seedDiffuseSkylight(&staged, self.allocator, &sky_queue);
             try spreadSkylight(&staged, self.allocator, &sky_queue);
             try spreadBlockLight(&staged, self.allocator, &rgb_queue);
@@ -288,13 +291,11 @@ pub const WorldLightingEngine = struct {
         return true;
     }
 
-    fn seedRelightBoundary(self: *WorldLightingEngine, component: *const ComponentChunks, sky_queue: *std.ArrayListUnmanaged(SkyNode), rgb_queue: *std.ArrayListUnmanaged(RgbNode)) !void {
-        // The shared storage lock keeps the exterior pointers resident while
-        // reading them. Queue only interior voxels so propagation cannot
-        // write into chunks outside the reset window.
+    fn captureRelightBoundary(self: *WorldLightingEngine, component: *const ComponentChunks, faces: []BoundaryFace) []BoundaryFace {
         self.storage.chunks_mutex.lockShared();
         defer self.storage.chunks_mutex.unlockShared();
 
+        var count: usize = 0;
         var chunks = component.iterator();
         while (chunks.next()) |entry| {
             for (CHUNK_INTERFACES) |edge| {
@@ -302,9 +303,11 @@ pub const WorldLightingEngine = struct {
                 if (component.contains(key)) continue;
                 const data = self.storage.chunks.get(key) orelse continue;
                 if (!canPinForLighting(&data.chunk, null) or !data.chunk.lighting_valid) continue;
-                try seedIncomingFace(entry.value_ptr.*, &data.chunk, edge.face, self.allocator, sky_queue, rgb_queue);
+                faces[count].capture(entry.value_ptr.*, &data.chunk, edge.face);
+                count += 1;
             }
         }
+        return faces[0..count];
     }
 
     fn pinLoadedArea(self: *WorldLightingEngine, component: *ComponentChunks, center_cx: i32, center_cz: i32, min_dx: i32, max_dx: i32, min_dz: i32, max_dz: i32, arriving: ?Arrival) !bool {
@@ -357,6 +360,32 @@ const ChunkInterface = enum {
             .north => .south,
             .south => .north,
         };
+    }
+};
+const BoundaryFace = struct {
+    target: *Chunk,
+    side: ChunkInterface,
+    light: [@max(CHUNK_SIZE_X, CHUNK_SIZE_Z) * CHUNK_SIZE_Y]PackedLight,
+
+    fn capture(self: *BoundaryFace, target: *Chunk, source: *const Chunk, side: ChunkInterface) void {
+        self.target = target;
+        self.side = side;
+        for (0..faceWidth(side)) |h| {
+            const x, const z = facePosition(side.opposite(), @intCast(h));
+            for (0..CHUNK_SIZE_Y) |y| self.light[h * CHUNK_SIZE_Y + y] = source.getLight(x, @intCast(y), z);
+        }
+    }
+
+    fn seed(self: *const BoundaryFace, allocator: std.mem.Allocator, sky: *std.ArrayListUnmanaged(SkyNode), rgb: *std.ArrayListUnmanaged(RgbNode)) !void {
+        for (0..faceWidth(self.side)) |h| {
+            const x, const z = facePosition(self.side, @intCast(h));
+            for (0..CHUNK_SIZE_Y) |height| {
+                const y: u32 = @intCast(height);
+                const incoming = self.light[h * CHUNK_SIZE_Y + height];
+                try propagateSkyInto(self.target, x, y, z, incoming.getSkyLight(), allocator, sky);
+                try propagateRgbInto(self.target, x, y, z, incoming, allocator, rgb);
+            }
+        }
     }
 };
 const IncrementalChange = struct {
@@ -753,6 +782,41 @@ test "WorldLightingEngine does not queue direct sunlight across uniform open sky
     var chunks = component.valueIterator();
     while (chunks.next()) |chunk| {
         for (chunk.*.light) |light| try testing.expectEqual(@as(u4, MAX_LIGHT), light.getSkyLight());
+    }
+}
+
+test "WorldLightingEngine full relight queues no light from a uniform sky perimeter" {
+    const testing = std.testing;
+    var storage = ChunkStorage.init(testing.allocator);
+    defer storage.deinitWithoutRHI();
+    for (0..3) |z| for (0..3) |x| {
+        const chunk = &(try storage.getOrCreate(@intCast(x), @intCast(z))).chunk;
+        chunk.generated = true;
+        chunk.state = .generated;
+    };
+    var counting = testing.FailingAllocator.init(testing.allocator, .{});
+    var lighting = WorldLightingEngine.init(&storage, counting.allocator());
+    try lighting.recomputeArea(1, 1, 0, 0);
+    // Add every exterior face. An extra allocation during the same rebuild
+    // would mean boundary seeding tried to grow a propagation queue.
+    for (0..3) |i| {
+        const offset: i32 = @intCast(i);
+        for ([_]ChunkKey{ .{ .x = -1, .z = offset }, .{ .x = 3, .z = offset }, .{ .x = offset, .z = -1 }, .{ .x = offset, .z = 3 } }) |key| {
+            const chunk = &(try storage.getOrCreate(key.x, key.z)).chunk;
+            chunk.generated = true;
+            chunk.state = .generated;
+            chunk.lighting_valid = true;
+            seedChunkSunlight(chunk);
+        }
+    }
+    var capped = testing.FailingAllocator.init(testing.allocator, .{ .fail_index = counting.alloc_index });
+    lighting.allocator = capped.allocator();
+    try lighting.recomputeArea(1, 1, 0, 0);
+    var chunks = storage.iteratorUnsafe();
+    while (chunks.next()) |entry| {
+        for (entry.value_ptr.*.chunk.light) |light| {
+            try testing.expectEqual(@as(u4, MAX_LIGHT), light.getSkyLight());
+        }
     }
 }
 
