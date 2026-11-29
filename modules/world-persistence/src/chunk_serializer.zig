@@ -32,6 +32,7 @@ const fs = @import("fs");
 
 const world_core = @import("world-core");
 const Chunk = world_core.Chunk;
+const ChunkKey = world_core.ChunkKey;
 const BlockType = world_core.BlockType;
 const BiomeId = world_core.BiomeId;
 const PackedLight = world_core.PackedLight;
@@ -59,6 +60,7 @@ pub const SerializeError = error{
     DataTooShort,
     InvalidBiomeData,
     ChecksumMismatch,
+    CoordinateMismatch,
 };
 
 const BlockDataSize = CHUNK_VOLUME;
@@ -67,7 +69,7 @@ const BiomeDataSize = CHUNK_SIZE_X * CHUNK_SIZE_Z;
 const HeightmapDataSize = (CHUNK_SIZE_X * CHUNK_SIZE_Z) * @sizeOf(i16);
 
 pub fn computeFlags(chunk: *const Chunk) HeaderFlags {
-    var flags = HeaderFlags{ .has_biome_data = true, .has_heightmap = true, .lighting_current = chunk.lighting_valid };
+    var flags = HeaderFlags{ .has_biome_data = true, .has_heightmap = true, .lighting_current = chunk.hasCurrentLighting() };
 
     const light_bytes = std.mem.sliceAsBytes(&chunk.light);
     for (light_bytes) |b| {
@@ -146,6 +148,14 @@ pub fn serializeChunk(chunk: *const Chunk, allocator: Allocator) ![]u8 {
 }
 
 pub fn deserializeChunk(data: []const u8, chunk: *Chunk) !void {
+    const key = try deserializeChunkPayload(data, chunk, null);
+    chunk.chunk_x = key.x;
+    chunk.chunk_z = key.z;
+}
+
+/// Decode into an existing chunk without ever assigning its coordinates.
+/// For region loads the record must belong to the requested slot.
+pub fn deserializeChunkPayload(data: []const u8, chunk: *Chunk, expected_key: ?ChunkKey) !ChunkKey {
     if (data.len < HEADER_SIZE) return SerializeError.DataTooShort;
 
     var off: usize = 0;
@@ -165,10 +175,14 @@ pub fn deserializeChunk(data: []const u8, chunk: *Chunk) !void {
     const stored_crc = std.mem.readInt(u32, data[off..][0..4], .little);
     off += 4;
 
-    chunk.chunk_x = std.mem.readInt(i32, data[off..][0..4], .little);
+    const cx = std.mem.readInt(i32, data[off..][0..4], .little);
     off += 4;
-    chunk.chunk_z = std.mem.readInt(i32, data[off..][0..4], .little);
+    const cz = std.mem.readInt(i32, data[off..][0..4], .little);
     off += 4;
+    const key = ChunkKey{ .x = cx, .z = cz };
+    if (expected_key) |expected| {
+        if (!key.eql(expected)) return SerializeError.CoordinateMismatch;
+    }
 
     const expected: usize = HEADER_SIZE + dataPayloadSize(flags);
     if (data.len < expected) return SerializeError.DataTooShort;
@@ -206,7 +220,9 @@ pub fn deserializeChunk(data: []const u8, chunk: *Chunk) !void {
     }
 
     chunk.lighting_valid = version >= 3 and flags.lighting_current;
+    chunk.pending_light_edits = .initEmpty();
     chunk.dirty = true;
+    return key;
 }
 
 const testing = std.testing;
@@ -227,6 +243,36 @@ test "serialize/deserialize round-trip preserves blocks" {
     try testing.expectEqual(@as(i32, 5), result.chunk_x);
     try testing.expectEqual(@as(i32, -3), result.chunk_z);
     try testing.expectEqualSlices(BlockType, &chunk.blocks, &result.blocks);
+}
+
+test "resident load checks saved coordinates before applying any payload" {
+    var source = Chunk.init(-9, 31);
+    source.setBlock(1, 2, 3, .glowstone);
+    const data = try serializeChunk(&source, testing.allocator);
+    defer testing.allocator.free(data);
+    var resident = Chunk.init(-9, 31);
+    const key = ChunkKey{ .x = resident.chunk_x, .z = resident.chunk_z };
+    resident.state = .generating;
+    resident.job_token = 42;
+    resident.setLightEditPending(key.x, key.z, true);
+    resident.pin();
+    defer resident.unpin();
+
+    // Coordinates are header fields, outside the payload checksum.
+    std.mem.writeInt(i32, data[10..14], 7, .little);
+    try testing.expectError(error.CoordinateMismatch, deserializeChunkPayload(data, &resident, key));
+    try testing.expectEqual(BlockType.air, resident.getBlock(1, 2, 3));
+    try testing.expect(resident.hasPendingOwnLightEdit());
+    try testing.expectEqual(key.x, resident.chunk_x);
+    try testing.expectEqual(key.z, resident.chunk_z);
+
+    std.mem.writeInt(i32, data[10..14], key.x, .little);
+    try testing.expectEqual(key, try deserializeChunkPayload(data, &resident, key));
+    try testing.expectEqual(BlockType.glowstone, resident.getBlock(1, 2, 3));
+    try testing.expect(!resident.hasPendingOwnLightEdit());
+    try testing.expectEqual(Chunk.State.generating, resident.state);
+    try testing.expectEqual(@as(u32, 42), resident.job_token);
+    try testing.expect(resident.isPinned());
 }
 
 test "serialize/deserialize round-trip preserves light data" {

@@ -42,7 +42,21 @@ pub const ChunkMeshRequest = struct {
     cz: i32,
     gpu_slot: usize,
     job_token: u32,
+
+    pub fn matchesUpload(self: ChunkMeshRequest, chunk: *const @import("world-core").Chunk) bool {
+        return chunk.state == .uploading and chunk.job_token == self.job_token;
+    }
 };
+
+const Completion = enum { stale, remesh, publish };
+
+// Caller holds chunks_mutex for both this decision and mesh publication.
+fn beginCompletion(request: ChunkMeshRequest, chunk: *@import("world-core").Chunk) Completion {
+    if (!request.matchesUpload(chunk)) return .stale;
+    if (!chunk.dirty) return .publish;
+    chunk.state = .generated;
+    return .remesh;
+}
 
 pub const GpuMesherStats = struct {
     chunks_dispatched: u32 = 0,
@@ -129,13 +143,16 @@ pub const GpuMesher = struct {
 
     pub fn queueMesh(self: *GpuMesher, cx: i32, cz: i32, gpu_slot: usize, job_token: u32) bool {
         if (!self.available) return false;
-        if (self.mesh_queue.items.len >= MAX_GPU_MESH_BATCH) return false;
 
-        for (self.mesh_queue.items) |queued| {
-            if (queued.cx == cx and queued.cz == cz) return true;
+        const request = ChunkMeshRequest{ .cx = cx, .cz = cz, .gpu_slot = gpu_slot, .job_token = job_token };
+        for (self.mesh_queue.items) |*queued| {
+            if (queued.cx != cx or queued.cz != cz) continue;
+            queued.* = request;
+            return true;
         }
 
-        self.mesh_queue.append(self.allocator, .{ .cx = cx, .cz = cz, .gpu_slot = gpu_slot, .job_token = job_token }) catch return false;
+        if (self.mesh_queue.items.len >= MAX_GPU_MESH_BATCH) return false;
+        self.mesh_queue.append(self.allocator, request) catch return false;
         return true;
     }
 
@@ -183,7 +200,15 @@ pub const GpuMesher = struct {
             const result = results[idx];
 
             if (storage.chunks.get(.{ .x = req.cx, .z = req.cz })) |data| {
-                if (data.chunk.job_token != req.job_token) continue;
+                switch (beginCompletion(req, &data.chunk)) {
+                    .stale => continue,
+                    .remesh => {
+                        remesh_requests[remesh_count] = req;
+                        remesh_count += 1;
+                        continue;
+                    },
+                    .publish => {},
+                }
 
                 if (result.overflow_mask != 0) {
                     log.log.warn("GpuMesher overflow for chunk ({}, {}), falling back to CPU meshing", .{ req.cx, req.cz });
@@ -246,11 +271,7 @@ pub const GpuMesher = struct {
                 }
 
                 data.render.mesh.replaceAllocations(vertex_allocator, solid_alloc, cutout_alloc, fluid_alloc);
-                data.chunk.state = if (data.chunk.dirty) .generated else .renderable;
-                if (data.chunk.dirty) {
-                    remesh_requests[remesh_count] = req;
-                    remesh_count += 1;
-                }
+                data.chunk.state = .renderable;
                 self.stats.vertices_produced += result.solid_count + result.cutout_count + result.fluid_count;
             }
         }
@@ -398,6 +419,74 @@ pub const GpuMesher = struct {
         self.compute.destroyComputePipeline(&self.pipeline);
     }
 };
+
+test "GPU mesh queue replaces an undispatched request even when the batch is full" {
+    const testing = std.testing;
+    var mesher: GpuMesher = undefined;
+    mesher.allocator = testing.allocator;
+    mesher.available = true;
+    mesher.mesh_queue = .empty;
+    defer mesher.mesh_queue.deinit(testing.allocator);
+
+    try testing.expect(mesher.queueMesh(0, 0, 1, 7));
+    for (1..MAX_GPU_MESH_BATCH) |index| {
+        try testing.expect(mesher.queueMesh(@intCast(index), 0, index + 1, 7));
+    }
+    try testing.expect(mesher.queueMesh(0, 0, MAX_GPU_MESH_BATCH + 1, 8));
+    try testing.expectEqual(@as(usize, MAX_GPU_MESH_BATCH), mesher.mesh_queue.items.len);
+    try testing.expectEqual(ChunkMeshRequest{
+        .cx = 0,
+        .cz = 0,
+        .gpu_slot = MAX_GPU_MESH_BATCH + 1,
+        .job_token = 8,
+    }, mesher.mesh_queue.items[0]);
+}
+
+test "GPU completion rejects an old upload after chunk eviction and recreation" {
+    const testing = std.testing;
+    var storage = ChunkStorage.init(testing.allocator);
+    defer storage.deinitWithoutRHI();
+    const old = try storage.getOrCreate(0, 0);
+    storage.chunks_mutex.lock();
+    storage.renewJobTokenLocked(&old.chunk);
+    storage.chunks_mutex.unlock();
+    old.chunk.state = .uploading;
+    const request = ChunkMeshRequest{ .cx = 0, .cz = 0, .gpu_slot = 1, .job_token = old.chunk.job_token };
+    try testing.expect(request.matchesUpload(&old.chunk));
+
+    // The fixture has no allocated GPU vertices.
+    var vertices: GlobalVertexAllocator = undefined;
+    try testing.expect(storage.remove(0, 0, &vertices));
+    const replacement = try storage.getOrCreate(0, 0);
+    replacement.chunk.state = .uploading;
+    replacement.chunk.dirty = false;
+    try testing.expectEqual(Completion.stale, beginCompletion(request, &replacement.chunk));
+    try testing.expectEqual(@as(@import("world-core").Chunk.State, .uploading), replacement.chunk.state);
+}
+
+test "GPU completion requests a remesh before publishing dirty output" {
+    const testing = std.testing;
+    var storage = ChunkStorage.init(testing.allocator);
+    defer storage.deinitWithoutRHI();
+    const data = try storage.getOrCreate(0, 0);
+    data.chunk.state = .uploading;
+    data.chunk.dirty = false;
+    const request = ChunkMeshRequest{ .cx = 0, .cz = 0, .gpu_slot = 1, .job_token = data.chunk.job_token };
+    try testing.expectEqual(Completion.publish, beginCompletion(request, &data.chunk));
+
+    // Relighting can invalidate a mesh before a follow-up remesh renews
+    // its token. The existing mesh must remain available in that gap.
+    data.render.mesh.ready = true;
+    const existing = VertexAllocation{ .offset = 16, .count = 6, .handle = 0 };
+    data.render.mesh.solid_allocation = existing;
+    defer data.render.mesh.solid_allocation = null;
+    data.chunk.dirty = true;
+    try testing.expectEqual(Completion.remesh, beginCompletion(request, &data.chunk));
+    try testing.expectEqual(@as(@import("world-core").Chunk.State, .generated), data.chunk.state);
+    try testing.expect(data.render.mesh.ready);
+    try testing.expectEqual(existing, data.render.mesh.solid_allocation.?);
+    try testing.expectEqual(request.job_token, data.chunk.job_token);
+}
 
 fn reserveCopyAllocation(vertex_allocator: *GlobalVertexAllocator, count: u32) !?VertexAllocation {
     if (count == 0) return null;

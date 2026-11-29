@@ -20,6 +20,7 @@ const SaveManager = @import("world-persistence").SaveManager;
 const LoadResult = @import("world-persistence").LoadResult;
 const GpuAccelerationCoordinator = @import("gpu_acceleration_coordinator.zig").GpuAccelerationCoordinator;
 const WorldLightingEngine = @import("lighting_engine.zig").WorldLightingEngine;
+const RelightMeshes = @import("lighting_engine.zig").RelightMeshes;
 
 /// A pending chunk transition reference captured by a worker when it flips a
 /// chunk into the `.generated` state. The main thread later drains the queue
@@ -31,50 +32,87 @@ const PendingMeshRef = struct {
     job_token: u32,
 };
 
+const UploadRef = struct {
+    key: ChunkKey,
+    job_token: u32,
+};
+
+const CpuUpload = struct {
+    ref: UploadRef,
+    expected: *world_meshing.ChunkData,
+    staged: ?world_meshing.ChunkMesh.StagedUpload,
+
+    fn discard(self: CpuUpload, vertices: *GlobalVertexAllocator) void {
+        if (self.staged) |transfer| transfer.discard(vertices);
+    }
+};
+
+const UploadQueue = struct {
+    ready: RingBuffer(UploadRef),
+    // Main-thread only. Keep at most one replacement's vertex ranges alive
+    // across frames; the rest keep their original, unstaged mesh buffers.
+    pending_cpu: ?CpuUpload = null,
+
+    pub fn count(self: *const UploadQueue) usize {
+        return self.ready.count() + @intFromBool(self.pending_cpu != null);
+    }
+
+    fn discardPendingCpu(self: *UploadQueue, vertices: *GlobalVertexAllocator) void {
+        if (self.pending_cpu) |pending| pending.discard(vertices);
+        self.pending_cpu = null;
+    }
+};
+
 const ChunkRevisions = struct {
+    residency: u64,
     content: u64,
     light: u64,
 
     fn capture(chunk: *const Chunk) ChunkRevisions {
         return .{
+            .residency = chunk.residency_id,
             .content = chunk.content_revision.load(.acquire),
             .light = chunk.light_revision.load(.acquire),
         };
     }
-
-    fn matches(self: ChunkRevisions, chunk: *const Chunk) bool {
-        return self.content == chunk.content_revision.load(.acquire) and self.light == chunk.light_revision.load(.acquire);
-    }
 };
 
-const MeshInputRevisions = struct {
-    target: ChunkRevisions,
-    north: ?ChunkRevisions,
-    south: ?ChunkRevisions,
-    east: ?ChunkRevisions,
-    west: ?ChunkRevisions,
+const CpuMeshInputs = struct {
+    const Slot = enum { target, north, south, east, west };
+    const offsets = [_][2]i32{ .{ 0, 0 }, .{ 0, -1 }, .{ 0, 1 }, .{ 1, 0 }, .{ -1, 0 } };
+    const Revisions = [offsets.len]?ChunkRevisions;
+    chunks: [offsets.len]Chunk,
+    revisions: Revisions,
 
-    fn capture(target: *const Chunk, neighbors: NeighborChunks) MeshInputRevisions {
-        return .{
-            .target = .capture(target),
-            .north = if (neighbors.north) |chunk| .capture(chunk) else null,
-            .south = if (neighbors.south) |chunk| .capture(chunk) else null,
-            .east = if (neighbors.east) |chunk| .capture(chunk) else null,
-            .west = if (neighbors.west) |chunk| .capture(chunk) else null,
-        };
+    /// Both locks held. Use the same published slots for capture and validation,
+    /// including absent neighbors and pooled replacements with equal revisions.
+    fn captureLocked(storage: *ChunkStorage, key: ChunkKey, snapshot: ?*CpuMeshInputs) Revisions {
+        var revisions: Revisions = .{null} ** offsets.len;
+        for (offsets, 0..) |offset, i| {
+            const x = std.math.add(i32, key.x, offset[0]) catch continue;
+            const z = std.math.add(i32, key.z, offset[1]) catch continue;
+            const data = storage.chunks.get(.{ .x = x, .z = z }) orelse continue;
+            const chunk = &data.chunk;
+            if (!chunk.state.isPublished() or !chunk.generated) continue;
+            revisions[i] = .capture(chunk);
+            if (snapshot) |inputs| {
+                // Only voxel and biome data are read by the mesher. In
+                // particular, never copy live atomics or ownership fields.
+                inputs.chunks[i].blocks = chunk.blocks;
+                inputs.chunks[i].light = chunk.light;
+                inputs.chunks[i].biomes = chunk.biomes;
+            }
+        }
+        return revisions;
     }
 
-    fn matches(self: MeshInputRevisions, target: *const Chunk, neighbors: NeighborChunks) bool {
-        return self.target.matches(target) and
-            matchesOptional(self.north, neighbors.north) and
-            matchesOptional(self.south, neighbors.south) and
-            matchesOptional(self.east, neighbors.east) and
-            matchesOptional(self.west, neighbors.west);
+    fn get(self: *const CpuMeshInputs, slot: Slot) ?*const Chunk {
+        const i = @intFromEnum(slot);
+        return if (self.revisions[i] != null) &self.chunks[i] else null;
     }
 
-    fn matchesOptional(captured: ?ChunkRevisions, current: ?*const Chunk) bool {
-        if (captured) |revisions| return if (current) |chunk| revisions.matches(chunk) else false;
-        return current == null;
+    fn neighbors(self: *const CpuMeshInputs) NeighborChunks {
+        return .{ .north = self.get(.north), .south = self.get(.south), .east = self.get(.east), .west = self.get(.west) };
     }
 };
 
@@ -92,7 +130,7 @@ pub const ChunkQueueCoordinator = struct {
     atlas: *const TextureAtlas,
     gen_queue: *JobQueue,
     mesh_queue: *JobQueue,
-    upload_queue: RingBuffer(ChunkKey),
+    upload_queue: UploadQueue,
     vertex_allocator: *GlobalVertexAllocator,
     gpu: *GpuAccelerationCoordinator,
     max_uploads_per_frame: usize,
@@ -113,6 +151,9 @@ pub const ChunkQueueCoordinator = struct {
     missing_scan_ring: i64 = 0,
     missing_scan_ring_index: i64 = 0,
     missing_rescan_requested: std.atomic.Value(bool) = .init(false),
+    relight_retry_requested: std.atomic.Value(bool) = .init(false),
+    relight_retry_head: ?*Chunk = null,
+    relight_retry_tail: ?*Chunk = null,
 
     // Pending transition queues. Workers append under the respective mutex
     // when they flip a chunk into `.generated` or `.mesh_ready`; the main
@@ -132,7 +173,7 @@ pub const ChunkQueueCoordinator = struct {
             .atlas = atlas,
             .gen_queue = gen_queue,
             .mesh_queue = mesh_queue,
-            .upload_queue = try RingBuffer(ChunkKey).init(allocator, 256),
+            .upload_queue = .{ .ready = try RingBuffer(UploadRef).init(allocator, 256) },
             .vertex_allocator = vertex_allocator,
             .gpu = gpu,
             .max_uploads_per_frame = max_uploads_per_frame,
@@ -140,7 +181,9 @@ pub const ChunkQueueCoordinator = struct {
     }
 
     pub fn deinit(self: *ChunkQueueCoordinator) void {
-        self.upload_queue.deinit();
+        while (self.takeRelightRetry()) |chunk| chunk.unpin();
+        self.upload_queue.discardPendingCpu(self.vertex_allocator);
+        self.upload_queue.ready.deinit();
         self.pending_mesh_incoming.deinit(self.allocator);
         self.pending_upload_incoming.deinit(self.allocator);
     }
@@ -157,6 +200,47 @@ pub const ChunkQueueCoordinator = struct {
 
     pub fn takeMissingRescanRequest(self: *ChunkQueueCoordinator) bool {
         return self.missing_rescan_requested.swap(false, .acq_rel);
+    }
+
+    pub fn requestRelightRetry(self: *ChunkQueueCoordinator, key: ChunkKey) void {
+        self.storage.chunks_mutex.lock();
+        defer self.storage.chunks_mutex.unlock();
+        const data = self.storage.chunks.get(key) orelse return;
+        self.requestRelightRetryLocked(&data.chunk);
+    }
+
+    /// Caller holds chunks_mutex. Retry membership owns one pin per chunk.
+    pub fn requestRelightRetryLocked(self: *ChunkQueueCoordinator, chunk: *Chunk) void {
+        if (!chunk.state.isPublished() or chunk.relight_pending) return;
+        chunk.relight_pending = true;
+        chunk.pin();
+        if (self.relight_retry_tail) |tail| {
+            tail.relight_next = chunk;
+        } else {
+            self.relight_retry_head = chunk;
+        }
+        self.relight_retry_tail = chunk;
+        self.relight_retry_requested.store(true, .release);
+    }
+
+    pub fn takeRelightRetry(self: *ChunkQueueCoordinator) ?*Chunk {
+        if (!self.relight_retry_requested.load(.acquire)) return null;
+        self.storage.chunks_mutex.lock();
+        defer self.storage.chunks_mutex.unlock();
+        return self.takeRelightRetryLocked();
+    }
+
+    /// Remove the head and transfer its pin to the caller under chunks_mutex.
+    pub fn takeRelightRetryLocked(self: *ChunkQueueCoordinator) ?*Chunk {
+        const chunk = self.relight_retry_head orelse return null;
+        self.relight_retry_head = chunk.relight_next;
+        if (self.relight_retry_head == null) {
+            self.relight_retry_tail = null;
+            self.relight_retry_requested.store(false, .release);
+        }
+        chunk.relight_next = null;
+        chunk.relight_pending = false;
+        return chunk;
     }
 
     pub fn hasInFlightWork(self: *const ChunkQueueCoordinator) bool {
@@ -225,6 +309,10 @@ pub const ChunkQueueCoordinator = struct {
     }
 
     pub fn resetPausedChunks(self: *ChunkQueueCoordinator) void {
+        self.upload_queue.discardPendingCpu(self.vertex_allocator);
+        self.upload_queue.ready.clear();
+        self.storage.lighting_mutex.lock();
+        defer self.storage.lighting_mutex.unlock();
         self.storage.chunks_mutex.lock();
         defer self.storage.chunks_mutex.unlock();
 
@@ -232,8 +320,10 @@ pub const ChunkQueueCoordinator = struct {
         while (iter.next()) |entry| {
             const chunk = &entry.value_ptr.*.chunk;
             if (chunk.state == .queued_for_generation or chunk.state == .generating) {
+                self.storage.renewJobTokenLocked(chunk);
                 chunk.state = .missing;
             } else if (chunk.state == .queued_for_mesh or chunk.state == .meshing or chunk.state == .uploading) {
+                self.storage.renewJobTokenLocked(chunk);
                 chunk.state = .generated;
             }
         }
@@ -290,14 +380,11 @@ pub const ChunkQueueCoordinator = struct {
             const dist_sq = clampedDistanceSquared(dx, dz);
 
             const key = ChunkKey{ .x = chunk_x, .z = chunk_z };
-            const data = self.storage.chunks.get(key) orelse data: {
-                const created = try self.storage.createChunkDataUnlocked(chunk_x, chunk_z);
-                try self.storage.chunks.put(key, created);
-                break :data created;
-            };
+            const data = try self.storage.getOrCreateUnlocked(key);
 
             switch (data.chunk.state) {
                 .missing => {
+                    if (data.chunk.isPinned()) continue;
                     const priority_dist_sq = weightedDistanceSq(dist_sq, movement, @intCast(dx), @intCast(dz));
                     self.gen_queue.push(.{
                         .type = .chunk_generation,
@@ -355,7 +442,7 @@ pub const ChunkQueueCoordinator = struct {
             } else if (data.chunk.state == .mesh_ready) {
                 // Safety net for lost pending-upload notifications.
                 data.chunk.state = .uploading;
-                self.upload_queue.push(key) catch {
+                self.upload_queue.ready.push(.{ .key = key, .job_token = data.chunk.job_token }) catch {
                     data.chunk.state = .mesh_ready;
                     continue;
                 };
@@ -381,17 +468,24 @@ pub const ChunkQueueCoordinator = struct {
                 const dz = @as(i64, data.chunk.chunk_z) - @as(i64, pc_z);
                 const max_dist = @as(i64, render_dist) + CHUNK_UNLOAD_BUFFER;
                 if (isWithinDistance(dx, dz, max_dist)) {
-                    data.chunk.job_token += 1;
+                    self.storage.renewJobTokenLocked(&data.chunk);
                     data.chunk.state = .missing;
                     log.log.warn("CHUNK_STUCK: ({},{}) in generating state too long, resetting to missing", .{ data.chunk.chunk_x, data.chunk.chunk_z });
                 }
             } else if (data.chunk.state == .uploading and frame_counter % 60 == 0) {
+                if (self.upload_queue.pending_cpu) |pending| {
+                    if (pending.expected == data and pending.ref.job_token == data.chunk.job_token) continue;
+                    // Other CPU uploads are still queued with intact pending
+                    // vertices while publication is backpressured.
+                    if (!self.gpu.isGpuMeshingEnabled() or data.chunk.force_cpu_mesh) continue;
+                }
                 const dx = @as(i64, data.chunk.chunk_x) - @as(i64, pc_x);
                 const dz = @as(i64, data.chunk.chunk_z) - @as(i64, pc_z);
                 if (isWithinDistance(dx, dz, render_dist)) {
                     data.chunk.mesh_attempts +|= 1;
                     if (data.chunk.mesh_attempts < 3) {
                         log.log.warn("CHUNK_UPLOAD_STUCK: ({},{}) in uploading state too long, resetting to generated (attempt {})", .{ data.chunk.chunk_x, data.chunk.chunk_z, data.chunk.mesh_attempts });
+                        self.storage.renewJobTokenLocked(&data.chunk);
                         data.chunk.state = .generated;
                         if (recovery_count < recovery_enqueue.len) {
                             recovery_enqueue[recovery_count] = .{ .x = data.chunk.chunk_x, .z = data.chunk.chunk_z, .job_token = data.chunk.job_token };
@@ -442,12 +536,12 @@ pub const ChunkQueueCoordinator = struct {
             var dx: i32 = -1;
             while (dx <= 1) : (dx += 1) {
                 const data = self.storage.chunks.get(.{ .x = center_cx + dx, .z = center_cz + dz }) orelse continue;
-                if (!data.chunk.dirty or !data.chunk.generated) continue;
                 switch (data.chunk.state) {
                     .generated, .renderable, .mesh_ready, .uploading => {
+                        if (!data.chunk.dirty or !data.chunk.generated) continue;
                         // Invalidate in-flight GPU/CPU mesh output before the
                         // replacement job is queued.
-                        data.chunk.job_token +%= 1;
+                        self.storage.renewJobTokenLocked(&data.chunk);
                         data.chunk.state = .generated;
                         enqueue_refs[enqueue_count] = .{
                             .x = data.chunk.chunk_x,
@@ -522,69 +616,133 @@ pub const ChunkQueueCoordinator = struct {
             const data = self.storage.chunks.get(key) orelse continue;
             if (data.chunk.state != .mesh_ready) continue;
             data.chunk.state = .uploading;
-            self.upload_queue.push(key) catch {
+            self.upload_queue.ready.push(.{ .key = key, .job_token = data.chunk.job_token }) catch {
                 data.chunk.state = .mesh_ready;
             };
         }
     }
 
     pub fn processUploads(self: *ChunkQueueCoordinator) void {
-        var uploads: usize = 0;
-        while (!self.upload_queue.isEmpty() and uploads < self.max_uploads_per_frame) {
-            const key = self.upload_queue.pop() orelse break;
-            if (self.storage.get(key.x, key.z)) |data| {
-                if (data.chunk.state != .uploading) continue;
-
-                // Main-thread invariant: only this upload path mutates `.uploading`
-                // chunks until GPU meshing finalization runs from the render graph.
-                switch (self.gpu.queueGpuMesh(data)) {
-                    .queued => {},
-                    .deferred => {
-                        data.chunk.mesh_attempts +|= 1;
-                        if (data.chunk.mesh_attempts >= 8) {
-                            // Persistent GPU queue or block-buffer pressure must
-                            // not leave the chunk invisible forever.
-                            data.chunk.force_cpu_mesh = true;
-                            data.chunk.state = .generated;
-                            self.enqueuePendingMesh(key.x, key.z, data.chunk.job_token);
-                        } else {
-                            self.enqueuePendingUpload(key.x, key.z);
-                        }
-                    },
-                    .unavailable => {
-                        data.render.mesh.upload(self.vertex_allocator);
-
-                        if (data.render.mesh.diag_tile0_count > 0) {
-                            log.log.warn("TILE0_MESH: chunk ({},{}) has {}/{} vertices with tile_id=0 (WHITE)", .{
-                                data.chunk.chunk_x,                data.chunk.chunk_z,
-                                data.render.mesh.diag_tile0_count, data.render.mesh.diag_total_verts,
-                            });
-                        }
-
-                        if (data.render.mesh.ready) {
-                            if (data.chunk.dirty) {
-                                data.chunk.state = .generated;
-                                self.enqueuePendingMesh(key.x, key.z, data.chunk.job_token);
-                            } else {
-                                data.chunk.state = .renderable;
-                                data.chunk.mesh_attempts = 0;
-                                data.chunk.force_cpu_mesh = false;
-                                _ = self.chunks_uploaded_total.fetchAdd(1, .monotonic);
-                            }
-                        } else {
-                            log.log.warn("CHUNK_UPLOAD: ({},{}) upload FAILED (ready=false), reverting to mesh_ready | solid={} cutout={} fluid={}", .{
-                                key.x,                                     key.z,
-                                data.render.mesh.solid_allocation != null, data.render.mesh.cutout_allocation != null,
-                                data.render.mesh.fluid_allocation != null,
-                            });
-                            data.chunk.state = .mesh_ready;
-                            self.enqueuePendingUpload(key.x, key.z);
-                        }
-                    },
-                }
-                uploads += 1;
+        var budget = self.max_uploads_per_frame;
+        if (budget == 0) return;
+        if (self.upload_queue.pending_cpu) |pending| {
+            if (self.tryFinishCpuUpload(pending)) {
+                self.upload_queue.pending_cpu = null;
+                budget -= 1;
+            } else if (!self.gpu.isGpuMeshingEnabled()) {
+                return;
             }
         }
+        const ready = &self.upload_queue.ready;
+        // Visit a request at most once per frame. CPU requests waiting for
+        // the staging slot rotate to the tail so GPU submissions can proceed.
+        const attempts = @min(ready.count(), budget);
+        for (0..attempts) |_| {
+            const ref, const data, const force_cpu_mesh = candidate: {
+                // A lighting writer may also be committing under chunks_mutex.
+                // Leave the FIFO untouched for the next frame in that case.
+                if (!self.storage.chunks_mutex.tryLockShared()) return;
+                defer self.storage.chunks_mutex.unlockShared();
+                const ref = ready.pop().?;
+                const data = self.storage.chunks.get(ref.key) orelse continue;
+                if (data.chunk.state != .uploading or data.chunk.job_token != ref.job_token) continue;
+                break :candidate .{ ref, data, data.chunk.force_cpu_mesh };
+            };
+            const key = ref.key;
+            // Lighting workers can invalidate this upload during the transfer.
+            switch (self.gpu.queueGpuMesh(data, ref.job_token, force_cpu_mesh)) {
+                .queued => {},
+                .deferred => self.deferGpuUpload(ref, data),
+                .unavailable => {
+                    if (self.upload_queue.pending_cpu != null) {
+                        // The pop above reserved room; no allocation or
+                        // lost notification even under memory pressure.
+                        ready.push(ref) catch unreachable;
+                        continue;
+                    }
+                    const staged = data.render.mesh.stageUpload(self.vertex_allocator);
+
+                    if (data.render.mesh.diag_tile0_count > 0) {
+                        log.log.warn("TILE0_MESH: chunk ({},{}) has {}/{} vertices with tile_id=0 (WHITE)", .{
+                            data.chunk.chunk_x,                data.chunk.chunk_z,
+                            data.render.mesh.diag_tile0_count, data.render.mesh.diag_total_verts,
+                        });
+                    }
+
+                    if (staged == null) {
+                        log.log.warn("CHUNK_UPLOAD: ({},{}) transfer failed | existing solid={} cutout={} fluid={}", .{
+                            key.x,                                     key.z,
+                            data.render.mesh.solid_allocation != null, data.render.mesh.cutout_allocation != null,
+                            data.render.mesh.fluid_allocation != null,
+                        });
+                    }
+                    const pending = CpuUpload{ .ref = ref, .expected = data, .staged = staged };
+                    if (!self.tryFinishCpuUpload(pending)) {
+                        self.upload_queue.pending_cpu = pending;
+                        if (!self.gpu.isGpuMeshingEnabled()) return;
+                    }
+                },
+            }
+        }
+    }
+
+    fn deferGpuUpload(self: *ChunkQueueCoordinator, ref: UploadRef, expected: *world_meshing.ChunkData) void {
+        const key = ref.key;
+        const retry_mesh = retry: {
+            if (!self.storage.chunks_mutex.tryLock()) {
+                // The popped entry reserved a slot. Retry on a later frame,
+                // validating its original token before submitting again.
+                self.upload_queue.ready.push(ref) catch unreachable;
+                return;
+            }
+            defer self.storage.chunks_mutex.unlock();
+            const data = self.storage.chunks.get(key) orelse return;
+            const chunk = &data.chunk;
+            if (data != expected or chunk.state != .uploading or chunk.job_token != ref.job_token) return;
+            chunk.mesh_attempts +|= 1;
+            // Persistent GPU queue or block-buffer pressure falls back to CPU.
+            if (chunk.mesh_attempts >= 8) chunk.force_cpu_mesh = true;
+            const retry_mesh = chunk.force_cpu_mesh;
+            chunk.state = if (retry_mesh) .generated else .mesh_ready;
+            break :retry retry_mesh;
+        };
+        if (retry_mesh) self.enqueuePendingMesh(key.x, key.z, ref.job_token) else self.enqueuePendingUpload(key.x, key.z);
+    }
+
+    /// False leaves ownership with the caller. True consumes the transfer
+    /// (publish or discard), even if eviction has already recycled the chunk.
+    fn tryFinishCpuUpload(self: *ChunkQueueCoordinator, pending: CpuUpload) bool {
+        if (!self.storage.lighting_mutex.tryLockShared()) return false;
+        const key = pending.ref.key;
+        const job_token = pending.ref.job_token;
+        const state: ?Chunk.State = publish: {
+            defer self.storage.lighting_mutex.unlockShared();
+            if (!self.storage.chunks_mutex.tryLock()) return false;
+            defer self.storage.chunks_mutex.unlock();
+            const data = self.storage.chunks.get(key) orelse break :publish null;
+            const chunk = &data.chunk;
+            if (data != pending.expected or chunk.state != .uploading or chunk.job_token != job_token) break :publish null;
+
+            if (chunk.dirty) {
+                chunk.state = .generated;
+            } else if (pending.staged) |transfer| {
+                data.render.mesh.publishUpload(self.vertex_allocator, transfer);
+                chunk.state = .renderable;
+                chunk.mesh_attempts = 0;
+                chunk.force_cpu_mesh = false;
+                _ = self.chunks_uploaded_total.fetchAdd(1, .monotonic);
+            } else {
+                chunk.state = .mesh_ready;
+            }
+            break :publish chunk.state;
+        };
+        if (state != .renderable) pending.discard(self.vertex_allocator);
+        switch (state orelse return true) {
+            .generated => self.enqueuePendingMesh(key.x, key.z, job_token),
+            .mesh_ready => self.enqueuePendingUpload(key.x, key.z),
+            else => {},
+        }
+        return true;
     }
 
     pub fn processGenJob(ctx: *anyopaque, job: Job) void {
@@ -611,7 +769,7 @@ pub const ChunkQueueCoordinator = struct {
 
             self.storage.chunks_mutex.lock();
             if (self.storage.chunks.get(ChunkKey{ .x = cx, .z = cz })) |data| {
-                if ((data.chunk.state == .queued_for_generation or data.chunk.state == .generating) and data.chunk.job_token == job.data.chunk.job_token) {
+                if (data.chunk.state == .queued_for_generation and data.chunk.job_token == job.data.chunk.job_token) {
                     data.chunk.state = .missing;
                 }
             }
@@ -619,16 +777,26 @@ pub const ChunkQueueCoordinator = struct {
             return;
         }
 
+        if (chunk_data.chunk.state != .queued_for_generation or chunk_data.chunk.job_token != job.data.chunk.job_token) {
+            self.storage.chunks_mutex.unlockShared();
+            return;
+        }
         chunk_data.chunk.pin();
         self.storage.chunks_mutex.unlockShared();
 
-        defer chunk_data.chunk.unpin();
+        defer {
+            self.storage.chunks_mutex.lockShared();
+            const needs_retry = chunk_data.chunk.state == .missing;
+            chunk_data.chunk.unpin();
+            self.storage.chunks_mutex.unlockShared();
+            if (needs_retry) self.missing_rescan_requested.store(true, .release);
+        }
 
         self.storage.chunks_mutex.lock();
         if (self.storage.chunks.get(ChunkKey{ .x = cx, .z = cz })) |data| {
             if (data.chunk.state == .queued_for_generation and data.chunk.job_token == job.data.chunk.job_token) {
                 data.chunk.state = .generating;
-            } else if (data.chunk.state != .generating or data.chunk.job_token != job.data.chunk.job_token) {
+            } else {
                 self.storage.chunks_mutex.unlock();
                 return;
             }
@@ -638,10 +806,10 @@ pub const ChunkQueueCoordinator = struct {
         }
         self.storage.chunks_mutex.unlock();
 
-        if (chunk_data.chunk.state == .generating and chunk_data.chunk.job_token == job.data.chunk.job_token) {
+        {
             const load_result = blk: {
                 const sm = self.save_manager orelse break :blk LoadResult.not_found;
-                break :blk sm.loadChunk(cx, cz, &chunk_data.chunk);
+                break :blk sm.loadResidentChunk(&chunk_data.chunk);
             };
 
             const generated_new = load_result != .success and load_result != .success_relight_required;
@@ -665,31 +833,7 @@ pub const ChunkQueueCoordinator = struct {
                     self.storage.chunks_mutex.unlock();
                     return;
                 }
-                // World generators already compute chunk-local lighting. Mark it
-                // current instead of rebuilding a loaded chunk neighborhood.
-                chunk_data.chunk.lighting_valid = true;
-            }
-
-            if (load_result == .success_relight_required) {
-                // Legacy saved chunks have no trustworthy lighting, so rebuild
-                // the local loaded area once.
-                var lighting = WorldLightingEngine.init(self.storage, self.allocator);
-                _ = lighting.reconcileLegacyArea(cx, cz) catch |err| blk: {
-                    log.log.warn("CHUNK_LIGHTING_ERROR: ({},{}) legacy relight failed: {}", .{ cx, cz, err });
-                    break :blk false;
-                };
-            } else if (load_result == .success) {
-                // Loaded chunks need only interface reconciliation with their
-                // resident neighbors; fresh generation already lit itself.
-                var lighting = WorldLightingEngine.init(self.storage, self.allocator);
-                _ = lighting.reconcileChunkArrival(cx, cz) catch |err| blk: {
-                    log.log.warn("CHUNK_LIGHTING_ERROR: ({},{}) boundary reconciliation failed: {}", .{ cx, cz, err });
-                    break :blk false;
-                };
-            } else {
-                // Generation has completed its own lighting pass, so persist it
-                // as current instead of forcing a full resident-world relight on
-                // every newly generated chunk.
+                // The generator computes current lighting within this chunk.
                 chunk_data.chunk.lighting_valid = true;
             }
 
@@ -701,6 +845,33 @@ pub const ChunkQueueCoordinator = struct {
             else
                 0;
 
+            // Publish under the same lock as reconciliation, so another
+            // arrival or edit sees either a worker-owned chunk or current light.
+            self.storage.lighting_mutex.lock();
+            var relit_meshes: RelightMeshes = .{};
+            if (non_air_count != 0) {
+                var lighting = WorldLightingEngine.init(self.storage, self.allocator);
+                const reconciled = if (generated_new)
+                    lighting.reconcileFreshArrivalLocked(&chunk_data.chunk, job.data.chunk.job_token)
+                else
+                    lighting.reconcileChunkArrivalLocked(&chunk_data.chunk, job.data.chunk.job_token);
+                const result = reconciled catch |err| {
+                    log.log.warn("CHUNK_LIGHTING_ERROR: ({},{}) arrival lighting failed: {}", .{ cx, cz, err });
+                    self.storage.chunks_mutex.lock();
+                    if (chunk_data.chunk.state == .generating and chunk_data.chunk.job_token == job.data.chunk.job_token) {
+                        chunk_data.chunk.generated = false;
+                        chunk_data.chunk.state = .missing;
+                        self.missing_rescan_requested.store(true, .release);
+                    }
+                    self.storage.chunks_mutex.unlock();
+                    self.storage.lighting_mutex.unlock();
+                    return;
+                };
+                relit_meshes = result orelse {
+                    self.storage.lighting_mutex.unlock();
+                    return;
+                };
+            }
             self.storage.chunks_mutex.lock();
             const publishable = if (self.storage.chunks.get(ChunkKey{ .x = cx, .z = cz })) |data|
                 data == chunk_data and data.chunk.state == .generating and data.chunk.job_token == job.data.chunk.job_token
@@ -708,6 +879,7 @@ pub const ChunkQueueCoordinator = struct {
                 false;
             if (!publishable) {
                 self.storage.chunks_mutex.unlock();
+                self.storage.lighting_mutex.unlock();
                 return;
             }
             if (!chunk_data.chunk.generated) {
@@ -724,139 +896,142 @@ pub const ChunkQueueCoordinator = struct {
                     _ = self.chunks_generated_total.fetchAdd(1, .monotonic);
                 }
             }
+            const published = chunk_data.chunk.state == .generated;
             self.storage.chunks_mutex.unlock();
-            if (chunk_data.chunk.state == .generated and chunk_data.chunk.job_token == job.data.chunk.job_token) {
+            self.storage.lighting_mutex.unlock();
+            if (published) {
+                self.requestRelitMeshes(relit_meshes);
                 self.markNeighborsForRemesh(cx, cz);
                 self.enqueueReadyNeighborhood(cx, cz);
             }
         }
     }
 
+    pub fn requestRelitMeshes(self: *ChunkQueueCoordinator, meshes: RelightMeshes) void {
+        self.storage.chunks_mutex.lock();
+        const pending = self.takeRelitMeshesLocked(meshes);
+        self.storage.chunks_mutex.unlock();
+        pending.enqueue(self);
+    }
+
+    pub const RelitMeshRequests = struct {
+        refs: [21]PendingMeshRef = undefined,
+        count: usize = 0,
+
+        pub fn enqueue(self: *const RelitMeshRequests, coordinator: *ChunkQueueCoordinator) void {
+            for (self.refs[0..self.count]) |ref| coordinator.enqueuePendingMesh(ref.x, ref.z, ref.job_token);
+        }
+    };
+
+    pub fn takeRelitMeshesLocked(self: *ChunkQueueCoordinator, meshes: RelightMeshes) RelitMeshRequests {
+        var pending = RelitMeshRequests{};
+        for (meshes.items()) |key| {
+            const data = self.storage.chunks.get(key) orelse continue;
+            const chunk = &data.chunk;
+            switch (chunk.state) {
+                .renderable, .mesh_ready, .uploading => {
+                    if (!chunk.dirty) continue;
+                    self.storage.renewJobTokenLocked(chunk);
+                    chunk.state = .generated;
+                    pending.refs[pending.count] = .{ .x = key.x, .z = key.z, .job_token = chunk.job_token };
+                    pending.count += 1;
+                },
+                else => {},
+            }
+        }
+        return pending;
+    }
+
     pub fn processMeshJob(ctx: *anyopaque, job: Job) void {
         const self: *ChunkQueueCoordinator = @ptrCast(@alignCast(ctx));
         _ = self.mesh_jobs_in_flight.fetchAdd(1, .acq_rel);
         defer _ = self.mesh_jobs_in_flight.fetchSub(1, .acq_rel);
-        const cx = job.data.chunk.x;
-        const cz = job.data.chunk.z;
-
-        self.storage.chunks_mutex.lockShared();
-        const chunk_data = self.storage.chunks.get(ChunkKey{ .x = cx, .z = cz }) orelse {
-            self.storage.chunks_mutex.unlockShared();
-            return;
-        };
-
-        const pc_x = self.last_pc_x.load(.acquire);
-        const pc_z = self.last_pc_z.load(.acquire);
-        const render_dist = self.effective_render_dist.load(.acquire);
-        const dx = @as(i64, cx) - @as(i64, pc_x);
-        const dz = @as(i64, cz) - @as(i64, pc_z);
-        const max_dist = @as(i64, render_dist) + CHUNK_UNLOAD_BUFFER;
-        if (!isWithinDistance(dx, dz, max_dist)) {
-            self.storage.chunks_mutex.unlockShared();
-
+        const key = ChunkKey{ .x = job.data.chunk.x, .z = job.data.chunk.z };
+        const token = job.data.chunk.job_token;
+        const gpu_ready = claim: {
+            self.storage.lighting_mutex.lockShared();
+            defer self.storage.lighting_mutex.unlockShared();
             self.storage.chunks_mutex.lock();
-            if (self.storage.chunks.get(ChunkKey{ .x = cx, .z = cz })) |data| {
-                if ((data.chunk.state == .queued_for_mesh or data.chunk.state == .meshing) and data.chunk.job_token == job.data.chunk.job_token) {
-                    data.chunk.state = .generated;
-                }
+            defer self.storage.chunks_mutex.unlock();
+            const data = self.storage.chunks.get(key) orelse return;
+            const chunk = &data.chunk;
+            if (chunk.job_token != token or (chunk.state != .queued_for_mesh and chunk.state != .meshing)) return;
+            const dx = @as(i64, key.x) - self.last_pc_x.load(.acquire);
+            const dz = @as(i64, key.z) - self.last_pc_z.load(.acquire);
+            const max_dist = @as(i64, self.effective_render_dist.load(.acquire)) + CHUNK_UNLOAD_BUFFER;
+            if (!isWithinDistance(dx, dz, max_dist)) {
+                if (chunk.state == .meshing) self.storage.renewJobTokenLocked(chunk);
+                chunk.state = .generated;
+                return;
             }
-            self.storage.chunks_mutex.unlock();
-            return;
-        }
-
-        chunk_data.chunk.pin();
-        const neighbors = NeighborChunks{
-            .north = if (self.storage.chunks.get(ChunkKey{ .x = cx, .z = cz - 1 })) |d| d: {
-                d.chunk.pin();
-                break :d &d.chunk;
-            } else null,
-            .south = if (self.storage.chunks.get(ChunkKey{ .x = cx, .z = cz + 1 })) |d| d: {
-                d.chunk.pin();
-                break :d &d.chunk;
-            } else null,
-            .east = if (self.storage.chunks.get(ChunkKey{ .x = cx + 1, .z = cz })) |d| d: {
-                d.chunk.pin();
-                break :d &d.chunk;
-            } else null,
-            .west = if (self.storage.chunks.get(ChunkKey{ .x = cx - 1, .z = cz })) |d| d: {
-                d.chunk.pin();
-                break :d &d.chunk;
-            } else null,
+            if (chunk.state == .meshing) return; // Already claimed by another build.
+            if (self.gpu.shouldUseGpuMeshReadyPath() and !chunk.force_cpu_mesh) {
+                chunk.state = .mesh_ready;
+                chunk.dirty = false;
+                break :claim true;
+            }
+            chunk.state = .meshing;
+            break :claim false;
         };
-        self.storage.chunks_mutex.unlockShared();
-
-        defer {
-            chunk_data.chunk.unpin();
-            if (neighbors.north) |n| @as(*Chunk, @constCast(n)).unpin();
-            if (neighbors.south) |s| @as(*Chunk, @constCast(s)).unpin();
-            if (neighbors.east) |e| @as(*Chunk, @constCast(e)).unpin();
-            if (neighbors.west) |w| @as(*Chunk, @constCast(w)).unpin();
-        }
-
-        const mesh_revisions = MeshInputRevisions.capture(&chunk_data.chunk, neighbors);
-
-        self.storage.chunks_mutex.lock();
-        if (self.storage.chunks.get(ChunkKey{ .x = cx, .z = cz })) |data| {
-            if (data.chunk.state == .queued_for_mesh and data.chunk.job_token == job.data.chunk.job_token) {
-                data.chunk.state = .meshing;
-            } else if (data.chunk.state != .meshing or data.chunk.job_token != job.data.chunk.job_token) {
-                self.storage.chunks_mutex.unlock();
-                return;
-            }
-        } else {
-            self.storage.chunks_mutex.unlock();
-            return;
-        }
-        self.storage.chunks_mutex.unlock();
-
-        if (chunk_data.chunk.state == .meshing and chunk_data.chunk.job_token == job.data.chunk.job_token) {
-            if (self.gpu.shouldUseGpuMeshReadyPath() and !chunk_data.chunk.force_cpu_mesh) {
-                self.storage.chunks_mutex.lock();
-                const publishable = if (self.storage.chunks.get(ChunkKey{ .x = cx, .z = cz })) |data|
-                    data.chunk.state == .meshing and data.chunk.job_token == job.data.chunk.job_token and mesh_revisions.matches(&data.chunk, neighbors)
-                else
-                    false;
-                chunk_data.chunk.state = if (publishable) .mesh_ready else .generated;
-                if (publishable) chunk_data.chunk.dirty = false;
-                self.storage.chunks_mutex.unlock();
-                if (!publishable) {
-                    self.enqueuePendingMesh(cx, cz, chunk_data.chunk.job_token);
-                    return;
-                }
-                self.enqueuePendingUpload(cx, cz);
-                _ = self.chunks_meshed_total.fetchAdd(1, .monotonic);
-                return;
-            }
-            chunk_data.render.mesh.buildWithNeighbors(&chunk_data.chunk, neighbors, self.atlas) catch |err| {
-                log.log.errWithTrace("Mesh build failed for chunk ({}, {}): {}", .{ cx, cz, err });
-                self.storage.chunks_mutex.lock();
-                chunk_data.chunk.state = .generated;
-                self.storage.chunks_mutex.unlock();
-                self.enqueuePendingMesh(cx, cz, chunk_data.chunk.job_token);
-                return;
+        if (!gpu_ready) {
+            const published = self.buildCpuMesh(key, token) catch |err| failed: {
+                log.log.errWithTrace("Mesh build failed for chunk ({}, {}): {}", .{ key.x, key.z, err });
+                break :failed false;
             };
-            if (self.mesh_queue.abort_worker) {
+            if (!published) {
                 self.storage.chunks_mutex.lock();
-                chunk_data.chunk.state = .generated;
+                const data = self.ownedMeshLocked(key, token) orelse {
+                    self.storage.chunks_mutex.unlock();
+                    return;
+                };
+                data.chunk.state = .generated;
+                data.chunk.dirty = true;
                 self.storage.chunks_mutex.unlock();
-                self.enqueuePendingMesh(cx, cz, chunk_data.chunk.job_token);
+                self.enqueuePendingMesh(key.x, key.z, token);
                 return;
             }
-            self.storage.chunks_mutex.lock();
-            const publishable = if (self.storage.chunks.get(ChunkKey{ .x = cx, .z = cz })) |data|
-                data.chunk.state == .meshing and data.chunk.job_token == job.data.chunk.job_token and mesh_revisions.matches(&data.chunk, neighbors)
-            else
-                false;
-            chunk_data.chunk.state = if (publishable) .mesh_ready else .generated;
-            if (publishable) chunk_data.chunk.dirty = false;
-            self.storage.chunks_mutex.unlock();
-            if (!publishable) {
-                self.enqueuePendingMesh(cx, cz, chunk_data.chunk.job_token);
-                return;
-            }
-            self.enqueuePendingUpload(cx, cz);
-            _ = self.chunks_meshed_total.fetchAdd(1, .monotonic);
         }
+        self.enqueuePendingUpload(key.x, key.z);
+        _ = self.chunks_meshed_total.fetchAdd(1, .monotonic);
+    }
+
+    fn ownedMeshLocked(self: *ChunkQueueCoordinator, key: ChunkKey, token: u32) ?*world_meshing.ChunkData {
+        const data = self.storage.chunks.get(key) orelse return null;
+        return if (data.chunk.state == .meshing and data.chunk.job_token == token) data else null;
+    }
+
+    fn buildCpuMesh(self: *ChunkQueueCoordinator, key: ChunkKey, token: u32) !bool {
+        const inputs = try self.allocator.create(CpuMeshInputs);
+        defer self.allocator.destroy(inputs);
+        {
+            self.storage.lighting_mutex.lockShared();
+            defer self.storage.lighting_mutex.unlockShared();
+            self.storage.chunks_mutex.lock();
+            defer self.storage.chunks_mutex.unlock();
+            const data = self.ownedMeshLocked(key, token) orelse return false;
+            inputs.revisions = CpuMeshInputs.captureLocked(self.storage, key, inputs);
+            data.chunk.dirty = false;
+        }
+
+        // No live chunk pointers escape capture. Even the pending vertices
+        // belong to this job until its input revisions and token are accepted.
+        var built = world_meshing.ChunkMesh.init(self.storage.allocator);
+        defer built.deinitWithoutRHI();
+        try built.buildWithNeighbors(inputs.get(.target) orelse return false, inputs.neighbors(), self.atlas);
+        self.mesh_queue.mutex.lock();
+        const canceled = self.mesh_queue.abort_worker;
+        self.mesh_queue.mutex.unlock();
+        if (canceled) return false;
+
+        self.storage.lighting_mutex.lockShared();
+        defer self.storage.lighting_mutex.unlockShared();
+        self.storage.chunks_mutex.lock();
+        defer self.storage.chunks_mutex.unlock();
+        const data = self.ownedMeshLocked(key, token) orelse return false;
+        if (data.chunk.dirty or !std.meta.eql(inputs.revisions, CpuMeshInputs.captureLocked(self.storage, key, null))) return false;
+        data.render.mesh.swapPendingVertices(&built);
+        data.chunk.state = .mesh_ready;
+        return true;
     }
 
     fn markNeighborsForRemesh(self: *ChunkQueueCoordinator, cx: i32, cz: i32) void {
@@ -906,7 +1081,7 @@ pub const ChunkQueueCoordinator = struct {
                 if (dx * dx + dz * dz > render_dist_i64 * render_dist_i64) continue;
 
                 const neighbor = self.storage.chunks.get(ChunkKey{ .x = neighbor_x, .z = neighbor_z });
-                if (neighbor == null or !neighbor.?.chunk.generated) {
+                if (neighbor == null or !neighbor.?.chunk.state.isPublished() or !neighbor.?.chunk.generated) {
                     neighborhood_ready = false;
                     break;
                 }
@@ -937,7 +1112,7 @@ test "stale generation job resets chunk to missing" {
     defer storage.deinitWithoutRHI();
 
     const data = try storage.getOrCreate(64, 0);
-    data.chunk.state = .generating;
+    data.chunk.state = .queued_for_generation;
     data.chunk.job_token = 7;
 
     var gpu = GpuAccelerationCoordinator.init(null, null);
@@ -948,7 +1123,7 @@ test "stale generation job resets chunk to missing" {
         .atlas = undefined,
         .gen_queue = undefined,
         .mesh_queue = undefined,
-        .upload_queue = try RingBuffer(ChunkKey).init(testing.allocator, 16),
+        .upload_queue = .{ .ready = try RingBuffer(UploadRef).init(testing.allocator, 16) },
         .vertex_allocator = undefined,
         .gpu = &gpu,
         .max_uploads_per_frame = 8,
@@ -965,6 +1140,520 @@ test "stale generation job resets chunk to missing" {
     });
 
     try testing.expectEqual(Chunk.State.missing, data.chunk.state);
+
+    data.chunk.state = .generating;
+    data.chunk.pin();
+    defer data.chunk.unpin();
+    const duplicate = Job{
+        .type = .chunk_generation,
+        .dist_sq = 0,
+        .data = .{ .chunk = .{ .x = 64, .z = 0, .job_token = 7 } },
+    };
+    ChunkQueueCoordinator.processGenJob(&coordinator, duplicate);
+    coordinator.setView(64, 0, 8);
+    ChunkQueueCoordinator.processGenJob(&coordinator, duplicate);
+    try testing.expectEqual(Chunk.State.generating, data.chunk.state);
+    try testing.expectEqual(@as(u32, 1), data.chunk.pin_count.load(.acquire));
+}
+
+test "failed mutation relight rejoins the retry queue behind waiting chunks" {
+    const testing = std.testing;
+    var storage = ChunkStorage.init(testing.allocator);
+    defer storage.deinitWithoutRHI();
+    const first = &(try storage.getOrCreate(0, 0)).chunk;
+    const second = &(try storage.getOrCreate(1, 0)).chunk;
+    first.state = .generated;
+    second.state = .generated;
+    var gpu = GpuAccelerationCoordinator.init(null, null);
+    var coordinator = try ChunkQueueCoordinator.init(testing.allocator, &storage, undefined, undefined, undefined, undefined, undefined, 1, &gpu);
+    defer coordinator.deinit();
+    const first_key = ChunkKey{ .x = 0, .z = 0 };
+    coordinator.requestRelightRetry(first_key);
+    coordinator.requestRelightRetry(first_key);
+    coordinator.requestRelightRetry(.{ .x = 1, .z = 0 });
+    for ([_]*Chunk{ first, second, first }) |expected| {
+        const next = coordinator.takeRelightRetry() orelse return error.MissingRetry;
+        defer next.unpin();
+        try testing.expectEqual(expected, next);
+        if (next == first) coordinator.requestRelightRetry(first_key);
+    }
+    const last = coordinator.takeRelightRetry() orelse return error.MissingRetry;
+    defer last.unpin();
+    try testing.expectEqual(first, last);
+    try testing.expect(coordinator.takeRelightRetry() == null);
+}
+
+test "saved arrival relight failure keeps the chunk unpublished until a rescan retries it" {
+    const testing = std.testing;
+    const fs = @import("fs");
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = fs.Dir{ .inner = tmp.dir };
+    var base_buf: [fs.max_path_bytes]u8 = undefined;
+    const base = try dir.realpath(".", &base_buf);
+    var path_buf: [fs.max_path_bytes]u8 = undefined;
+    const path = try std.fmt.bufPrint(&path_buf, "{s}/relight-retry", .{base});
+    const saves = try SaveManager.init(testing.allocator, path, "relight-retry", 0, "flat");
+    defer saves.deinit();
+    var saved = Chunk.init(0, 0);
+    saved.fill(.stone);
+    saved.setBlock(1, 4, 4, .torch);
+    saved.setBlock(world_core.CHUNK_SIZE_X - 1, 4, world_core.CHUNK_SIZE_Z - 1, .torch);
+    saved.generated = true;
+    saved.lighting_valid = true;
+    saved.pin();
+    saves.enqueueSave(&saved);
+    saved.unpin();
+    try testing.expectEqual(@as(usize, 0), saves.flush().len);
+
+    var storage = ChunkStorage.init(testing.allocator);
+    defer storage.deinitWithoutRHI();
+    const data = try storage.getOrCreate(0, 0);
+    const east = &(try storage.getOrCreate(1, 0)).chunk;
+    const diagonal = &(try storage.getOrCreate(1, 1)).chunk;
+    for ([_]*Chunk{ east, diagonal }) |chunk| {
+        chunk.fill(.stone);
+        chunk.generated = true;
+        chunk.state = .renderable;
+    }
+    east.setBlock(0, 4, world_core.CHUNK_SIZE_Z - 1, .air);
+    diagonal.setBlock(0, 4, 0, .air);
+    diagonal.dirty = false;
+    var gen_queue = JobQueue.init(testing.allocator);
+    defer gen_queue.deinit();
+    var gpu = GpuAccelerationCoordinator.init(null, null);
+    var coordinator = try ChunkQueueCoordinator.init(testing.allocator, &storage, undefined, undefined, &gen_queue, undefined, undefined, 1, &gpu);
+    defer coordinator.deinit();
+    coordinator.setSaveManager(saves);
+    const movement = struct {
+        pub fn priorityWeight(_: @This(), _: i32, _: i32) f32 {
+            return 1;
+        }
+    }{};
+    _ = try coordinator.scanForMissingChunks(0, 0, 0, movement);
+    var failing = testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 0 });
+    coordinator.allocator = failing.allocator();
+    ChunkQueueCoordinator.processGenJob(&coordinator, gen_queue.pop().?);
+    try testing.expectEqual(Chunk.State.missing, data.chunk.state);
+    try testing.expect(!data.chunk.generated and !data.chunk.isPinned());
+    try testing.expect(coordinator.takeMissingRescanRequest());
+    try testing.expectEqual(@as(u64, 0), coordinator.chunks_generated_total.load(.acquire));
+
+    coordinator.allocator = testing.allocator;
+    coordinator.restartMissingScan();
+    _ = try coordinator.scanForMissingChunks(0, 0, 0, movement);
+    ChunkQueueCoordinator.processGenJob(&coordinator, gen_queue.pop().?);
+    try testing.expectEqual(Chunk.State.generated, data.chunk.state);
+    try testing.expect(data.chunk.generated and data.chunk.lighting_valid);
+    try testing.expect(data.chunk.getLight(1, 4, 4).getBlockLightB() > 0);
+    try testing.expectEqual(@as(u64, 1), coordinator.chunks_generated_total.load(.acquire));
+    try testing.expect(diagonal.getLight(0, 4, 0).getBlockLightB() > 0);
+    try testing.expectEqual(Chunk.State.generated, diagonal.state);
+    for (coordinator.pending_mesh_incoming.items) |ref| {
+        if (ref.x == 1 and ref.z == 1) {
+            try testing.expectEqual(diagonal.job_token, ref.job_token);
+            break;
+        }
+    } else return error.DiagonalMeshNotQueued;
+}
+
+test "saved and freshly generated chunks restore seam light in either arrival order" {
+    const testing = std.testing;
+    const fs = @import("fs");
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buf: [fs.max_path_bytes]u8 = undefined;
+    const dir = fs.Dir{ .inner = tmp.dir };
+    const path = try dir.realpath(".", &path_buf);
+    const saves = try SaveManager.init(testing.allocator, path, "seam-arrivals", 0, "flat");
+    defer saves.deinit();
+    const generator = try @import("world-worldgen").createGeneratorById("flat", 0, testing.allocator);
+    defer generator.deinit(testing.allocator);
+
+    const y = world_core.CHUNK_SIZE_Y - 2;
+    var saved = Chunk.init(1, 0);
+    saved.fill(.stone);
+    saved.setBlock(0, y, 4, .air);
+    saved.setBlock(1, y, 4, .air);
+    saved.setSkyLight(0, y, 4, world_core.MAX_LIGHT - 1);
+    saved.setSkyLight(1, y, 4, world_core.MAX_LIGHT - 2);
+    saved.generated = true;
+    saved.lighting_valid = true;
+    saved.pin();
+    saves.enqueueSave(&saved);
+    saved.unpin();
+    try testing.expectEqual(@as(usize, 0), saves.flush().len);
+
+    var reference = ChunkStorage.init(testing.allocator);
+    defer reference.deinitWithoutRHI();
+    const expected_source = &(try reference.getOrCreate(0, 0)).chunk;
+    try generator.generate(expected_source, null);
+    expected_source.state = .generated;
+    const expected_receiver = &(try reference.getOrCreate(1, 0)).chunk;
+    expected_receiver.* = saved;
+    expected_receiver.state = .generated;
+    var lighting = WorldLightingEngine.init(&reference, testing.allocator);
+    try lighting.recomputeArea(0, 0, 0, 0);
+    try testing.expectEqual(@as(u4, world_core.MAX_LIGHT - 2), expected_receiver.getSkyLight(1, y, 4));
+
+    for ([_][2]i32{ .{ 1, 0 }, .{ 0, 1 } }) |order| {
+        var storage = ChunkStorage.init(testing.allocator);
+        defer storage.deinitWithoutRHI();
+        var gen_queue = JobQueue.init(testing.allocator);
+        defer gen_queue.deinit();
+        var gpu = GpuAccelerationCoordinator.init(null, null);
+        var coordinator = try ChunkQueueCoordinator.init(testing.allocator, &storage, generator, undefined, &gen_queue, undefined, undefined, 1, &gpu);
+        defer coordinator.deinit();
+        coordinator.setSaveManager(saves);
+        coordinator.setView(0, 0, 2);
+        for (order) |cx| {
+            const chunk = &(try storage.getOrCreate(cx, 0)).chunk;
+            chunk.state = .queued_for_generation;
+            ChunkQueueCoordinator.processGenJob(&coordinator, .{
+                .type = .chunk_generation,
+                .data = .{ .chunk = .{ .x = cx, .z = 0, .job_token = chunk.job_token } },
+            });
+            try testing.expectEqual(Chunk.State.generated, chunk.state);
+            if (cx == 1 and order[0] == 1 and storage.get(0, 0) == null) {
+                try testing.expectEqual(@as(u4, 0), chunk.getSkyLight(1, y, 4));
+                chunk.state = .renderable;
+                chunk.dirty = false;
+            }
+        }
+        const source = &storage.get(0, 0).?.chunk;
+        const receiver = &storage.get(1, 0).?.chunk;
+        try testing.expectEqualSlices(world_core.PackedLight, &expected_source.light, &source.light);
+        try testing.expectEqualSlices(world_core.PackedLight, &expected_receiver.light, &receiver.light);
+        if (order[0] == 1) {
+            for (coordinator.pending_mesh_incoming.items) |ref| {
+                if (ref.x == 1 and ref.z == 0 and ref.job_token == receiver.job_token) break;
+            } else return error.ReceiverMeshNotQueued;
+        }
+    }
+}
+
+test "paused generation remains excluded from relights and rescan until its worker unpins" {
+    const testing = std.testing;
+    var storage = ChunkStorage.init(testing.allocator);
+    defer storage.deinitWithoutRHI();
+    const arriving = &(try storage.getOrCreate(0, 0)).chunk;
+    const neighbor = &(try storage.getOrCreate(1, 0)).chunk;
+    arriving.fill(.stone);
+    arriving.generated = true;
+    arriving.state = .generating;
+    arriving.setBlock(world_core.CHUNK_SIZE_X - 1, 4, 4, .torch);
+    const old_token = arriving.job_token;
+    arriving.pin();
+    var worker_pinned = true;
+    defer if (worker_pinned) arriving.unpin();
+    neighbor.fill(.stone);
+    neighbor.generated = true;
+    neighbor.state = .generated;
+    neighbor.setBlock(0, 4, 4, .air);
+    var gen_queue = JobQueue.init(testing.allocator);
+    defer gen_queue.deinit();
+    var gpu = GpuAccelerationCoordinator.init(null, null);
+    var coordinator = try ChunkQueueCoordinator.init(testing.allocator, &storage, undefined, undefined, &gen_queue, undefined, undefined, 1, &gpu);
+    defer coordinator.deinit();
+    coordinator.resetPausedChunks();
+    try testing.expectEqual(Chunk.State.missing, arriving.state);
+    try testing.expect(arriving.generated);
+
+    var lighting = WorldLightingEngine.init(&storage, testing.allocator);
+    try lighting.recomputeArea(1, 0, 0, 4);
+    try testing.expectEqual(@as(u4, 0), neighbor.getBlockLight(0, 4, 4));
+    {
+        storage.lighting_mutex.lock();
+        defer storage.lighting_mutex.unlock();
+        try testing.expect((try lighting.reconcileChunkArrivalLocked(arriving, old_token)) == null);
+    }
+    const movement = struct {
+        pub fn priorityWeight(_: @This(), _: i32, _: i32) f32 {
+            return 1;
+        }
+    }{};
+    _ = try coordinator.scanForMissingChunks(0, 0, 1, movement);
+    // The east neighbor is already generated; discovery still queues the
+    // other three cardinal chunks after skipping the pinned center.
+    try testing.expectEqual(@as(usize, 3), gen_queue.count());
+    try testing.expect(!coordinator.takeMissingRescanRequest());
+    gen_queue.clear();
+    arriving.unpin();
+    worker_pinned = false;
+    coordinator.restartMissingScan();
+    _ = try coordinator.scanForMissingChunks(0, 0, 0, movement);
+    try testing.expectEqual(Chunk.State.queued_for_generation, arriving.state);
+    try testing.expectEqual(@as(usize, 1), gen_queue.count());
+    try testing.expect(gen_queue.pop().?.data.chunk.job_token != old_token);
+}
+
+test "CPU upload completion requeues a mesh invalidated by a saved arrival" {
+    const testing = std.testing;
+    var storage = ChunkStorage.init(testing.allocator);
+    defer storage.deinitWithoutRHI();
+    const arriving = &(try storage.getOrCreate(0, 0)).chunk;
+    const uploading = try storage.getOrCreate(1, 0);
+    arriving.fill(.stone);
+    arriving.generated = true;
+    arriving.state = .generating;
+    arriving.setBlock(world_core.CHUNK_SIZE_X - 1, 4, 4, .torch);
+    uploading.chunk.fill(.stone);
+    uploading.chunk.setBlock(0, 4, 4, .air);
+    uploading.chunk.generated = true;
+    uploading.chunk.state = .uploading;
+    uploading.chunk.dirty = false;
+    uploading.render.mesh.ready = true;
+    const previous_mesh = world_meshing.VertexAllocation{ .offset = 16, .count = 6, .handle = 0 };
+    uploading.render.mesh.solid_allocation = previous_mesh;
+    defer uploading.render.mesh.solid_allocation = null;
+    const token = uploading.chunk.job_token;
+
+    var gpu = GpuAccelerationCoordinator.init(null, null);
+    var vertices: GlobalVertexAllocator = undefined;
+    var coordinator = try ChunkQueueCoordinator.init(testing.allocator, &storage, undefined, undefined, undefined, undefined, &vertices, 1, &gpu);
+    defer coordinator.deinit();
+    // Even an empty replacement must not retire the live solid allocation.
+    const staged = uploading.render.mesh.stageUpload(&vertices);
+    try testing.expect(staged != null);
+    // Run the saved-arrival commit between the simulated upload and its
+    // publication. No GPU is needed to check the publication transition.
+    {
+        var lighting = WorldLightingEngine.init(&storage, testing.allocator);
+        storage.lighting_mutex.lock();
+        defer storage.lighting_mutex.unlock();
+        try testing.expect((try lighting.reconcileChunkArrivalLocked(arriving, arriving.job_token)) != null);
+    }
+    try testing.expect(uploading.chunk.getLight(0, 4, 4).getBlockLightB() > 0);
+    const key = ChunkKey{ .x = 1, .z = 0 };
+    try testing.expect(coordinator.tryFinishCpuUpload(.{ .ref = .{ .key = key, .job_token = token -% 1 }, .expected = uploading, .staged = .{} }));
+    try testing.expectEqual(Chunk.State.uploading, uploading.chunk.state);
+    try testing.expect(coordinator.tryFinishCpuUpload(.{ .ref = .{ .key = key, .job_token = token }, .expected = uploading, .staged = staged }));
+    try testing.expectEqual(Chunk.State.generated, uploading.chunk.state);
+    try testing.expectEqual(@as(usize, 1), coordinator.pending_mesh_incoming.items.len);
+    try testing.expectEqual(token, coordinator.pending_mesh_incoming.items[0].job_token);
+    try testing.expectEqual(@as(u64, 0), coordinator.chunks_uploaded_total.load(.acquire));
+    try testing.expectEqual(previous_mesh, uploading.render.mesh.solid_allocation.?);
+    try testing.expect(uploading.render.mesh.ready);
+}
+
+test "CPU upload contention retains one transfer until publication, invalidation, pause or shutdown" {
+    const testing = std.testing;
+    const rhi = @import("engine-rhi").rhi;
+    const Device = struct {
+        writes: usize = 0,
+
+        fn createBuffer(_: *anyopaque, _: usize, _: rhi.BufferUsage) rhi.RhiError!rhi.BufferHandle {
+            return 1;
+        }
+        fn updateBuffer(ctx: *anyopaque, _: rhi.BufferHandle, _: usize, _: []const u8) rhi.RhiError!void {
+            const device: *@This() = @ptrCast(@alignCast(ctx));
+            device.writes += 1;
+        }
+        fn destroyBuffer(_: *anyopaque, _: rhi.BufferHandle) void {}
+        fn getFrameIndex(_: *anyopaque) usize {
+            return 0;
+        }
+    };
+    var factory: rhi.IResourceFactory.VTable = undefined;
+    factory.createBuffer = Device.createBuffer;
+    factory.updateBuffer = Device.updateBuffer;
+    factory.destroyBuffer = Device.destroyBuffer;
+    var query: rhi.IDeviceQuery.VTable = undefined;
+    query.getFrameIndex = Device.getFrameIndex;
+
+    const Outcome = enum { publish, stale, pause, shutdown };
+    for ([_]Outcome{ .publish, .stale, .pause, .shutdown }) |outcome| {
+        var device = Device{};
+        var vertices = try GlobalVertexAllocator.init(testing.allocator, .{ .factory = .{ .ptr = &device, .vtable = &factory } }, .{ .ptr = &device, .vtable = &query }, 1);
+        defer vertices.deinit();
+        var storage = ChunkStorage.init(testing.allocator);
+        defer storage.deinit(&vertices);
+        var gpu = GpuAccelerationCoordinator.init(null, null);
+        var coordinator = try ChunkQueueCoordinator.init(testing.allocator, &storage, undefined, undefined, undefined, undefined, &vertices, 2, &gpu);
+        var running = true;
+        defer if (running) coordinator.deinit();
+        const first = try storage.getOrCreate(0, 0);
+        const second = try storage.getOrCreate(1, 0);
+        for ([_]*world_meshing.ChunkData{ first, second }) |data| {
+            data.chunk.state = .mesh_ready;
+            data.chunk.dirty = false;
+            data.render.mesh.pending_solid = try testing.allocator.alloc(rhi.Vertex, 3);
+            @memset(data.render.mesh.pending_solid.?, std.mem.zeroes(rhi.Vertex));
+            coordinator.enqueuePendingUpload(data.chunk.chunk_x, data.chunk.chunk_z);
+        }
+        const previous = try vertices.reserve(6);
+        first.render.mesh.solid_allocation = previous;
+        first.render.mesh.ready = true;
+        coordinator.processChunkStates(0, 0, 2, 1);
+        {
+            storage.lighting_mutex.lock();
+            defer storage.lighting_mutex.unlock();
+            coordinator.processUploads();
+            // A recovery frame during the same write must neither rebuild
+            // the retained transfer nor consume the other chunk's vertices.
+            coordinator.processChunkStates(0, 0, 2, RECOVERY_SCAN_PERIOD);
+            coordinator.processUploads();
+            try testing.expectEqual(@as(usize, 1), device.writes);
+            try testing.expectEqual(@as(usize, 2), coordinator.upload_queue.count());
+            try testing.expect(first.render.mesh.pending_solid == null);
+            try testing.expect(second.render.mesh.pending_solid != null);
+            try testing.expectEqual(previous, first.render.mesh.solid_allocation.?);
+            try testing.expectEqual(@as(usize, 0), vertices.deferred_frees[1].items.len);
+            if (outcome == .stale) {
+                storage.chunks_mutex.lock();
+                defer storage.chunks_mutex.unlock();
+                storage.renewJobTokenLocked(&first.chunk);
+            }
+        }
+        {
+            storage.chunks_mutex.lock();
+            defer storage.chunks_mutex.unlock();
+            coordinator.processUploads();
+            try testing.expectEqual(@as(usize, 2), coordinator.upload_queue.count());
+        }
+        const staged = coordinator.upload_queue.pending_cpu.?.staged.?.solid.?;
+        switch (outcome) {
+            .publish, .stale => {
+                coordinator.processUploads();
+                try testing.expectEqual(Chunk.State.renderable, second.chunk.state);
+                try testing.expectEqual(@as(usize, 2), device.writes);
+                try testing.expectEqual(@as(usize, 0), coordinator.upload_queue.count());
+                if (outcome == .publish) {
+                    try testing.expectEqual(Chunk.State.renderable, first.chunk.state);
+                    try testing.expectEqual(staged, first.render.mesh.solid_allocation.?);
+                } else {
+                    try testing.expectEqual(Chunk.State.uploading, first.chunk.state);
+                }
+            },
+            .pause => {
+                coordinator.resetPausedChunks();
+                try testing.expectEqual(Chunk.State.generated, first.chunk.state);
+                try testing.expectEqual(Chunk.State.generated, second.chunk.state);
+                try testing.expectEqual(@as(usize, 0), coordinator.upload_queue.count());
+            },
+            .shutdown => {
+                coordinator.deinit();
+                running = false;
+            },
+        }
+        if (outcome != .publish) try testing.expectEqual(previous, first.render.mesh.solid_allocation.?);
+        // Publication retires the old live mesh. Every cancellation retires
+        // exactly the staged ranges and preserves the old live mesh.
+        try testing.expectEqualSlices(world_meshing.VertexAllocation, &.{if (outcome == .publish) previous else staged}, vertices.deferred_frees[1].items);
+    }
+}
+
+test "deferred GPU upload preserves a newer remesh transition" {
+    const testing = std.testing;
+    var storage = ChunkStorage.init(testing.allocator);
+    defer storage.deinitWithoutRHI();
+    const data = try storage.getOrCreate(0, 0);
+    data.chunk.generated = true;
+    data.chunk.state = .uploading;
+    data.chunk.dirty = true;
+    const captured_token = data.chunk.job_token;
+
+    var gpu = GpuAccelerationCoordinator.init(null, null);
+    var coordinator = try ChunkQueueCoordinator.init(testing.allocator, &storage, undefined, undefined, undefined, undefined, undefined, 1, &gpu);
+    defer coordinator.deinit();
+    coordinator.requestDirtyRemesh(0, 0);
+    coordinator.deferGpuUpload(.{ .key = .{ .x = 0, .z = 0 }, .job_token = captured_token }, data);
+
+    try testing.expectEqual(Chunk.State.generated, data.chunk.state);
+    try testing.expectEqual(@as(u8, 0), data.chunk.mesh_attempts);
+    try testing.expectEqual(@as(usize, 1), coordinator.pending_mesh_incoming.items.len);
+    try testing.expectEqual(data.chunk.job_token, coordinator.pending_mesh_incoming.items[0].job_token);
+    try testing.expectEqual(@as(usize, 0), coordinator.pending_upload_incoming.items.len);
+}
+
+test "GPU deferral retains the selected upload without waiting on a storage writer" {
+    const testing = std.testing;
+    const rhi = @import("engine-rhi").rhi;
+    const Device = struct {
+        storage: *ChunkStorage,
+        writes: usize = 0,
+        fn createBuffer(_: *anyopaque, _: usize, _: rhi.BufferUsage) rhi.RhiError!rhi.BufferHandle {
+            return 1;
+        }
+        fn destroyBuffer(_: *anyopaque, _: rhi.BufferHandle) void {}
+        fn updateBuffer(raw: *anyopaque, _: rhi.BufferHandle, _: usize, _: []const u8) rhi.RhiError!void {
+            const self: *@This() = @ptrCast(@alignCast(raw));
+            // Reproduce a writer acquiring the lock after selection but
+            // before queueGpuMesh reports deferral.
+            if (self.writes == 0) self.storage.chunks_mutex.lock();
+            self.writes += 1;
+        }
+    };
+    var storage = ChunkStorage.init(testing.allocator);
+    defer storage.deinitWithoutRHI();
+    var device = Device{ .storage = &storage };
+    var factory: rhi.IResourceFactory.VTable = undefined;
+    factory.createBuffer = Device.createBuffer;
+    factory.destroyBuffer = Device.destroyBuffer;
+    factory.updateBuffer = Device.updateBuffer;
+    const blocks = try world_meshing.GpuBlockBuffer.init(testing.allocator, .{ .factory = .{ .ptr = &device, .vtable = &factory } }, 1);
+    defer blocks.deinit();
+    var mesher: @import("gpu_mesher.zig").GpuMesher = undefined;
+    mesher.allocator = testing.allocator;
+    mesher.mesh_queue = .empty;
+    defer mesher.mesh_queue.deinit(testing.allocator);
+    mesher.available = false;
+    var gpu = GpuAccelerationCoordinator.init(blocks, &mesher);
+    var coordinator = try ChunkQueueCoordinator.init(testing.allocator, &storage, undefined, undefined, undefined, undefined, undefined, 4, &gpu);
+    defer coordinator.deinit();
+    const data = try storage.getOrCreate(0, 0);
+    data.chunk.state = .mesh_ready;
+    coordinator.enqueuePendingUpload(0, 0);
+    coordinator.drainPendingUpload();
+    coordinator.processUploads();
+    try testing.expectEqual(@as(usize, 1), device.writes);
+    storage.chunks_mutex.unlock();
+    try testing.expectEqual(Chunk.State.uploading, data.chunk.state);
+    try testing.expectEqual(@as(u8, 0), data.chunk.mesh_attempts);
+    try testing.expectEqual(data.chunk.job_token, coordinator.upload_queue.ready.peek().?.job_token);
+    try testing.expectEqual(@as(usize, 0), coordinator.pending_upload_incoming.items.len);
+
+    coordinator.processUploads();
+    try testing.expectEqual(Chunk.State.mesh_ready, data.chunk.state);
+    try testing.expectEqual(@as(u8, 1), data.chunk.mesh_attempts);
+    mesher.available = true;
+    coordinator.drainPendingUpload();
+    coordinator.processUploads();
+    try testing.expectEqual(@as(usize, 3), device.writes);
+    try testing.expectEqual(@as(usize, 0), coordinator.upload_queue.count());
+    try testing.expectEqual(@as(usize, 1), mesher.mesh_queue.items.len);
+    try testing.expectEqual(data.chunk.job_token, mesher.mesh_queue.items[0].job_token);
+}
+
+test "pause and upload recovery invalidate submitted GPU results before replacement upload" {
+    const testing = std.testing;
+    const GpuRequest = @import("gpu_mesher.zig").ChunkMeshRequest;
+    var storage = ChunkStorage.init(testing.allocator);
+    defer storage.deinitWithoutRHI();
+    const data = try storage.getOrCreate(0, 0);
+    data.chunk.generated = true;
+    var gpu = GpuAccelerationCoordinator.init(null, null);
+    var coordinator = try ChunkQueueCoordinator.init(testing.allocator, &storage, undefined, undefined, undefined, undefined, undefined, 1, &gpu);
+    defer coordinator.deinit();
+    for ([_]bool{ true, false }) |pause| {
+        data.chunk.state = .uploading;
+        const old = GpuRequest{ .cx = 0, .cz = 0, .gpu_slot = 1, .job_token = data.chunk.job_token };
+        try testing.expect(old.matchesUpload(&data.chunk));
+        if (pause) {
+            coordinator.resetPausedChunks();
+        } else {
+            coordinator.processChunkStates(0, 0, 1, RECOVERY_SCAN_PERIOD);
+            try testing.expectEqual(data.chunk.job_token, coordinator.pending_mesh_incoming.items[0].job_token);
+        }
+        try testing.expectEqual(Chunk.State.generated, data.chunk.state);
+        data.chunk.state = .mesh_ready;
+        coordinator.enqueuePendingUpload(0, 0);
+        coordinator.drainPendingUpload();
+        try testing.expectEqual(Chunk.State.uploading, data.chunk.state);
+        const replacement = GpuRequest{ .cx = 0, .cz = 0, .gpu_slot = 1, .job_token = data.chunk.job_token };
+        try testing.expect(!old.matchesUpload(&data.chunk));
+        try testing.expect(replacement.matchesUpload(&data.chunk));
+    }
 }
 
 test "stale mesh job resets chunk to generated" {
@@ -986,7 +1675,7 @@ test "stale mesh job resets chunk to generated" {
         .atlas = undefined,
         .gen_queue = undefined,
         .mesh_queue = undefined,
-        .upload_queue = try RingBuffer(ChunkKey).init(testing.allocator, 16),
+        .upload_queue = .{ .ready = try RingBuffer(UploadRef).init(testing.allocator, 16) },
         .vertex_allocator = undefined,
         .gpu = &gpu,
         .max_uploads_per_frame = 8,
@@ -1003,6 +1692,117 @@ test "stale mesh job resets chunk to generated" {
     });
 
     try testing.expectEqual(Chunk.State.generated, data.chunk.state);
+}
+
+test "CPU mesh builds allow foreground edits and publish only current inputs" {
+    const testing = std.testing;
+    const DuringBuild = struct {
+        const Change = enum { distant_edit, neighbor_edit, neighbor_light, publish_north, supersede };
+        storage: *ChunkStorage,
+        change: ?Change = null,
+        applied: bool = false,
+
+        // The private mesh makes its first allocation after input capture.
+        // Interleave the edit here without timers or a blocked worker thread.
+        fn alloc(ctx: *anyopaque, len: usize, alignment: std.mem.Alignment, ret_addr: usize) ?[*]u8 {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            if (self.change) |change| {
+                self.change = null;
+                self.apply(change);
+            }
+            return testing.allocator.rawAlloc(len, alignment, ret_addr);
+        }
+
+        fn apply(self: *@This(), change: Change) void {
+            if (!self.storage.lighting_mutex.tryLock()) return;
+            self.storage.lighting_mutex.unlock();
+            if (!self.storage.chunks_mutex.tryLock()) return;
+            self.storage.chunks_mutex.unlock();
+            switch (change) {
+                .distant_edit, .neighbor_edit => {
+                    var mutation = @import("world_mutation.zig").WorldMutationCoordinator.init(self.storage, testing.allocator, null, false);
+                    const cx: i32 = if (change == .distant_edit) 40 else 1;
+                    const edit = mutation.applyBlockMutation(cx * world_core.CHUNK_SIZE_X + 3, 4, 3, .dirt) catch unreachable;
+                    self.applied = edit != null;
+                },
+                .neighbor_light, .publish_north, .supersede => {
+                    self.storage.lighting_mutex.lock();
+                    defer self.storage.lighting_mutex.unlock();
+                    self.storage.chunks_mutex.lock();
+                    defer self.storage.chunks_mutex.unlock();
+                    switch (change) {
+                        .neighbor_light => {
+                            const east = &self.storage.chunks.get(.{ .x = 1, .z = 0 }).?.chunk;
+                            east.setSkyLight(0, 4, 3, 12);
+                            east.markLightChanged();
+                        },
+                        .publish_north => self.storage.chunks.get(.{ .x = 0, .z = -1 }).?.chunk.state = .generated,
+                        .supersede => {
+                            const center = &self.storage.chunks.get(.{ .x = 0, .z = 0 }).?.chunk;
+                            self.storage.renewJobTokenLocked(center);
+                            center.state = .queued_for_mesh;
+                        },
+                        else => unreachable,
+                    }
+                    self.applied = true;
+                },
+            }
+        }
+
+        fn free(_: *anyopaque, memory: []u8, alignment: std.mem.Alignment, ret_addr: usize) void {
+            testing.allocator.rawFree(memory, alignment, ret_addr);
+        }
+    };
+    var during: DuringBuild = .{ .storage = undefined };
+    var storage = ChunkStorage.init(.{ .ptr = &during, .vtable = &.{
+        .alloc = DuringBuild.alloc,
+        .resize = std.mem.Allocator.noResize,
+        .remap = std.mem.Allocator.noRemap,
+        .free = DuringBuild.free,
+    } });
+    defer storage.deinitWithoutRHI();
+    during.storage = &storage;
+    const center = try storage.getOrCreate(0, 0);
+    for ([_]i32{ 0, 1, 40 }) |cx| {
+        const chunk = &(try storage.getOrCreate(cx, 0)).chunk;
+        chunk.generated = true;
+        chunk.state = .generated;
+        chunk.setBlock(3, 4, 3, .stone);
+    }
+    const north = &(try storage.getOrCreate(0, -1)).chunk;
+    north.generated = true;
+    north.state = .generating;
+    var atlas: TextureAtlas = undefined;
+    atlas.tile_mappings = @splat(TextureAtlas.BlockTiles.uniform(7));
+    var gpu = GpuAccelerationCoordinator.init(null, null);
+    var queue = JobQueue.init(testing.allocator);
+    defer queue.deinit();
+    var coordinator = try ChunkQueueCoordinator.init(testing.allocator, &storage, undefined, &atlas, &queue, &queue, undefined, 8, &gpu);
+    defer coordinator.deinit();
+
+    for (std.enums.values(DuringBuild.Change)) |change| {
+        center.chunk.state = .queued_for_mesh;
+        const previous = center.render.mesh.pending_solid;
+        const retries = coordinator.pending_mesh_incoming.items.len;
+        during.change = change;
+        during.applied = false;
+        ChunkQueueCoordinator.processMeshJob(&coordinator, .{
+            .type = .chunk_meshing,
+            .dist_sq = 0,
+            .data = .{ .chunk = .{ .x = 0, .z = 0, .job_token = center.chunk.job_token } },
+        });
+        try testing.expect(during.applied);
+        try testing.expectEqual(@as(usize, 1), coordinator.pending_upload_incoming.items.len);
+        if (change == .distant_edit) {
+            try testing.expectEqual(Chunk.State.mesh_ready, center.chunk.state);
+            try testing.expect(center.render.mesh.pending_solid.?.len > 0);
+        } else {
+            try testing.expectEqual(previous.?.ptr, center.render.mesh.pending_solid.?.ptr);
+            const superseded = change == .supersede;
+            try testing.expectEqual(if (superseded) Chunk.State.queued_for_mesh else Chunk.State.generated, center.chunk.state);
+            try testing.expectEqual(retries + @intFromBool(!superseded), coordinator.pending_mesh_incoming.items.len);
+        }
+    }
 }
 
 test "runtime edits enqueue dirty renderable chunks immediately" {
@@ -1023,7 +1823,7 @@ test "runtime edits enqueue dirty renderable chunks immediately" {
         .atlas = undefined,
         .gen_queue = undefined,
         .mesh_queue = undefined,
-        .upload_queue = try RingBuffer(ChunkKey).init(testing.allocator, 16),
+        .upload_queue = .{ .ready = try RingBuffer(UploadRef).init(testing.allocator, 16) },
         .vertex_allocator = undefined,
         .gpu = &gpu,
         .max_uploads_per_frame = 8,

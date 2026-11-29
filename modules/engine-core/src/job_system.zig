@@ -191,6 +191,17 @@ pub const JobQueue = struct {
     pub fn tryPush(self: *JobQueue, job: Job) !bool {
         self.mutex.lock();
         defer self.mutex.unlock();
+        return self.pushLocked(job);
+    }
+
+    /// A frame with deferrable work need not wait for worker reprioritization.
+    pub fn tryPushUncontended(self: *JobQueue, job: Job) !bool {
+        if (!self.mutex.tryLock()) return false;
+        defer self.mutex.unlock();
+        return self.pushLocked(job);
+    }
+
+    fn pushLocked(self: *JobQueue, job: Job) !bool {
         if (self.stopped or self.paused) return false;
         try self.jobs.push(self.allocator, job);
         self.cond.signal();

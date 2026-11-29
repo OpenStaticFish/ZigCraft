@@ -614,13 +614,12 @@ pub const World = struct {
         self.pauseGeneration();
 
         self.rhi.query().waitIdle();
+        self.streamer.deinit();
 
         if (self.save_manager) |sm| {
             self.saveAllModifiedChunks();
             sm.deinit();
         }
-
-        self.streamer.deinit();
 
         // Storage must be deinitialized before renderer because it uses the renderer's vertex_allocator
         // to free mesh buffers.
@@ -666,10 +665,13 @@ pub const World = struct {
     fn enqueueModifiedChunks(self: *World, sm: *SaveManager) std.ArrayListUnmanaged(ChunkKey) {
         var dirty_keys = std.ArrayListUnmanaged(ChunkKey).empty;
 
+        self.storage.lighting_mutex.lockShared();
+        defer self.storage.lighting_mutex.unlockShared();
         self.storage.chunks_mutex.lock();
         var iter = self.storage.iteratorUnsafe();
         while (iter.next()) |entry| {
             const chunk = &entry.value_ptr.*.chunk;
+            if (!chunk.state.isPublished()) continue;
             if (chunk.modified and chunk.generated) {
                 dirty_keys.append(self.allocator, entry.key_ptr.*) catch |err| {
                     log.log.err("Failed to track dirty chunk ({}, {}) for save: {}", .{ entry.key_ptr.*.x, entry.key_ptr.*.z, err });
@@ -778,7 +780,12 @@ pub const World = struct {
     pub fn getDebugLightInfo(self: *World, world_x: i32, world_y: i32, world_z: i32) ?DebugLightInfo {
         if (world_y < 0 or world_y >= CHUNK_SIZE_Y) return null;
         const cp = worldToChunk(world_x, world_z);
-        const data = self.getChunk(cp.chunk_x, cp.chunk_z) orelse return null;
+        self.storage.lighting_mutex.lockShared();
+        defer self.storage.lighting_mutex.unlockShared();
+        self.storage.chunks_mutex.lockShared();
+        defer self.storage.chunks_mutex.unlockShared();
+        const data = self.storage.chunks.get(.{ .x = cp.chunk_x, .z = cp.chunk_z }) orelse return null;
+        if (!data.chunk.state.isPublished() or !data.chunk.generated) return null;
         const local = worldToLocal(world_x, world_z);
         const light = data.chunk.getLight(local.x, @intCast(world_y), local.z);
         return .{
@@ -807,8 +814,7 @@ pub const World = struct {
         _ = self.map_mutation_revision.fetchAdd(1, .release);
         self.streamer.enqueueMutationLighting(&self.mutation, result) catch |err| {
             log.log.warn("Failed to enqueue block lighting update, applying synchronously: {}", .{err});
-            try self.mutation.updateLighting(result);
-            self.streamer.requestDirtyRemesh(result.chunk_x, result.chunk_z);
+            try self.streamer.finishMutationLighting(&self.mutation, result);
         };
     }
 

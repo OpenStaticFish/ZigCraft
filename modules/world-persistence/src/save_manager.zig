@@ -184,7 +184,7 @@ pub const SaveManager = struct {
             .light = chunk.light,
             .biomes = chunk.biomes,
             .heightmap = chunk.heightmap,
-            .lighting_valid = chunk.lighting_valid,
+            .lighting_valid = chunk.hasCurrentLighting(),
         };
 
         self.queue_mutex.lock();
@@ -212,6 +212,21 @@ pub const SaveManager = struct {
     }
 
     pub fn loadChunk(self: *SaveManager, cx: i32, cz: i32, out_chunk: *Chunk) LoadResult {
+        const result = self.loadChunkPayload(cx, cz, out_chunk);
+        if (result == .success or result == .success_relight_required) {
+            out_chunk.chunk_x = cx;
+            out_chunk.chunk_z = cz;
+        }
+        return result;
+    }
+
+    /// The resident chunk was initialized with its storage key before the
+    /// generation job was queued. Load only its worker-owned payload.
+    pub fn loadResidentChunk(self: *SaveManager, resident: *Chunk) LoadResult {
+        return self.loadChunkPayload(resident.chunk_x, resident.chunk_z, resident);
+    }
+
+    fn loadChunkPayload(self: *SaveManager, cx: i32, cz: i32, out_chunk: *Chunk) LoadResult {
         const rx: i32 = @divFloor(cx, 32);
         const rz: i32 = @divFloor(cz, 32);
 
@@ -238,13 +253,11 @@ pub const SaveManager = struct {
         self.region_cache_mutex.unlock();
         defer self.allocator.free(data);
 
-        chunk_serializer.deserializeChunk(data, out_chunk) catch |err| {
+        _ = chunk_serializer.deserializeChunkPayload(data, out_chunk, .{ .x = cx, .z = cz }) catch |err| {
             log.log.err("Failed to deserialize chunk ({}, {}): {}", .{ cx, cz, err });
             return .corrupt_data;
         };
 
-        out_chunk.chunk_x = cx;
-        out_chunk.chunk_z = cz;
         out_chunk.generated = true;
 
         if (!out_chunk.lighting_valid) {

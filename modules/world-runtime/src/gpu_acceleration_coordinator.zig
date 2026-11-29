@@ -48,17 +48,17 @@ pub const GpuAccelerationCoordinator = struct {
 
         if (new_force_cpu == self.force_cpu_meshing) return;
 
+        storage.chunks_mutex.lock();
+        defer storage.chunks_mutex.unlock();
         self.force_cpu_meshing = new_force_cpu;
         if (!new_force_cpu) return;
 
         log.log.warn("FORCE_CPU_MESHING: GPU mesher disabled at runtime, resetting mesh-ready/uploading chunks for CPU re-mesh", .{});
-        storage.chunks_mutex.lock();
-        defer storage.chunks_mutex.unlock();
-
         var reset_iter = storage.iteratorUnsafe();
         while (reset_iter.next()) |entry| {
             const chunk = &entry.value_ptr.*.chunk;
             if (chunk.state == .mesh_ready or chunk.state == .uploading) {
+                storage.renewJobTokenLocked(chunk);
                 chunk.state = .generated;
             }
         }
@@ -68,10 +68,10 @@ pub const GpuAccelerationCoordinator = struct {
         return self.isGpuMeshingEnabled();
     }
 
-    /// Queues GPU meshing and updates the chunk state for success or CPU retry.
-    /// Caller must uphold the main-thread upload invariant documented by ChunkQueueCoordinator.
-    pub fn queueGpuMesh(self: *GpuAccelerationCoordinator, data: *ChunkData) QueueResult {
-        if (data.chunk.force_cpu_mesh) return .unavailable;
+    /// Submit on the main thread using the captured token. The queue
+    /// coordinator owns publication of all chunk state transitions.
+    pub fn queueGpuMesh(self: *GpuAccelerationCoordinator, data: *const ChunkData, job_token: u32, force_cpu_mesh: bool) QueueResult {
+        if (force_cpu_mesh) return .unavailable;
         if (!self.isGpuMeshingEnabled()) return .unavailable;
         const buf = self.gpu_block_buffer orelse return .unavailable;
         const mesher = self.gpu_mesher.?;
@@ -81,7 +81,6 @@ pub const GpuAccelerationCoordinator = struct {
         else
             buf.allocate(data.chunk.chunk_x, data.chunk.chunk_z) catch |err| {
                 log.log.err("GpuBlockBuffer allocation failed for chunk ({}, {}): {}", .{ data.chunk.chunk_x, data.chunk.chunk_z, err });
-                data.chunk.state = .mesh_ready;
                 return .deferred;
             };
 
@@ -89,17 +88,10 @@ pub const GpuAccelerationCoordinator = struct {
         buf.upload(slot, blocks_slice) catch |upload_err| {
             log.log.err("GpuBlockBuffer upload failed for chunk ({}, {}): {}", .{ data.chunk.chunk_x, data.chunk.chunk_z, upload_err });
             buf.free(slot);
-            data.chunk.state = .mesh_ready;
             return .deferred;
         };
 
-        if (mesher.queueMesh(data.chunk.chunk_x, data.chunk.chunk_z, slot, data.chunk.job_token)) {
-            data.chunk.state = .uploading;
-            return .queued;
-        } else {
-            data.chunk.state = .mesh_ready;
-            return .deferred;
-        }
+        return if (mesher.queueMesh(data.chunk.chunk_x, data.chunk.chunk_z, slot, job_token)) .queued else .deferred;
     }
 
     pub fn freeChunk(self: *GpuAccelerationCoordinator, cx: i32, cz: i32) void {
