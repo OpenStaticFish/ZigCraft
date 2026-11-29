@@ -66,3 +66,12 @@
 - Branch from and target PRs to `dev`; do not push directly to `dev` unless explicitly requested. Branch prefixes are `feature/`, `bug/`, `hotfix/`, and `ci/`.
 - PR titles and commits use conventional types: `feat`, `fix`, `refactor`, `test`, `docs`, `ci`, `chore`, `perf`, `build`, `style`, or `revert`.
 - Every non-merge PR commit needs a DCO trailer; create commits with `git commit -s`.
+
+## Default workflow for issue fixes
+
+This repository delegates authority to agents to complete issue-fix requests such as “Fix issue #123” through a merged PR. This standing authorization applies only to the requested fix and is subject to higher-priority instructions and permissions. Honor any explicit instruction to stop earlier; otherwise, proceed without asking separately to commit, push, open the PR, or merge it.
+
+1. Read the issue and its acceptance criteria. Create a topic branch from `dev` using the branch conventions above, and implement a focused fix. Run the relevant tests, lint, and type checks, following the verification guidance above and the CI workflows relevant to the change.
+2. Commit only the scoped changes with `git commit -s` and a conventional commit message. Push the topic branch and open a PR against `dev`, the repository's default branch, with a conventional title. Reference the issue with `Fixes #123` if the PR fully resolves it; otherwise, link the issue without a closing keyword. Summarize the changes and report which checks ran and their results.
+3. Follow CI and review feedback on the PR, including the OpenCode review gate when applicable. Address feedback, fix failures caused by the change, push updates, and recheck the latest revision. Once all required checks and approvals are satisfied and the standing authorization above still applies, squash and merge through the PR. Never bypass branch protection, required checks, or required reviews.
+4. Confirm that GitHub reports the PR as merged, then report the PR link and verification results. If permissions, an external approval, or another blocker prevents completion, report exactly what's pending and who needs to act.
