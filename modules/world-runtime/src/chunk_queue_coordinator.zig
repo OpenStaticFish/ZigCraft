@@ -162,10 +162,13 @@ pub const ChunkQueueCoordinator = struct {
     }
 
     pub fn requestRelightRetry(self: *ChunkQueueCoordinator, key: ChunkKey) void {
+        self.storage.lighting_mutex.lock();
+        defer self.storage.lighting_mutex.unlock();
         self.storage.chunks_mutex.lock();
         defer self.storage.chunks_mutex.unlock();
         const data = self.storage.chunks.get(key) orelse return;
         if (!data.chunk.state.isPublished()) return;
+        if (data.chunk.lighting_valid) self.storage.lighting_epoch +%= 1;
         data.chunk.relight_pending = true;
         data.chunk.lighting_valid = false;
         data.chunk.modified = true;

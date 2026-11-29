@@ -320,17 +320,9 @@ pub const WorldStreamer = struct {
                 const data = try self.storage.getOrCreate(cx, cz);
                 if (data.chunk.generated) continue;
 
-                data.chunk.state = .generating;
-                self.generator.generate(&data.chunk, null) catch |err| {
+                generateWarmupChunk(self.generator, &data.chunk) catch |err| {
                     log.log.warn("STARTUP_WARMUP_GEN_FAILED: ({},{}) {}", .{ cx, cz, err });
-                    data.chunk.state = .missing;
-                    continue;
                 };
-                if (!data.chunk.generated) {
-                    data.chunk.state = .missing;
-                    continue;
-                }
-                data.chunk.state = .generated;
             }
         }
 
@@ -760,6 +752,48 @@ pub const WorldStreamer = struct {
         };
     }
 };
+
+fn generateWarmupChunk(generator: Generator, chunk: *Chunk) !void {
+    chunk.state = .generating;
+    errdefer {
+        chunk.generated = false;
+        chunk.lighting_valid = false;
+        chunk.state = .missing;
+    }
+    try generator.generate(chunk, null);
+    chunk.lighting_valid = chunk.generated;
+    chunk.state = if (chunk.generated) .generated else .missing;
+}
+
+test "startup-generated exterior light survives a runtime relight" {
+    const testing = std.testing;
+    var storage = ChunkStorage.init(testing.allocator);
+    defer storage.deinitWithoutRHI();
+    const source = &(try storage.getOrCreate(0, 0)).chunk;
+    const generator = try @import("world-worldgen").createGeneratorById("flat", 0, testing.allocator);
+    defer generator.deinit(testing.allocator);
+    try generateWarmupChunk(generator, source);
+    try testing.expect(source.state == .generated and source.lighting_valid);
+
+    const receiver = &(try storage.getOrCreate(1, 0)).chunk;
+    const edited = &(try storage.getOrCreate(2, 0)).chunk;
+    for ([_]*Chunk{ receiver, edited }) |chunk| {
+        chunk.fill(.stone);
+        chunk.state = .generated;
+        chunk.generated = true;
+    }
+    const y = world_core.CHUNK_SIZE_Y - 2;
+    receiver.setBlock(0, y, 4, .air);
+    const revision = source.light_revision.load(.acquire);
+    const before = try testing.allocator.dupe(world_core.PackedLight, &source.light);
+    defer testing.allocator.free(before);
+    var mutation = WorldMutationCoordinator.init(&storage, testing.allocator, null, false);
+    const edit = (try mutation.applyBlockMutation(2 * world_core.CHUNK_SIZE_X + 4, 4, 4, .torch)).?;
+    try mutation.updateLighting(edit);
+    try testing.expectEqual(@as(u4, world_core.MAX_LIGHT - 1), receiver.getSkyLight(0, y, 4));
+    try testing.expectEqual(revision, source.light_revision.load(.acquire));
+    try testing.expectEqualSlices(world_core.PackedLight, before, &source.light);
+}
 
 const MutationLightingJob = struct {
     allocator: std.mem.Allocator,
