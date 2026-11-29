@@ -27,7 +27,7 @@ the expected text from the configured model.
 
 PR review reads the current PR diff from GitHub and posts its review and merge
 gate on the reviewed SHA. The model runs from the trusted `dev` checkout. PR
-code, including labeled visual captures, never runs on the proxy runner.
+code never runs on the proxy runner.
 
 Optional jobs use the existing repository variables (literal `true` to enable):
 
@@ -37,7 +37,6 @@ Optional jobs use the existing repository variables (literal `true` to enable):
 | `OPENCODE_V2_SLASH_ENABLED` | Respond to maintainer `/oc` and `/opencode` commands in issue or PR conversations |
 | `OPENCODE_AUDIT_ENABLED` | Audit a module on dispatch or Mondays at 06:00 UTC |
 | `OPENCODE_TEST_WRITER_ENABLED` | Propose tests on dispatch or Tuesdays at 04:00 UTC |
-| `OPENCODE_VISUAL_ENABLED` | Inspect the captured image or diagnose failure on dispatch or daily at 04:43 UTC |
 
 Generated tests are built off the tailnet. The repository's `OPENCODE_PAT` is
 used to publish test and slash-command edit PRs so those PRs trigger ordinary CI; the model does not
