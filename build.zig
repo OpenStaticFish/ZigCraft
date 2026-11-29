@@ -839,6 +839,8 @@ fn defineBuildSteps(
 
     const test_integration_step = b.step("test-integration", "Run integration smoke test");
     const run_integration_tests = addRunArtifact(b, exe_integration_tests);
+    // Exercise the caster-coverage launch override in the offscreen world test.
+    if (opts.skip_present) run_integration_tests.setEnvironmentVariable("ZIGCRAFT_DEBUG_SHADER", "3");
     run_integration_tests.stdio_limit = .unlimited;
     run_integration_tests.step.dependOn(&shader_cmd.step);
     test_integration_step.dependOn(&run_integration_tests.step);

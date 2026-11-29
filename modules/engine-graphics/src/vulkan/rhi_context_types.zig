@@ -137,6 +137,12 @@ const RenderOptions = struct {
     msaa_samples: u8 = 1,
     debug_shadows_active: bool = false,
     shadow_debug_channel: u32 = 0,
+    shader_debug_override: u32 = 0,
+
+    pub fn terrainDebugChannel(self: RenderOptions) u32 {
+        if (self.shader_debug_override != 0) return self.shader_debug_override;
+        return if (self.debug_shadows_active) self.shadow_debug_channel else 0;
+    }
 };
 
 const DrawState = struct {

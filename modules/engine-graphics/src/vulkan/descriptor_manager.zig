@@ -9,26 +9,26 @@ const Mat4 = @import("engine-math").Mat4;
 pub const ShadowUniforms = @import("shadow_uniforms.zig").ShadowUniforms;
 const Utils = @import("utils.zig");
 
-const GlobalUniforms = extern struct {
-    view_proj: Mat4,
-    view_proj_prev: Mat4,
-    cam_pos: [4]f32,
-    sun_dir: [4]f32,
-    sun_color: [4]f32,
-    fog_color: [4]f32,
-    reserved0: [4]f32,
-    params: [4]f32,
-    lighting: [4]f32,
-    render_flags: [4]f32,
-    shadow_params: [4]f32,
-    pbr_params: [4]f32,
-    volumetric_params: [4]f32,
-    viewport_size: [4]f32,
-    lpv_params: [4]f32,
-    lpv_origin: [4]f32,
-};
-
 pub const DescriptorManager = struct {
+    pub const GlobalUniforms = extern struct {
+        view_proj: Mat4,
+        view_proj_prev: Mat4,
+        cam_pos: [4]f32,
+        sun_dir: [4]f32,
+        sun_color: [4]f32,
+        fog_color: [4]f32,
+        reserved0: [4]f32,
+        params: [4]f32,
+        lighting: [4]f32,
+        render_flags: [4]f32,
+        shadow_params: [4]f32,
+        pbr_params: [4]f32,
+        volumetric_params: [4]f32,
+        viewport_size: [4]f32,
+        lpv_params: [4]f32,
+        lpv_origin: [4]f32,
+    };
+
     allocator: std.mem.Allocator,
     vulkan_device: *const VulkanDevice,
     resource_manager: *ResourceManager,

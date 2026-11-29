@@ -6,7 +6,7 @@ const fs = @import("fs");
 const rhi = @import("engine-rhi");
 const VulkanContext = @import("engine-graphics").VulkanContext;
 
-const Frame = enum { native, reduced_reset, reduced_motion, reduced_flat };
+const Frame = enum { native, reduced_reset, reduced_motion, reduced_flat, zero_threshold };
 
 fn clearRect(cmd: c.VkCommandBuffer, attachment: u32, x: u32, y: u32, width: u32, height: u32, value: f32) void {
     const clear = c.VkClearAttachment{
@@ -28,7 +28,7 @@ fn drawPattern(cmd: c.VkCommandBuffer, extent: c.VkExtent2D, frame: Frame) void 
     clearRect(cmd, 0, 0, 0, w / 2, h / 2, 0);
     // One source texel per stripe. At 75% scale the last display pixel
     // needs edge clamping, and the penultimate one needs bilinear filtering.
-    const edge: f32 = if (frame == .native or frame == .reduced_motion) 2 else 0;
+    const edge: f32 = if (frame == .native or frame == .reduced_motion or frame == .zero_threshold) 2 else 0;
     const neighbor: f32 = if (frame == .reduced_flat) 0 else 2 - edge;
     clearRect(cmd, 0, w - 2, 0, 1, h, neighbor);
     clearRect(cmd, 0, w - 1, 0, 1, h, edge);
@@ -45,7 +45,7 @@ fn drawPattern(cmd: c.VkCommandBuffer, extent: c.VkExtent2D, frame: Frame) void 
     }
 }
 
-fn expectPixels(path: []const u8, display: c.VkExtent2D, frame: Frame) !void {
+fn expectPixels(path: []const u8, display: c.VkExtent2D, frame: Frame, stationary_reference: *?u8) !void {
     const png = try fs.cwd().readFileAlloc(path, testing.allocator, 4 * @as(usize, display.width) * display.height + 4096);
     defer testing.allocator.free(png);
     var width: c_int = 0;
@@ -90,6 +90,7 @@ fn expectPixels(path: []const u8, display: c.VkExtent2D, frame: Frame) !void {
             // The right edge blends the previous black with current white.
             // The bottom row has nonzero velocity and must reject that history.
             try testing.expect(right > dark + 8 and right < bright - 8);
+            stationary_reference.* = right;
             try testing.expectEqual(bright, bottom);
             try testing.expectEqual(bright, corner);
             const displaced = pixels[(h * 5 / 8) * w + w - 1];
@@ -102,6 +103,12 @@ fn expectPixels(path: []const u8, display: c.VkExtent2D, frame: Frame) !void {
             try testing.expectEqual(dark, right);
             try testing.expectEqual(dark, bottom);
             try testing.expectEqual(dark, corner);
+        },
+        .zero_threshold => {
+            // The same black-to-white transition as reduced_motion: exactly
+            // zero velocity keeps the full blend, one moving texel rejects it.
+            try testing.expectEqual(stationary_reference.*.?, right);
+            try testing.expectEqual(bright, bottom);
         },
     }
 }
@@ -127,7 +134,8 @@ pub fn check(gpu: *rhi.RHI, vk: *VulkanContext) !void {
     const render = gpu.renderContext();
     const display = vk.swapchain.getExtent();
 
-    for ([_]Frame{ .native, .reduced_reset, .reduced_motion, .reduced_flat }) |frame| {
+    var stationary_reference: ?u8 = null;
+    for ([_]Frame{ .native, .reduced_reset, .reduced_motion, .reduced_flat, .zero_threshold }) |frame| {
         try testing.expect(try render.beginFrame());
         errdefer render.abortFrame();
         const extent = vk.dynamic_resolution.getRenderExtent();
@@ -141,6 +149,9 @@ pub fn check(gpu: *rhi.RHI, vk: *VulkanContext) !void {
             clearRect(cmd, 1, 0, extent.height - 1, extent.width, 1, 0.5);
             const velocity = 6.0 / @as(f32, @floatFromInt(extent.width));
             clearRect(cmd, 1, extent.width - 1, extent.height / 2, 1, extent.height / 4, velocity);
+        } else if (frame == .zero_threshold) {
+            options.setTAAVelocityRejection(0);
+            clearRect(cmd, 1, 0, extent.height - 1, extent.width, 1, 1.0 / @as(f32, @floatFromInt(extent.width)));
         }
         render.endGPass();
         if (frame == .native) options.setDynamicResolution(true, 0.75, 0.75, 60);
@@ -151,6 +162,6 @@ pub fn check(gpu: *rhi.RHI, vk: *VulkanContext) !void {
         try testing.expect(vk.taa.ran_this_frame);
         try testing.expect(gpu.screenshot().captureFrame(path));
         try render.endFrame();
-        try expectPixels(path, display, frame);
+        try expectPixels(path, display, frame, &stationary_reference);
     }
 }

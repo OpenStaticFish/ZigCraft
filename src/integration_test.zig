@@ -436,7 +436,10 @@ test "smoke test: launch, generate, render, exit" {
 
     const graphics = @import("engine-graphics");
     const vulkan: *graphics.VulkanContext = @ptrCast(@alignCast(app.render_system.rhi.ptr));
+    const launch_channel = vulkan.options.shader_debug_override;
     if (build_options.skip_present) {
+        try testing.expectEqual(@as(u32, 3), launch_channel);
+        vulkan.options.shader_debug_override = 0;
         var device = try graphics.VulkanDevice.init(test_allocator, app.window_manager.window);
         {
             defer device.deinit();
@@ -519,9 +522,15 @@ test "smoke test: launch, generate, render, exit" {
         defer world_screen.context = original_context;
         world_screen.context.benchmark_runner = &benchmark;
         world_screen.context.build_config.auto_world = "overworld";
-        for (0..3) |phase| {
+        defer vulkan.options.shader_debug_override = 0;
+        for (0..4) |phase| {
             benchmark.warmup_ready = phase > 0;
             settings.debug_shadow_caster_coverage = phase == 2;
+            // Last frame: no UI diagnostic, zero shadow strength, only the
+            // channel captured from the launch environment requests cascades.
+            const env_coverage = phase == 3;
+            vulkan.options.shader_debug_override = if (env_coverage) launch_channel else 0;
+            const frame_slot = vulkan.frames.current_frame;
             const submission = vulkan.runtime.frame_index;
             try app.runSingleFrame();
             try testing.expect(world.isStartupBusy());
@@ -532,7 +541,12 @@ test "smoke test: launch, generate, render, exit" {
                 }
             } else return error.MissingFinalTiming;
             try testing.expectEqual(benchmark.warmup_ready, gpu.sky_pass_ms > 0);
-            for (gpu.shadow_pass_ms) |ms| try testing.expectEqual(settings.debug_shadow_caster_coverage, ms > 0);
+            for (gpu.shadow_pass_ms) |ms| try testing.expectEqual(settings.debug_shadow_caster_coverage or env_coverage, ms > 0);
+            if (env_coverage) {
+                const uniforms: *const @TypeOf(vulkan.descriptors).GlobalUniforms = @ptrCast(@alignCast(vulkan.descriptors.global_ubos_mapped[frame_slot].?));
+                try testing.expectEqual(@as(f32, 0), uniforms.shadow_params[2]);
+                try testing.expectEqual([2]f32{ 1, 3 }, uniforms.viewport_size[2..4].*);
+            }
         }
     }
 

@@ -94,6 +94,7 @@ pub fn createRHI(
 
     ctx.options.wireframe_enabled = false;
     ctx.options.textures_enabled = true;
+    ctx.options.shader_debug_override = std.math.cast(u32, @import("engine-core").envInt("ZIGCRAFT_DEBUG_SHADER", 0)) orelse 0;
     ctx.options.vsync_enabled = true;
     ctx.options.present_mode = c.VK_PRESENT_MODE_FIFO_KHR;
 

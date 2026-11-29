@@ -550,6 +550,7 @@ const MockContext = struct {
         .setTexturesEnabled = undefined,
         .setDebugShadowView = undefined,
         .setShadowDebugChannel = undefined,
+        .getTerrainDebugChannel = undefined,
         .setVSync = undefined,
         .setAnisotropicFiltering = undefined,
         .setVolumetricDensity = undefined,

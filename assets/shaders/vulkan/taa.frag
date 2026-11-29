@@ -52,7 +52,7 @@ void main() {
     // Motion vectors are in normalized scene coordinates, independent of scale.
     vec2 velocity = texelFetch(uVelocity, pixel, 0).rg;
     float speed = length(velocity);
-    if (speed > taa.velocity_rejection || taa.velocity_rejection == 0.0) {
+    if (speed > taa.velocity_rejection) {
         outColor = vec4(current, 1.0);
         return;
     }
@@ -92,7 +92,9 @@ void main() {
     vec3 clamped_history = yCoCgToRgb(clamped_ycocg);
 
     float blend = taa.blend_factor;
-    blend *= clamp(1.0 - speed / taa.velocity_rejection, 0.2, 1.0);
+    if (speed > 0.0) {
+        blend *= clamp(1.0 - speed / taa.velocity_rejection, 0.2, 1.0);
+    }
 
     vec3 result = mix(current, clamped_history, blend);
     outColor = vec4(result, 1.0);

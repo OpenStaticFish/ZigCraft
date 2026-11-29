@@ -399,8 +399,11 @@ pub const WorldScreen = struct {
         const ssao_enabled = built_params.ssao_enabled;
         // Safe mode disables both receivers, but shadow diagnostics can still
         // request the maps. Only render the cascades if this frame consumes them.
+        const channel = rhi.options().getTerrainDebugChannel();
+        const shader_uses_shadow_maps = channel >= @intFromEnum(settings_data.ShadowDebugChannel.shadow_factor) and
+            channel <= @intFromEnum(settings_data.ShadowDebugChannel.seam_diagnostics);
         const needs_shadow_maps = frame_params.shadow.strength > 0 or frame_params.volumetric_enabled or
-            settings_data.anyShadowMapDebugActive(ctx.settings) or ctx.settings.shadow_probe_enabled or
+            shader_uses_shadow_maps or settings_data.anyShadowMapDebugActive(ctx.settings) or ctx.settings.shadow_probe_enabled or
             ctx.build_config.shadow_test_scene;
 
         const skip_world_render = render_system.getSafeRenderMode();

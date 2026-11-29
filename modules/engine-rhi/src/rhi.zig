@@ -1429,6 +1429,7 @@ pub const IRenderQualityOptions = struct {
         setTexturesEnabled: *const fn (ctx: *anyopaque, enabled: bool) void,
         setDebugShadowView: *const fn (ctx: *anyopaque, enabled: bool) void,
         setShadowDebugChannel: *const fn (ctx: *anyopaque, channel: u32) void,
+        getTerrainDebugChannel: *const fn (ctx: *anyopaque) u32,
         setVSync: *const fn (ctx: *anyopaque, enabled: bool) void,
         setAnisotropicFiltering: *const fn (ctx: *anyopaque, level: u8) void,
         setVolumetricDensity: *const fn (ctx: *anyopaque, density: f32) void,
@@ -1468,6 +1469,10 @@ pub const IRenderQualityOptions = struct {
     /// The setting affects later frames or later commands according to backend state lifetime. Must be called from the render thread that owns the backend context.
     pub fn setShadowDebugChannel(self: IRenderQualityOptions, channel: u32) void {
         self.vtable.setShadowDebugChannel(self.ptr, channel);
+    }
+    /// The channel uploaded to terrain shaders, including diagnostic overrides; zero means off.
+    pub fn getTerrainDebugChannel(self: IRenderQualityOptions) u32 {
+        return self.vtable.getTerrainDebugChannel(self.ptr);
     }
     /// Sets v sync on the active graphics backend.
     /// The setting affects later frames or later commands according to backend state lifetime. Must be called from the render thread that owns the backend context.

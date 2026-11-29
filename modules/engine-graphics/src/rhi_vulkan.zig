@@ -550,6 +550,11 @@ fn setShadowDebugChannel(ctx_ptr: *anyopaque, channel: u32) void {
     state_control.setShadowDebugChannel(ctx, channel);
 }
 
+fn getTerrainDebugChannel(ctx_ptr: *anyopaque) u32 {
+    const ctx: *VulkanContext = @ptrCast(@alignCast(ctx_ptr));
+    return ctx.options.terrainDebugChannel();
+}
+
 fn setVSync(ctx_ptr: *anyopaque, enabled: bool) void {
     const ctx: *VulkanContext = @ptrCast(@alignCast(ctx_ptr));
     state_control.setVSync(ctx, enabled);
@@ -1404,6 +1409,7 @@ const VULKAN_RENDER_QUALITY_OPTIONS_VTABLE = rhi.IRenderQualityOptions.VTable{
     .setTexturesEnabled = setTexturesEnabled,
     .setDebugShadowView = setDebugShadowView,
     .setShadowDebugChannel = setShadowDebugChannel,
+    .getTerrainDebugChannel = getTerrainDebugChannel,
     .setVSync = setVSync,
     .setAnisotropicFiltering = setAnisotropicFiltering,
     .setVolumetricDensity = setVolumetricDensity,
