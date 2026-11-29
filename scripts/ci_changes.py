@@ -9,7 +9,7 @@ from fnmatch import fnmatchcase
 # the full game suite until it has been classified explicitly.
 REPO_ONLY = (
     "docs/*.md",
-    "docs/assets/budget.json", "docs/benchmarks/*.json", "docs/visual-test/golden/*",
+    "docs/assets/budget.json", "docs/benchmarks/*.json",
     ".github/workflows/*", ".github/actions/load-prompt/*", ".github/prompts/*",
     ".github/opencode/*", ".github/PULL_REQUEST_TEMPLATE/*", ".github/*.md",
     ".github/actionlint.yaml", ".github/CODEOWNERS", ".github/dependabot.yml",
@@ -24,7 +24,7 @@ REPO_ONLY = (
     "scripts/check_existing_test_prs.sh",
     "scripts/test_ci_diff.rb",
     "scripts/test_ci_changes.py", "scripts/test_build_gates.rb", "scripts/codebase_report.sh",
-    "scripts/compare_visual_golden.sh", "scripts/configure*git_identity.sh",
+    "scripts/configure*git_identity.sh",
     "scripts/ensure_label.sh", "scripts/github_actions_common.sh",
     "scripts/process_textures.sh", "scripts/select_*_module.sh",
     "scripts/setup-hooks.sh", "scripts/stale_branch_cleanup.sh",
