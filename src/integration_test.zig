@@ -1023,8 +1023,12 @@ test "end-to-end edited terrain survives save reload" {
     var reloaded_world = initStorageOnlyPersistenceWorld(allocator);
     defer deinitStorageOnlyPersistenceWorld(&reloaded_world);
     reloaded_world.save_manager = try SaveManager.init(allocator, save_path, "edit-persistence", 923, "integration");
-    var reloaded_chunk = world_core.Chunk.init(0, 0);
+    // Standalone loads still set the destination identity. Streamed resident
+    // loads use the existing storage key and never rewrite it.
+    var reloaded_chunk = world_core.Chunk.init(-17, 23);
     const load_result = reloaded_world.loadChunkFromSave(0, 0, &reloaded_chunk);
     try testing.expect(load_result == .success or load_result == .success_relight_required);
+    try testing.expectEqual(@as(i32, 0), reloaded_chunk.chunk_x);
+    try testing.expectEqual(@as(i32, 0), reloaded_chunk.chunk_z);
     try testing.expectEqual(world_core.BlockType.grass, reloaded_chunk.getBlock(0, 96, 0));
 }

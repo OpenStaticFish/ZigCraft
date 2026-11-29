@@ -57,9 +57,12 @@ pub const Chunk = struct {
     force_cpu_mesh: bool = false,
     generated: bool = false,
     modified: bool = false,
-    /// Persisted with chunk format v3; v2 chunks are treated as stale lighting.
+    /// The last completed light field is initialized and can supply boundary light.
     lighting_valid: bool = false,
-    /// A failed runtime edit needs a full relight before its light is current.
+    /// One bit per edit origin in this chunk's 3x3 neighborhood. The last
+    /// completed field is not current for persistence until all edits are covered.
+    pending_light_edits: std.StaticBitSet(9) = .initEmpty(),
+    /// Membership in the retry queue (independent of save validity).
     relight_pending: bool = false,
     relight_next: ?*Chunk = null,
     pin_count: std.atomic.Value(u32),
@@ -138,6 +141,24 @@ pub const Chunk = struct {
     /// Marks a completed lighting batch as mesh-relevant.
     pub fn markLightChanged(self: *Chunk) void {
         _ = self.light_revision.fetchAdd(1, .release);
+    }
+
+    pub fn hasCurrentLighting(self: *const Chunk) bool {
+        return self.lighting_valid and self.pending_light_edits.count() == 0;
+    }
+
+    pub fn hasPendingOwnLightEdit(self: *const Chunk) bool {
+        return self.pending_light_edits.isSet(4);
+    }
+
+    /// Caller holds the lighting lock. A validity transition needs another
+    /// save even if propagation ultimately changes no light bytes.
+    pub fn setLightEditPending(self: *Chunk, origin_x: i32, origin_z: i32, pending: bool) void {
+        const dx: usize = @intCast(origin_x - self.chunk_x + 1);
+        const dz: usize = @intCast(origin_z - self.chunk_z + 1);
+        const was_current = self.hasCurrentLighting();
+        self.pending_light_edits.setValue(dz * 3 + dx, pending);
+        if (self.hasCurrentLighting() != was_current) self.modified = true;
     }
 
     /// Reads packed sky/block light at chunk-local coordinates.

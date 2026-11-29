@@ -625,18 +625,17 @@ pub const WorldStreamer = struct {
         var cursor = self.unload_discovery_cursor orelse return;
         // Drain the bounded backlog before discovering another batch.
         if (self.unload_candidates.items.len != 0 or self.unload_job.state.load(.acquire) != .idle) return;
-        self.unload_job.stale_retries_left = UnloadJob.max_candidates;
         const discovery_budget = 64;
         try self.unload_candidates.ensureTotalCapacity(self.allocator, discovery_budget);
-        self.storage.chunks_mutex.lockShared();
+        if (!self.storage.chunks_mutex.tryLockShared()) return;
         defer self.storage.chunks_mutex.unlockShared();
+        self.unload_job.stale_retries_left = UnloadJob.max_candidates;
         const resident = self.storage.resident.items;
         const end = @min(resident.len, cursor + discovery_budget);
         while (cursor < end) : (cursor += 1) {
-            const chunk = &resident[cursor].chunk;
-            const key = ChunkKey{ .x = chunk.chunk_x, .z = chunk.chunk_z };
-            if (outsideUnloadRange(key, center, unload_dist_sq) and canUnloadChunk(chunk)) {
-                self.unload_candidates.appendAssumeCapacity(key);
+            const entry = resident[cursor];
+            if (outsideUnloadRange(entry.key, center, unload_dist_sq) and canUnloadChunk(&entry.data.chunk)) {
+                self.unload_candidates.appendAssumeCapacity(entry.key);
             }
         }
         self.unload_discovery_cursor = if (cursor < resident.len) cursor else null;
@@ -1234,6 +1233,15 @@ test "eviction clears cached corner light without losing an independent exterior
 
     for (100..170) |x| _ = try storage.getOrCreate(@intCast(x), 0);
     streamer.unload_discovery_cursor = 0;
+    streamer.unload_job.stale_retries_left = 0;
+    {
+        storage.chunks_mutex.lock();
+        defer storage.chunks_mutex.unlock();
+        try streamer.discoverUnloadCandidates(origin, 0);
+        try testing.expectEqual(@as(?usize, 0), streamer.unload_discovery_cursor);
+        try testing.expectEqual(@as(usize, 0), streamer.unload_job.stale_retries_left);
+        try testing.expectEqual(@as(usize, 0), streamer.unload_candidates.items.len);
+    }
     try streamer.discoverUnloadCandidates(.{ .x = 0, .z = 0 }, 0);
     try testing.expectEqual(@as(?usize, 64), streamer.unload_discovery_cursor);
     try testing.expectEqual(@as(usize, 63), streamer.unload_candidates.items.len);
@@ -1505,6 +1513,76 @@ test "queued edit relight requests an exterior mesh without rewriting its light"
     try testing.expectEqualSlices(world_core.PackedLight, light, &exterior.light);
 }
 
+test "saving a queued seam edit requires relight until its worker finishes" {
+    const testing = std.testing;
+    const fs = @import("fs");
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path: [fs.max_path_bytes]u8 = undefined;
+    const saves = try SaveManager.init(testing.allocator, try (fs.Dir{ .inner = tmp.dir }).realpath(".", &path), "queued-seam", 0, "flat");
+    defer saves.deinit();
+
+    // Drive the normal edit and save paths without starting the mesh pool.
+    var world: @import("world.zig").World = undefined;
+    world.allocator = testing.allocator;
+    world.storage = ChunkStorage.init(testing.allocator);
+    defer world.storage.deinitWithoutRHI();
+    world.save_manager = saves;
+    world.map_mutation_revision = .init(0);
+    world.mutation = WorldMutationCoordinator.init(&world.storage, testing.allocator, null, false);
+    var queue = JobQueue.init(testing.allocator);
+    defer queue.deinit();
+    var streamer: WorldStreamer = undefined;
+    world.streamer = &streamer;
+    streamer.mesh_queue = &queue;
+    streamer.canceled_lighting = .{};
+    streamer.gpu_acceleration = GpuAccelerationCoordinator.init(null, null);
+    streamer.queue_coordinator = try ChunkQueueCoordinator.init(testing.allocator, &world.storage, undefined, undefined, undefined, &queue, undefined, 1, &streamer.gpu_acceleration);
+    defer streamer.queue_coordinator.deinit();
+    defer streamer.canceled_lighting.drain(false);
+    defer queue.stop();
+
+    const seam_x = world_core.CHUNK_SIZE_X - 1;
+    const center = &(try world.storage.getOrCreate(0, 0)).chunk;
+    const east = &(try world.storage.getOrCreate(1, 0)).chunk;
+    for ([_]*Chunk{ center, east }) |chunk| {
+        chunk.fill(.stone);
+        chunk.generated = true;
+        chunk.state = .generated;
+    }
+    center.setBlock(seam_x - 1, 4, 4, .torch);
+    east.setBlock(0, 4, 4, .air);
+    var lighting = @import("lighting_engine.zig").WorldLightingEngine.init(&world.storage, testing.allocator);
+    try lighting.recomputeArea(0, 0, seam_x, 4);
+    world.saveAllModifiedChunks();
+    try world.setBlock(seam_x, 4, 4, .air);
+    try testing.expectEqual(@as(usize, 1), queue.count());
+
+    saves.last_auto_save_ms = 0;
+    world.checkAutoSave();
+    var loaded = Chunk.init(0, 0);
+    try testing.expectEqual(.success_relight_required, world.loadChunkFromSave(0, 0, &loaded));
+    try testing.expectEqual(world_core.BlockType.air, loaded.getBlock(seam_x, 4, 4));
+    try testing.expectEqual(.success_relight_required, world.loadChunkFromSave(1, 0, &loaded));
+
+    const job = queue.pop().?.data.generic;
+    job.process_fn(job.context);
+    world.saveAllModifiedChunks();
+    try testing.expectEqual(.success, world.loadChunkFromSave(0, 0, &loaded));
+    try testing.expect(loaded.getBlockLight(seam_x, 4, 4) > 0);
+    try testing.expectEqual(.success, world.loadChunkFromSave(1, 0, &loaded));
+    try testing.expect(loaded.getBlockLight(0, 4, 4) > 0);
+
+    // Shutdown discards a queued job instead of arranging another frame.
+    try world.setBlock(seam_x, 4, 4, .stone);
+    queue.stop();
+    streamer.canceled_lighting.drain(false);
+    world.saveAllModifiedChunks();
+    try testing.expectEqual(.success_relight_required, world.loadChunkFromSave(0, 0, &loaded));
+    try testing.expectEqual(world_core.BlockType.stone, loaded.getBlock(seam_x, 4, 4));
+    try testing.expectEqual(.success_relight_required, world.loadChunkFromSave(1, 0, &loaded));
+}
+
 test "interrupted incremental lighting rolls back and retries on the mesh queue" {
     const testing = std.testing;
     const Lighting = @import("lighting_engine.zig").WorldLightingEngine;
@@ -1561,7 +1639,7 @@ test "interrupted incremental lighting rolls back and retries on the mesh queue"
     try testing.expectError(error.OutOfMemory, updateAndScheduleMutationLighting(&coordinator, &mutation, result));
     try testing.expectEqual(@as(u4, 0), chunk.getSkyLight(4, top, 4));
     try testing.expectEqual(@as(u4, 0), chunk.getSkyLight(4, 0, 4));
-    try testing.expect(chunk.relight_pending and !chunk.lighting_valid);
+    try testing.expect(chunk.relight_pending and !chunk.hasCurrentLighting() and !east.hasCurrentLighting());
     try testing.expectEqual(revision, chunk.light_revision.load(.acquire));
     try testing.expectEqual(east_revision, east.light_revision.load(.acquire));
     try testing.expectEqual(@as(u4, 0), east.getSkyLight(0, 4, 4));
@@ -1574,7 +1652,7 @@ test "interrupted incremental lighting rolls back and retries on the mesh queue"
     defer canceled.drain(false);
     defer queue.stop();
     try runQueuedRelightRetry(&queue, &canceled, &coordinator);
-    try testing.expect(!chunk.relight_pending and chunk.lighting_valid);
+    try testing.expect(!chunk.relight_pending and chunk.hasCurrentLighting() and east.hasCurrentLighting());
     try testing.expectEqualSlices(world_core.PackedLight, &reference.light, &chunk.light);
     try testing.expectEqualSlices(world_core.PackedLight, &reference_east.light, &east.light);
 }
@@ -1672,10 +1750,12 @@ test "two canceled edits stay resident until each seam relight finishes" {
     // An unload boundary can now separate either edited chunk from the
     // center. The one whose retry is still pending must remain resident.
     try testing.expect(canUnloadChunk(left) != canUnloadChunk(right));
+    try testing.expect(!center.hasCurrentLighting());
     if (!left.relight_pending) try testing.expectEqual(@as(u4, 0), center.getBlockLight(0, 4, 4));
     if (!right.relight_pending) try testing.expectEqual(@as(u4, 0), center.getBlockLight(seam_x, 4, 4));
     try runQueuedRelightRetry(&queue, &canceled, &coordinator);
     try testing.expect(canUnloadChunk(left) and canUnloadChunk(right));
+    try testing.expect(center.hasCurrentLighting());
     try testing.expectEqual(@as(u4, 0), center.getBlockLight(0, 4, 4));
     try testing.expectEqual(@as(u4, 0), center.getBlockLight(seam_x, 4, 4));
 }

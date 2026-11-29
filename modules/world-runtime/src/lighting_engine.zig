@@ -110,6 +110,11 @@ pub const WorldLightingEngine = struct {
         return .{ .storage = storage, .allocator = allocator };
     }
 
+    /// Called with both locks held, before the edited blocks can be saved.
+    pub fn beginBlockEditLocked(storage: *ChunkStorage, cx: i32, cz: i32, local_x: u32, local_z: u32) void {
+        setEditWindowPendingLocked(storage, cx, cz, editReach(local_x, CHUNK_SIZE_X), editReach(local_z, CHUNK_SIZE_Z), true);
+    }
+
     /// The generation worker holds lighting_mutex through publication. Saved
     /// light can refer to sources edited while this chunk was absent, so rebuild
     /// it and its neighbors from blocks before exposing it as boundary input.
@@ -141,10 +146,11 @@ pub const WorldLightingEngine = struct {
         try seedResidentSeams(&component, arriving, self.allocator, &sky_queue, &rgb_queue);
         try spreadSkylight(&component, self.allocator, &sky_queue);
         try spreadBlockLight(&component, self.allocator, &rgb_queue);
+        inheritPendingEdits(arriving, &component);
         var meshes: RelightMeshes = .{};
         if (sky_queue.items.len != 0 or rgb_queue.items.len != 0) {
             self.storage.lighting_epoch +%= 1;
-            self.publishIncrementalLighting(cx, cz, sky_queue.items, rgb_queue.items, &meshes);
+            self.publishIncrementalLighting(.arrival, cx, cz, sky_queue.items, rgb_queue.items, &meshes);
         }
         return meshes;
     }
@@ -212,13 +218,8 @@ pub const WorldLightingEngine = struct {
         }
         self.storage.lighting_epoch +%= 1;
 
-        const reach = MAX_LIGHT - 1;
-        const x: i32 = @intCast(local_x);
-        const z: i32 = @intCast(local_z);
-        const min_dx = @divFloor(x - reach, CHUNK_SIZE_X);
-        const max_dx = @divFloor(x + reach, CHUNK_SIZE_X);
-        const min_dz = @divFloor(z - reach, CHUNK_SIZE_Z);
-        const max_dz = @divFloor(z + reach, CHUNK_SIZE_Z);
+        const dx = editReach(local_x, CHUNK_SIZE_X);
+        const dz = editReach(local_z, CHUNK_SIZE_Z);
 
         var component = ComponentChunks.init(self.allocator);
         defer component.deinit();
@@ -227,7 +228,7 @@ pub const WorldLightingEngine = struct {
             while (chunks.next()) |chunk| chunk.*.unpin();
         }
 
-        if (!try self.pinLoadedArea(&component, center_cx, center_cz, min_dx, max_dx, min_dz, max_dz, null, true)) return;
+        if (!try self.pinLoadedArea(&component, center_cx, center_cz, dx.min, dx.max, dz.min, dz.max, null, true)) return;
 
         var sky_queue = std.ArrayListUnmanaged(SkyNode).empty;
         defer sky_queue.deinit(self.allocator);
@@ -239,10 +240,10 @@ pub const WorldLightingEngine = struct {
         try seedLightFromNeighbors(&component, self.allocator, &sky_queue, &rgb_queue, center_cx, center_cz, local_x, local_y, local_z);
         try spreadSkylight(&component, self.allocator, &sky_queue);
         try spreadBlockLight(&component, self.allocator, &rgb_queue);
-        self.publishIncrementalLighting(center_cx, center_cz, sky_queue.items, rgb_queue.items, meshes);
+        self.publishIncrementalLighting(.edit, center_cx, center_cz, sky_queue.items, rgb_queue.items, meshes);
     }
 
-    fn publishIncrementalLighting(self: *WorldLightingEngine, center_cx: i32, center_cz: i32, sky: []const SkyNode, rgb: []const RgbNode, meshes: *RelightMeshes) void {
+    fn publishIncrementalLighting(self: *WorldLightingEngine, cause: enum { edit, arrival }, center_cx: i32, center_cz: i32, sky: []const SkyNode, rgb: []const RgbNode, meshes: *RelightMeshes) void {
         // Chunk dimensions exceed the propagation reach, so writes are
         // limited to the 3x3 window even when its mesh dependencies are not.
         var changes = [_]IncrementalChange{.{}} ** 9;
@@ -260,6 +261,12 @@ pub const WorldLightingEngine = struct {
         }
         self.storage.chunks_mutex.lock();
         defer self.storage.chunks_mutex.unlock();
+        if (cause == .edit) {
+            // Newly published neighbors can conservatively inherit the edit
+            // even outside its reach. The successful pass covers those too.
+            const neighborhood = ChunkRange{ .min = -1, .max = 1 };
+            setEditWindowPendingLocked(self.storage, center_cx, center_cz, neighborhood, neighborhood, false);
+        }
         for (changes) |change| {
             const chunk = change.chunk orelse continue;
             chunk.dirty = true;
@@ -380,12 +387,16 @@ pub const WorldLightingEngine = struct {
             return error.RelightInputsChanged;
         }
         self.storage.lighting_epoch +%= 1;
+        if (arriving) |arrival| inheritPendingEdits(arrival.chunk, &component);
         entries = component.iterator();
         while (entries.next()) |entry| {
             const chunk = entry.value_ptr.*;
             const updated = staged.get(entry.key_ptr.*).?;
             const was_valid = chunk.lighting_valid;
             if (!local_arrival or chunk == arriving.?.chunk) chunk.lighting_valid = true;
+            // A full rebuild covers all outstanding edits originating at its
+            // center, including later edits in the validated block snapshot.
+            if (arriving == null) chunk.setLightEditPending(center_cx, center_cz, false);
             if (!was_valid and (arriving == null or chunk == arriving.?.chunk)) chunk.modified = true;
             if (std.mem.eql(u8, std.mem.asBytes(&chunk.light), std.mem.asBytes(&updated.light))) {
                 continue;
@@ -474,6 +485,38 @@ fn canPinForLighting(chunk: *const Chunk, arriving: ?Arrival) bool {
 }
 
 const ComponentChunks = std.AutoHashMap(ChunkKey, *Chunk);
+
+const ChunkRange = struct { min: i32, max: i32 };
+
+fn editReach(local: u32, chunk_size: i32) ChunkRange {
+    const coord: i32 = @intCast(local);
+    const reach = MAX_LIGHT - 1;
+    return .{ .min = @divFloor(coord - reach, chunk_size), .max = @divFloor(coord + reach, chunk_size) };
+}
+
+fn setEditWindowPendingLocked(storage: *ChunkStorage, cx: i32, cz: i32, xs: ChunkRange, zs: ChunkRange, pending: bool) void {
+    var dz = zs.min;
+    while (dz <= zs.max) : (dz += 1) {
+        var dx = xs.min;
+        while (dx <= xs.max) : (dx += 1) {
+            const data = storage.chunks.get(.{ .x = cx + dx, .z = cz + dz }) orelse continue;
+            if (canPinForLighting(&data.chunk, null)) data.chunk.setLightEditPending(cx, cz, pending);
+        }
+    }
+}
+
+/// A worker-owned arrival wasn't resident when neighboring edits invalidated
+/// their windows. Keep its save marker stale until those windows are repaired.
+fn inheritPendingEdits(arriving: *Chunk, component: *const ComponentChunks) void {
+    var chunks = component.valueIterator();
+    while (chunks.next()) |ptr| {
+        const origin = ptr.*;
+        if (origin != arriving and origin.hasPendingOwnLightEdit()) {
+            arriving.setLightEditPending(origin.chunk_x, origin.chunk_z, true);
+        }
+    }
+}
+
 const SkyNode = struct { chunk: *Chunk, x: u8, y: u16, z: u8, light: u4, previous: u4 };
 const RgbNode = struct { chunk: *Chunk, x: u8, y: u16, z: u8, light: PackedLight, previous: PackedLight };
 const LoadedStep = struct { cx: i32, cz: i32, x: u32, y: u32, z: u32, chunk: *Chunk };

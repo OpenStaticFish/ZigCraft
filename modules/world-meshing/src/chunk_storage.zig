@@ -67,9 +67,10 @@ pub const ChunkData = struct {
 
 pub const ChunkStorage = struct {
     const CHUNK_POOL_CAPACITY = 256;
+    const ResidentEntry = struct { key: ChunkKey, data: *ChunkData };
 
     chunks: std.HashMap(ChunkKey, *ChunkData, ChunkKeyContext, 80),
-    resident: std.ArrayListUnmanaged(*ChunkData) = .empty,
+    resident: std.ArrayListUnmanaged(ResidentEntry) = .empty,
     free_list: std.ArrayListUnmanaged(*ChunkData),
     chunks_mutex: sync.RwLock,
     /// Serializes light/block writes against mesh and save readers.
@@ -209,7 +210,7 @@ pub const ChunkStorage = struct {
         try self.resident.ensureUnusedCapacity(self.allocator, 1);
         const data = try self.createChunkDataUnlocked(key.x, key.z);
         data.resident_index = self.resident.items.len;
-        self.resident.appendAssumeCapacity(data);
+        self.resident.appendAssumeCapacity(.{ .key = key, .data = data });
         self.chunks.putAssumeCapacityNoClobber(key, data);
         return data;
     }
@@ -259,7 +260,7 @@ pub const ChunkStorage = struct {
         const entry = self.chunks.fetchRemove(key) orelse return null;
         const index = entry.value.resident_index;
         _ = self.resident.swapRemove(index);
-        if (index < self.resident.items.len) self.resident.items[index].resident_index = index;
+        if (index < self.resident.items.len) self.resident.items[index].data.resident_index = index;
         self.markMapSurfaceChanged();
         return entry.value;
     }

@@ -61,16 +61,24 @@ pub const WorldMutationCoordinator = struct {
         const cp = worldToChunk(world_x, world_z);
         const local = worldToLocal(world_x, world_z);
         const local_y: u32 = @intCast(world_y);
-        const data, const old_block = edit: {
+        const data, const lighting_update = edit: {
             self.storage.chunks_mutex.lock();
             defer self.storage.chunks_mutex.unlock();
             const data = self.storage.chunks.get(.{ .x = cp.chunk_x, .z = cp.chunk_z }) orelse return null;
             if (!data.chunk.state.isPublished() or !data.chunk.generated) return null;
             const old = data.chunk.getBlock(local.x, local_y, local.z);
             if (old == block) return null;
+            var update = lightingUpdate(old, block);
+            if (update != .none) {
+                // An additive pass covers one opening, not an earlier queued
+                // edit in this chunk. A full rebuild covers both.
+                if (data.chunk.hasPendingOwnLightEdit()) update = .recompute;
+                WorldLightingEngine.beginBlockEditLocked(self.storage, cp.chunk_x, cp.chunk_z, local.x, local.z);
+                self.storage.lighting_epoch +%= 1;
+            }
             data.chunk.setBlock(local.x, local_y, local.z, block);
             self.invalidateNeighborsLocked(cp.chunk_x, cp.chunk_z, local.x, local.z);
-            break :edit .{ data, old };
+            break :edit .{ data, update };
         };
 
         if (self.gpu_mesher_active) {
@@ -80,18 +88,6 @@ pub const WorldMutationCoordinator = struct {
                 };
             }
         }
-
-        const old_def = block_registry.getBlockDefinition(old_block);
-        const new_def = block_registry.getBlockDefinition(block);
-        const old_emission = old_def.getLightEmissionLevel();
-        const new_emission = new_def.getLightEmissionLevel();
-        const lighting_update: MutationResult.LightingUpdate = if (block == .air and old_def.isOpaque() and old_emission == 0)
-            .removal
-        else if (old_emission != new_emission or old_def.isOpaque() != new_def.isOpaque() or block_registry.lightAttenuation(old_block) != block_registry.lightAttenuation(block))
-            .recompute
-        else
-            .none;
-        if (lighting_update != .none) self.storage.lighting_epoch +%= 1;
 
         return .{
             .chunk_data = data,
@@ -103,6 +99,15 @@ pub const WorldMutationCoordinator = struct {
             .lighting_update = lighting_update,
             .lighting_epoch = self.storage.lighting_epoch,
         };
+    }
+
+    fn lightingUpdate(old: BlockType, new: BlockType) MutationResult.LightingUpdate {
+        const old_def = block_registry.getBlockDefinition(old);
+        const new_def = block_registry.getBlockDefinition(new);
+        if (new == .air and old_def.isOpaque() and old_def.getLightEmissionLevel() == 0) return .removal;
+        if (!std.mem.eql(u4, &old_def.light_emission, &new_def.light_emission) or old_def.isOpaque() != new_def.isOpaque() or
+            block_registry.lightAttenuation(old) != block_registry.lightAttenuation(new)) return .recompute;
+        return .none;
     }
 
     pub fn updateLighting(self: *WorldMutationCoordinator, result: MutationResult) !void {
@@ -446,10 +451,72 @@ test "WorldMutationCoordinator overlapping rebuild cannot swallow a queued tunne
     const rebuild = (try mutation.applyBlockMutation(4, 4, 4, .torch)).?;
     const removal = (try mutation.applyBlockMutation(CHUNK_SIZE_X + obstruction, 4, 4, .air)).?;
     try mutation.updateLighting(rebuild);
+    try testing.expect(!storage.get(1, 0).?.chunk.hasCurrentLighting());
+    try testing.expect(!storage.get(2, 0).?.chunk.hasCurrentLighting());
     try testing.expect(storage.get(1, 0).?.chunk.getBlockLight(CHUNK_SIZE_X - 1, 4, 4) > 0);
     try testing.expectEqual(@as(u4, 0), storage.get(2, 0).?.chunk.getBlockLight(0, 4, 4));
     try mutation.updateLighting(removal);
+    try testing.expect(storage.get(1, 0).?.chunk.hasCurrentLighting());
+    try testing.expect(storage.get(2, 0).?.chunk.hasCurrentLighting());
     try expectLightingMatches(&reference, &storage);
+}
+
+test "WorldMutationCoordinator newer opening covers a queued emitter color change in the same chunk" {
+    const testing = std.testing;
+    var storage = ChunkStorage.init(testing.allocator);
+    defer storage.deinitWithoutRHI();
+    const center = try addSolidLightingChunk(&storage, 0);
+    const east = try addSolidLightingChunk(&storage, 1);
+    const seam_x = CHUNK_SIZE_X - 1;
+    center.setBlock(seam_x, 4, 4, .torch);
+    center.setBlock(seam_x - 1, 4, 8, .torch);
+    east.setBlock(0, 4, 4, .air);
+    east.setBlock(0, 4, 8, .air);
+    var lighting = WorldLightingEngine.init(&storage, testing.allocator);
+    try lighting.recomputeArea(0, 0, seam_x, 4);
+    const old_blue = east.getLight(0, 4, 4).getBlockLightB();
+
+    var mutation = WorldMutationCoordinator.init(&storage, testing.allocator, null, false);
+    const earlier = (try mutation.applyBlockMutation(seam_x, 4, 4, .lava)).?;
+    try testing.expect(!center.hasCurrentLighting() and !east.hasCurrentLighting());
+    const later = (try mutation.applyBlockMutation(seam_x, 4, 8, .air)).?;
+    try mutation.updateLighting(later);
+    try testing.expect(center.hasCurrentLighting() and east.hasCurrentLighting());
+    try testing.expect(east.getLight(0, 4, 4).getBlockLightB() < old_blue);
+    try testing.expect(east.getBlockLight(0, 4, 8) > 0);
+    try mutation.updateLighting(earlier);
+    try testing.expect(center.hasCurrentLighting() and east.hasCurrentLighting());
+}
+
+test "WorldMutationCoordinator arrival beside a queued source removal stays stale until repaired" {
+    const testing = std.testing;
+    for ([_]bool{ true, false }) |fresh| {
+        var storage = ChunkStorage.init(testing.allocator);
+        defer storage.deinitWithoutRHI();
+        const center = try addSolidLightingChunk(&storage, 0);
+        const seam_x = CHUNK_SIZE_X - 1;
+        center.setBlock(seam_x, 4, 4, .torch);
+        var lighting = WorldLightingEngine.init(&storage, testing.allocator);
+        try lighting.recomputeArea(0, 0, seam_x, 4);
+        var mutation = WorldMutationCoordinator.init(&storage, testing.allocator, null, false);
+        const edit = (try mutation.applyBlockMutation(seam_x, 4, 4, .air)).?;
+
+        const east = try addSolidLightingChunk(&storage, 1);
+        east.setBlock(0, 4, 4, .air);
+        east.state = .generating;
+        east.lighting_valid = true;
+        {
+            storage.lighting_mutex.lock();
+            defer storage.lighting_mutex.unlock();
+            const meshes = if (fresh) try lighting.reconcileFreshArrivalLocked(east, east.job_token) else try lighting.reconcileChunkArrivalLocked(east, east.job_token);
+            try testing.expect(meshes != null);
+            east.state = .generated;
+        }
+        try testing.expect(!east.hasCurrentLighting());
+        try mutation.updateLighting(edit);
+        try testing.expect(east.hasCurrentLighting());
+        try testing.expectEqual(@as(u4, 0), east.getBlockLight(0, 4, 4));
+    }
 }
 
 test "WorldMutationCoordinator invalidates a mesh just beyond positive skylight reach" {

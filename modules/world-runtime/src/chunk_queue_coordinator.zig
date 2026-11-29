@@ -204,10 +204,7 @@ pub const ChunkQueueCoordinator = struct {
         const data = self.storage.chunks.get(key) orelse return;
         const chunk = &data.chunk;
         if (!chunk.state.isPublished() or chunk.relight_pending) return;
-        if (chunk.lighting_valid) self.storage.lighting_epoch +%= 1;
         chunk.relight_pending = true;
-        chunk.lighting_valid = false;
-        chunk.modified = true;
         chunk.pin();
         if (self.relight_retry_tail) |tail| {
             tail.relight_next = chunk;
@@ -799,7 +796,7 @@ pub const ChunkQueueCoordinator = struct {
         {
             const load_result = blk: {
                 const sm = self.save_manager orelse break :blk LoadResult.not_found;
-                break :blk sm.loadChunk(cx, cz, &chunk_data.chunk);
+                break :blk sm.loadResidentChunk(&chunk_data.chunk);
             };
 
             const generated_new = load_result != .success and load_result != .success_relight_required;
