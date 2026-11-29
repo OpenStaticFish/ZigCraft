@@ -1,0 +1,157 @@
+import json
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+BOT = "github-actions[bot]"
+
+
+class VisualTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.temp = Path(directory.name)
+        self.env = {
+            **os.environ,
+            "PATH": f"{self.temp}:{os.environ['PATH']}",
+            "RUNNER_TEMP": directory.name,
+        }
+
+    def stub(self, name, contents):
+        path = self.temp / name
+        path.write_text("#!/usr/bin/env bash\nset -euo pipefail\n" + contents)
+        path.chmod(0o700)
+
+    def run_script(self, script, *args, **env):
+        return subprocess.run(
+            ["bash", f"scripts/{script}", *args], cwd=ROOT, env=self.env | env,
+            text=True, capture_output=True, check=False,
+        )
+
+
+class PublisherTests(VisualTests):
+    def setUp(self):
+        super().setUp()
+        self.evidence = self.temp / "visual-evidence"
+        self.evidence.mkdir()
+        (self.evidence / "comparison.log").write_text("comparison log excerpt\n")
+        self.stub("opencode-ci", """
+            [[ "$MODEL_AVAILABLE" == true ]] || exit 1
+            cat > "$RUNNER_TEMP/model-input"
+            printf '%s\\n' '@someone diagnosis'
+        """)
+        self.stub("gh", """
+            case "$2 $3" in
+                'repos/{owner}/{repo} --jq') echo dev ;;
+                'repos/{owner}/{repo}/git/ref/heads/dev --jq') echo "$GITHUB_SHA" ;;
+                'repos/{owner}/{repo}/collaborators/tester/permission --jq') echo write ;;
+                '--method GET') cat "$RUNNER_TEMP/issues" ;;
+                '--paginate repos/OpenStaticFish/ZigCraft/issues/'*'/comments?per_page=100')
+                    cat "$RUNNER_TEMP/comments" ;;
+                'create --repo') printf 'create\\n'; cat "${!#}" ;;
+                'comment '*) printf 'comment on %s\\n' "$3"; cat "${!#}" ;;
+                *) exit 1 ;;
+            esac
+        """)
+        self.issues = []
+        self.comments = []
+
+    def publish(self, run, sha, failure_class="black-golden", artifact_attempt=1,
+                publisher_attempt=1, model_available=True):
+        (self.evidence / "failure-class.txt").write_text(f"{failure_class}\n")
+        for name, records in (("issues", self.issues), ("comments", self.comments)):
+            # Emit successive REST pages to exercise the same pagination as gh.
+            (self.temp / name).write_text("[]\n" + "\n".join(json.dumps([record]) for record in records))
+        result = self.run_script(
+            "opencode_visual.sh", CAPTURE_RESULT="failure",
+            GITHUB_EVENT_NAME="schedule", GITHUB_REPOSITORY="OpenStaticFish/ZigCraft",
+            GITHUB_REF="refs/heads/dev", GITHUB_SERVER_URL="https://github.com",
+            GITHUB_ACTOR="tester", GITHUB_TRIGGERING_ACTOR="tester", GITHUB_SHA=sha,
+            GITHUB_RUN_ID=str(run), GITHUB_RUN_ATTEMPT=str(publisher_attempt),
+            VISUAL_ARTIFACT=f"visual-evidence-{run}-{artifact_attempt}",
+            MODEL_AVAILABLE=str(model_available).lower(),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def test_trackers_across_shas_classes_replays_and_closure(self):
+        first = self.publish(10, "first-sha")
+        action, body = first.split("\n", 1)
+        self.assertEqual(action, "create")
+        self.assertIn("<!-- visual-test-class: black-golden -->", body)
+        self.assertIn("<!-- visual-test-evidence: visual-evidence-10-1 -->", body)
+        self.assertIn("    ＠someone diagnosis", body)
+        self.assertIn("comparison log excerpt", (self.temp / "model-input").read_text())
+        tracker = {"number": 42, "state": "open", "comments": 0, "body": body}
+        self.issues.append(tracker)
+
+        second = self.publish(11, "second-sha", artifact_attempt=2, publisher_attempt=2)
+        action, comment = second.split("\n", 1)
+        self.assertEqual(action, "comment on 42")
+        self.assertIn("second-sha", comment)
+        self.assertIn("/runs/11/attempts/2", comment)
+        self.assertNotIn("visual-test-class", comment)
+        tracker["comments"] = 1
+        self.comments.append({"id": 99, "user": {"login": BOT}, "body": comment})
+
+        other_class = self.publish(12, "second-sha", "rmse-mismatch")
+        self.assertTrue(other_class.startswith("create\n<!-- visual-test-class: rmse-mismatch -->"))
+        self.assertEqual(self.publish(
+            11, "second-sha", artifact_attempt=2, publisher_attempt=3, model_available=False
+        ), "")
+        self.assertEqual(self.publish(10, "first-sha", model_available=False), "")
+
+        tracker["state"] = "closed"
+        self.assertEqual(self.publish(
+            11, "second-sha", artifact_attempt=2, publisher_attempt=3, model_available=False
+        ), "")
+        self.assertEqual(self.publish(10, "first-sha", model_available=False), "")
+        self.assertTrue(self.publish(13, "second-sha").startswith("create\n"))
+        self.assertTrue(self.publish(11, "second-sha", artifact_attempt=4, publisher_attempt=4).startswith("create\n"))
+
+
+class ComparisonTests(VisualTests):
+    def test_only_valid_above_threshold_rmse_is_a_mismatch(self):
+        self.stub("magick", """
+            case "$1" in
+                golden.png) echo "$GOLDEN_MEAN" ;;
+                actual.png) echo "$ACTUAL_MEAN" ;;
+                compare) echo "$METRIC" >&2; exit "$COMPARE_STATUS" ;;
+                *) exit 2 ;;
+            esac
+        """)
+        for name in ("golden.png", "actual.png"):
+            (self.temp / name).write_text("image fixture")
+        output = self.temp / "step-output"
+        for golden, actual, metric, compare_status, exit_code, failure_class in [
+            ("0.5", "0.5", "0 (0)", "0", 0, ""),
+            ("0.5", "0.5", "0.01 (1.5e-02)", "1", 0, ""),
+            ("0.5", "0.5", "1000 (0.01501)", "1", 1, "rmse-mismatch"),
+            ("0.5", "0.5", "cannot compare images (0.2)", "1", 2, ""),
+            ("0.5", "0.5", "1000 (0.02)", "2", 2, ""),
+            ("0.5", "0.5", "1000 (1.1)", "1", 2, ""),
+            ("0.0001", "0.5", "", "2", 1, "black-golden"),
+            ("0.5", "0", "", "2", 1, "black-actual"),
+            ("", "0.5", "", "2", 2, ""),
+        ]:
+            with self.subTest(golden=golden, actual=actual, metric=metric, status=compare_status):
+                output.write_text("")
+                result = subprocess.run(
+                    ["bash", str(ROOT / "scripts/compare_visual_golden.sh"), "actual.png", "golden.png"],
+                    cwd=self.temp, text=True, capture_output=True, check=False,
+                    env=self.env | {
+                        "GITHUB_OUTPUT": str(output), "VISUAL_DIFF_RMSE_TOLERANCE": "0.015",
+                        "GOLDEN_MEAN": golden, "ACTUAL_MEAN": actual, "METRIC": metric,
+                        "COMPARE_STATUS": compare_status,
+                    },
+                )
+                self.assertEqual(result.returncode, exit_code, result.stderr)
+                self.assertEqual(output.read_text(), f"failure_class={failure_class}\n" if failure_class else "")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -12,7 +12,8 @@ permissions: {}
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Let the trusted publisher finish its lookup and write before another run starts.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   prepare:
@@ -32,10 +33,13 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-devenv
+        id: devenv
       - uses: ./.github/actions/start-weston
+        id: weston
         with:
           log-file: ${{ runner.temp }}/visual-evidence/weston.log
       - uses: ./.github/actions/setup-lavapipe
+        id: lavapipe
 
       - name: Capture menu screenshot
         id: capture
@@ -61,16 +65,39 @@ jobs:
         env:
           VISUAL_DIFF_RMSE_TOLERANCE: "0.015"
       - name: Stop headless Wayland compositor
+        id: cleanup
         if: always()
         uses: ./.github/actions/stop-weston
       - name: Record capture and comparison outcomes
         if: ${{ !cancelled() }}
         env:
+          DEVENV_SETUP: ${{ steps.devenv.outcome }}
+          WESTON_SETUP: ${{ steps.weston.outcome }}
+          LAVAPIPE_SETUP: ${{ steps.lavapipe.outcome }}
           CAPTURE: ${{ steps.capture.outcome }}
           COMPARISON: ${{ steps.compare.outcome }}
+          COMPARISON_FAILURE: ${{ steps.compare.outputs.failure_class }}
+          CLEANUP: ${{ steps.cleanup.outcome }}
         run: |
-          printf 'Menu capture: %s\nGolden comparison: %s\n' "$CAPTURE" "$COMPARISON" \
-            > "$RUNNER_TEMP/visual-evidence/outcomes.txt"
+          evidence="$RUNNER_TEMP/visual-evidence"
+          if [[ "$CAPTURE" == failure ]]; then
+            failure_class=capture-failed
+          elif [[ "$CAPTURE" != success ]]; then
+            failure_class=setup-error
+          elif [[ "$COMPARISON" != success ]]; then
+            failure_class=${COMPARISON_FAILURE:-comparison-error}
+          elif [[ "$CLEANUP" == failure ]]; then
+            failure_class=cleanup-error
+          else
+            failure_class=none
+          fi
+          printf '%s\n' "$failure_class" > "$evidence/failure-class.txt"
+          {
+            printf 'Devenv setup: %s\nWeston setup: %s\nLavapipe setup: %s\n' \
+              "$DEVENV_SETUP" "$WESTON_SETUP" "$LAVAPIPE_SETUP"
+            printf 'Menu capture: %s\nGolden comparison: %s\nWeston cleanup: %s\nFailure class: %s\n' \
+              "$CAPTURE" "$COMPARISON" "$CLEANUP" "$failure_class"
+          } > "$evidence/outcomes.txt"
       - name: Upload visual evidence
         id: upload
         if: ${{ !cancelled() }}
