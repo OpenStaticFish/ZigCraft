@@ -111,25 +111,17 @@ pub const WorldMutationCoordinator = struct {
     }
 
     fn invalidateNeighborsLocked(self: *WorldMutationCoordinator, cx: i32, cz: i32, local_x: u32, local_z: u32) void {
-        if (local_x == 0) {
-            if (self.storage.chunks.get(.{ .x = cx - 1, .z = cz })) |neighbor| {
-                neighbor.chunk.dirty = true;
-            }
-        }
-        if (local_x == CHUNK_SIZE_X - 1) {
-            if (self.storage.chunks.get(.{ .x = cx + 1, .z = cz })) |neighbor| {
-                neighbor.chunk.dirty = true;
-            }
-        }
-        if (local_z == 0) {
-            if (self.storage.chunks.get(.{ .x = cx, .z = cz - 1 })) |neighbor| {
-                neighbor.chunk.dirty = true;
-            }
-        }
-        if (local_z == CHUNK_SIZE_Z - 1) {
-            if (self.storage.chunks.get(.{ .x = cx, .z = cz + 1 })) |neighbor| {
-                neighbor.chunk.dirty = true;
-            }
+        if (local_x == 0) self.invalidateNeighborLocked(cx - 1, cz);
+        if (local_x == CHUNK_SIZE_X - 1) self.invalidateNeighborLocked(cx + 1, cz);
+        if (local_z == 0) self.invalidateNeighborLocked(cx, cz - 1);
+        if (local_z == CHUNK_SIZE_Z - 1) self.invalidateNeighborLocked(cx, cz + 1);
+    }
+
+    fn invalidateNeighborLocked(self: *WorldMutationCoordinator, cx: i32, cz: i32) void {
+        const neighbor = self.storage.chunks.get(.{ .x = cx, .z = cz }) orelse return;
+        switch (neighbor.chunk.state) {
+            .missing, .queued_for_generation, .generating, .unloading => return,
+            else => neighbor.chunk.dirty = true,
         }
     }
 };
@@ -177,10 +169,10 @@ test "WorldMutationCoordinator marks boundary neighbors dirty" {
     const north = try storage.getOrCreate(0, -1);
     const south = try storage.getOrCreate(0, 1);
     center.chunk.generated = true;
-    west.chunk.generated = true;
-    east.chunk.generated = true;
-    north.chunk.generated = true;
-    south.chunk.generated = true;
+    for ([_]*ChunkData{ west, east, north, south }) |neighbor| {
+        neighbor.chunk.generated = true;
+        neighbor.chunk.state = .generated;
+    }
     center.chunk.dirty = false;
     west.chunk.dirty = false;
     east.chunk.dirty = false;
@@ -199,6 +191,27 @@ test "WorldMutationCoordinator marks boundary neighbors dirty" {
     _ = try mutation.applyBlockMutation(CHUNK_SIZE_X - 1, 64, CHUNK_SIZE_Z - 1, .dirt);
     try testing.expect(east.chunk.dirty);
     try testing.expect(south.chunk.dirty);
+}
+
+test "WorldMutationCoordinator seam edit leaves unpublished and unloading neighbors alone" {
+    const testing = std.testing;
+    var storage = ChunkStorage.init(testing.allocator);
+    defer storage.deinitWithoutRHI();
+    const center = try storage.getOrCreate(0, 0);
+    const west = try storage.getOrCreate(-1, 0);
+    const north = try storage.getOrCreate(0, -1);
+    center.chunk.generated = true;
+    center.chunk.state = .generated;
+    west.chunk.generated = true;
+    west.chunk.state = .generating;
+    west.chunk.dirty = false;
+    north.chunk.generated = true;
+    north.chunk.state = .unloading;
+    north.chunk.dirty = false;
+
+    var mutation = WorldMutationCoordinator.init(&storage, testing.allocator, null, false);
+    try mutation.updateLighting((try mutation.applyBlockMutation(0, 64, 0, .stone)).?);
+    try testing.expect(!west.chunk.dirty and !north.chunk.dirty);
 }
 
 test "WorldMutationCoordinator does not create missing chunks" {

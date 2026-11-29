@@ -129,13 +129,16 @@ pub const GpuMesher = struct {
 
     pub fn queueMesh(self: *GpuMesher, cx: i32, cz: i32, gpu_slot: usize, job_token: u32) bool {
         if (!self.available) return false;
-        if (self.mesh_queue.items.len >= MAX_GPU_MESH_BATCH) return false;
 
-        for (self.mesh_queue.items) |queued| {
-            if (queued.cx == cx and queued.cz == cz) return true;
+        const request = ChunkMeshRequest{ .cx = cx, .cz = cz, .gpu_slot = gpu_slot, .job_token = job_token };
+        for (self.mesh_queue.items) |*queued| {
+            if (queued.cx != cx or queued.cz != cz) continue;
+            queued.* = request;
+            return true;
         }
 
-        self.mesh_queue.append(self.allocator, .{ .cx = cx, .cz = cz, .gpu_slot = gpu_slot, .job_token = job_token }) catch return false;
+        if (self.mesh_queue.items.len >= MAX_GPU_MESH_BATCH) return false;
+        self.mesh_queue.append(self.allocator, request) catch return false;
         return true;
     }
 
@@ -398,6 +401,28 @@ pub const GpuMesher = struct {
         self.compute.destroyComputePipeline(&self.pipeline);
     }
 };
+
+test "GPU mesh queue replaces an undispatched request even when the batch is full" {
+    const testing = std.testing;
+    var mesher: GpuMesher = undefined;
+    mesher.allocator = testing.allocator;
+    mesher.available = true;
+    mesher.mesh_queue = .empty;
+    defer mesher.mesh_queue.deinit(testing.allocator);
+
+    try testing.expect(mesher.queueMesh(0, 0, 1, 7));
+    for (1..MAX_GPU_MESH_BATCH) |index| {
+        try testing.expect(mesher.queueMesh(@intCast(index), 0, index + 1, 7));
+    }
+    try testing.expect(mesher.queueMesh(0, 0, MAX_GPU_MESH_BATCH + 1, 8));
+    try testing.expectEqual(@as(usize, MAX_GPU_MESH_BATCH), mesher.mesh_queue.items.len);
+    try testing.expectEqual(ChunkMeshRequest{
+        .cx = 0,
+        .cz = 0,
+        .gpu_slot = MAX_GPU_MESH_BATCH + 1,
+        .job_token = 8,
+    }, mesher.mesh_queue.items[0]);
+}
 
 fn reserveCopyAllocation(vertex_allocator: *GlobalVertexAllocator, count: u32) !?VertexAllocation {
     if (count == 0) return null;

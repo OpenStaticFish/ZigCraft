@@ -442,9 +442,9 @@ pub const ChunkQueueCoordinator = struct {
             var dx: i32 = -1;
             while (dx <= 1) : (dx += 1) {
                 const data = self.storage.chunks.get(.{ .x = center_cx + dx, .z = center_cz + dz }) orelse continue;
-                if (!data.chunk.dirty or !data.chunk.generated) continue;
                 switch (data.chunk.state) {
                     .generated, .renderable, .mesh_ready, .uploading => {
+                        if (!data.chunk.dirty or !data.chunk.generated) continue;
                         // Invalidate in-flight GPU/CPU mesh output before the
                         // replacement job is queued.
                         data.chunk.job_token +%= 1;
