@@ -32,36 +32,40 @@ bot='github-actions[bot]'
 class_marker="<!-- visual-test-class: $failure_class -->"
 # A retry can capture a new artifact, but it still belongs to the same workflow run.
 run_marker="<!-- visual-test-evidence: $GITHUB_RUN_ID -->"
-trackers=$(gh api --method GET --paginate "$issues" -f "creator=$bot" -f state=all -F per_page=100 |
-    jq -r --arg class "$class_marker" --arg run "$run_marker" '
-        .[] | select(.pull_request == null)
-        | ((.body // "") | split("\n")) as $lines
-        | select($lines[0] == $class)
-        | [.number, .state, .comments, ($lines[1] == $run)] | @tsv')
+find_tracker() {
+    local trackers issue state comments already_published replay
+    open_tracker=
+    published=false
+    trackers=$(gh api --method GET --paginate "$issues" -f "creator=$bot" -f state=all -F per_page=100 |
+        jq -r --arg class "$class_marker" --arg run "$run_marker" '
+            .[] | select(.pull_request == null)
+            | ((.body // "") | split("\n")) as $lines
+            | select($lines[0] == $class)
+            | [.number, .state, .comments, ($lines[1] == $run)] | @tsv')
 
-open_tracker=
-published=false
-while IFS=$'\t' read -r issue state comments already_published; do
-    [[ -n "$issue" ]] || continue
-    if [[ "$already_published" == true ]]; then
-        published=true
-        break
-    fi
-    if (( comments > 0 )); then
-        replay=$(gh api --paginate "$issues/$issue/comments?per_page=100" |
-            jq -r --arg bot "$bot" --arg run "$run_marker" '
-                .[] | select(.user.login == $bot and ((.body // "") | split("\n") | .[0] == $run))
-                | .id')
-        if [[ -n "$replay" ]]; then
+    while IFS=$'\t' read -r issue state comments already_published; do
+        [[ -n "$issue" ]] || continue
+        if [[ "$already_published" == true ]]; then
             published=true
             break
         fi
-    fi
-    if [[ "$state" == open && -z "$open_tracker" ]]; then
-        open_tracker=$issue
-    fi
-done <<< "$trackers"
+        if (( comments > 0 )); then
+            replay=$(gh api --paginate "$issues/$issue/comments?per_page=100" |
+                jq -r --arg bot "$bot" --arg run "$run_marker" '
+                    .[] | select(.user.login == $bot and ((.body // "") | split("\n") | .[0] == $run))
+                    | .id')
+            if [[ -n "$replay" ]]; then
+                published=true
+                break
+            fi
+        fi
+        if [[ "$state" == open && -z "$open_tracker" ]]; then
+            open_tracker=$issue
+        fi
+    done <<< "$trackers"
+}
 
+find_tracker
 if [[ "${1:-}" == --preflight ]]; then
     printf 'published=%s\n' "$published" >> "$GITHUB_OUTPUT"
     exit 0
@@ -104,6 +108,10 @@ if [[ $(cat "$answer") == "$pass" ]]; then
     echo "$pass"
     exit 0
 fi
+
+# A maintainer may close a tracker while the model is running.
+find_tracker
+[[ "$published" == false ]] || exit 0
 
 body="$RUNNER_TEMP/visual-publication.md"
 {

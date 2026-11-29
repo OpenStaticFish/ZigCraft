@@ -42,6 +42,9 @@ class PublisherTests(VisualTests):
         self.stub("opencode-ci", """
             [[ "$MODEL_AVAILABLE" == true ]] || exit 1
             cat > "$RUNNER_TEMP/model-input"
+            if [[ -f "$RUNNER_TEMP/issues-after-inference" ]]; then
+                cp "$RUNNER_TEMP/issues-after-inference" "$RUNNER_TEMP/issues"
+            fi
             printf '%s\\n' '@someone diagnosis'
         """)
         self.stub("gh", """
@@ -98,6 +101,14 @@ class PublisherTests(VisualTests):
                          model_available=False, preflight=True),
             "published=true\n",
         )
+
+    def test_fresh_run_replaces_tracker_closed_during_inference(self):
+        _, body = self.publish(10, "first-sha").split("\n", 1)
+        tracker = {"number": 42, "state": "open", "comments": 0, "body": body}
+        self.issues.append(tracker)
+        (self.temp / "issues-after-inference").write_text(json.dumps([tracker | {"state": "closed"}]))
+
+        self.assertTrue(self.publish(11, "second-sha").startswith("create\n"))
 
     def test_trackers_across_shas_classes_replays_and_closure(self):
         first = self.publish(10, "first-sha")
