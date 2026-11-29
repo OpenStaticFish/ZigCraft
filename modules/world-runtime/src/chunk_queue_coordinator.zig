@@ -64,49 +64,55 @@ const UploadQueue = struct {
 };
 
 const ChunkRevisions = struct {
+    residency: u64,
     content: u64,
     light: u64,
 
     fn capture(chunk: *const Chunk) ChunkRevisions {
         return .{
+            .residency = chunk.residency_id,
             .content = chunk.content_revision.load(.acquire),
             .light = chunk.light_revision.load(.acquire),
         };
     }
-
-    fn matches(self: ChunkRevisions, chunk: *const Chunk) bool {
-        return self.content == chunk.content_revision.load(.acquire) and self.light == chunk.light_revision.load(.acquire);
-    }
 };
 
-const MeshInputRevisions = struct {
-    target: ChunkRevisions,
-    north: ?ChunkRevisions,
-    south: ?ChunkRevisions,
-    east: ?ChunkRevisions,
-    west: ?ChunkRevisions,
+const CpuMeshInputs = struct {
+    const Slot = enum { target, north, south, east, west };
+    const offsets = [_][2]i32{ .{ 0, 0 }, .{ 0, -1 }, .{ 0, 1 }, .{ 1, 0 }, .{ -1, 0 } };
+    const Revisions = [offsets.len]?ChunkRevisions;
+    chunks: [offsets.len]Chunk,
+    revisions: Revisions,
 
-    fn capture(target: *const Chunk, neighbors: NeighborChunks) MeshInputRevisions {
-        return .{
-            .target = .capture(target),
-            .north = if (neighbors.north) |chunk| .capture(chunk) else null,
-            .south = if (neighbors.south) |chunk| .capture(chunk) else null,
-            .east = if (neighbors.east) |chunk| .capture(chunk) else null,
-            .west = if (neighbors.west) |chunk| .capture(chunk) else null,
-        };
+    /// Both locks held. Use the same published slots for capture and validation,
+    /// including absent neighbors and pooled replacements with equal revisions.
+    fn captureLocked(storage: *ChunkStorage, key: ChunkKey, snapshot: ?*CpuMeshInputs) Revisions {
+        var revisions: Revisions = .{null} ** offsets.len;
+        for (offsets, 0..) |offset, i| {
+            const x = std.math.add(i32, key.x, offset[0]) catch continue;
+            const z = std.math.add(i32, key.z, offset[1]) catch continue;
+            const data = storage.chunks.get(.{ .x = x, .z = z }) orelse continue;
+            const chunk = &data.chunk;
+            if (!chunk.state.isPublished() or !chunk.generated) continue;
+            revisions[i] = .capture(chunk);
+            if (snapshot) |inputs| {
+                // Only voxel and biome data are read by the mesher. In
+                // particular, never copy live atomics or ownership fields.
+                inputs.chunks[i].blocks = chunk.blocks;
+                inputs.chunks[i].light = chunk.light;
+                inputs.chunks[i].biomes = chunk.biomes;
+            }
+        }
+        return revisions;
     }
 
-    fn matches(self: MeshInputRevisions, target: *const Chunk, neighbors: NeighborChunks) bool {
-        return self.target.matches(target) and
-            matchesOptional(self.north, neighbors.north) and
-            matchesOptional(self.south, neighbors.south) and
-            matchesOptional(self.east, neighbors.east) and
-            matchesOptional(self.west, neighbors.west);
+    fn get(self: *const CpuMeshInputs, slot: Slot) ?*const Chunk {
+        const i = @intFromEnum(slot);
+        return if (self.revisions[i] != null) &self.chunks[i] else null;
     }
 
-    fn matchesOptional(captured: ?ChunkRevisions, current: ?*const Chunk) bool {
-        if (captured) |revisions| return if (current) |chunk| revisions.matches(chunk) else false;
-        return current == null;
+    fn neighbors(self: *const CpuMeshInputs) NeighborChunks {
+        return .{ .north = self.get(.north), .south = self.get(.south), .east = self.get(.east), .west = self.get(.west) };
     }
 };
 
@@ -940,123 +946,92 @@ pub const ChunkQueueCoordinator = struct {
         const self: *ChunkQueueCoordinator = @ptrCast(@alignCast(ctx));
         _ = self.mesh_jobs_in_flight.fetchAdd(1, .acq_rel);
         defer _ = self.mesh_jobs_in_flight.fetchSub(1, .acq_rel);
-        const cx = job.data.chunk.x;
-        const cz = job.data.chunk.z;
+        const key = ChunkKey{ .x = job.data.chunk.x, .z = job.data.chunk.z };
+        const token = job.data.chunk.job_token;
+        const gpu_ready = claim: {
+            self.storage.lighting_mutex.lockShared();
+            defer self.storage.lighting_mutex.unlockShared();
+            self.storage.chunks_mutex.lock();
+            defer self.storage.chunks_mutex.unlock();
+            const data = self.storage.chunks.get(key) orelse return;
+            const chunk = &data.chunk;
+            if (chunk.job_token != token or (chunk.state != .queued_for_mesh and chunk.state != .meshing)) return;
+            const dx = @as(i64, key.x) - self.last_pc_x.load(.acquire);
+            const dz = @as(i64, key.z) - self.last_pc_z.load(.acquire);
+            const max_dist = @as(i64, self.effective_render_dist.load(.acquire)) + CHUNK_UNLOAD_BUFFER;
+            if (!isWithinDistance(dx, dz, max_dist)) {
+                if (chunk.state == .meshing) self.storage.renewJobTokenLocked(chunk);
+                chunk.state = .generated;
+                return;
+            }
+            if (chunk.state == .meshing) return; // Already claimed by another build.
+            if (self.gpu.shouldUseGpuMeshReadyPath() and !chunk.force_cpu_mesh) {
+                chunk.state = .mesh_ready;
+                chunk.dirty = false;
+                break :claim true;
+            }
+            chunk.state = .meshing;
+            break :claim false;
+        };
+        if (!gpu_ready) {
+            const published = self.buildCpuMesh(key, token) catch |err| failed: {
+                log.log.errWithTrace("Mesh build failed for chunk ({}, {}): {}", .{ key.x, key.z, err });
+                break :failed false;
+            };
+            if (!published) {
+                self.storage.chunks_mutex.lock();
+                const data = self.ownedMeshLocked(key, token) orelse {
+                    self.storage.chunks_mutex.unlock();
+                    return;
+                };
+                data.chunk.state = .generated;
+                data.chunk.dirty = true;
+                self.storage.chunks_mutex.unlock();
+                self.enqueuePendingMesh(key.x, key.z, token);
+                return;
+            }
+        }
+        self.enqueuePendingUpload(key.x, key.z);
+        _ = self.chunks_meshed_total.fetchAdd(1, .monotonic);
+    }
+
+    fn ownedMeshLocked(self: *ChunkQueueCoordinator, key: ChunkKey, token: u32) ?*world_meshing.ChunkData {
+        const data = self.storage.chunks.get(key) orelse return null;
+        return if (data.chunk.state == .meshing and data.chunk.job_token == token) data else null;
+    }
+
+    fn buildCpuMesh(self: *ChunkQueueCoordinator, key: ChunkKey, token: u32) !bool {
+        const inputs = try self.allocator.create(CpuMeshInputs);
+        defer self.allocator.destroy(inputs);
+        {
+            self.storage.lighting_mutex.lockShared();
+            defer self.storage.lighting_mutex.unlockShared();
+            self.storage.chunks_mutex.lock();
+            defer self.storage.chunks_mutex.unlock();
+            const data = self.ownedMeshLocked(key, token) orelse return false;
+            inputs.revisions = CpuMeshInputs.captureLocked(self.storage, key, inputs);
+            data.chunk.dirty = false;
+        }
+
+        // No live chunk pointers escape capture. Even the pending vertices
+        // belong to this job until its input revisions and token are accepted.
+        var built = world_meshing.ChunkMesh.init(self.storage.allocator);
+        defer built.deinitWithoutRHI();
+        try built.buildWithNeighbors(inputs.get(.target) orelse return false, inputs.neighbors(), self.atlas);
+        self.mesh_queue.mutex.lock();
+        const canceled = self.mesh_queue.abort_worker;
+        self.mesh_queue.mutex.unlock();
+        if (canceled) return false;
 
         self.storage.lighting_mutex.lockShared();
         defer self.storage.lighting_mutex.unlockShared();
-        self.storage.chunks_mutex.lockShared();
-        const chunk_data = self.storage.chunks.get(ChunkKey{ .x = cx, .z = cz }) orelse {
-            self.storage.chunks_mutex.unlockShared();
-            return;
-        };
-        if ((chunk_data.chunk.state != .queued_for_mesh and chunk_data.chunk.state != .meshing) or
-            chunk_data.chunk.job_token != job.data.chunk.job_token)
-        {
-            self.storage.chunks_mutex.unlockShared();
-            return;
-        }
-
-        const pc_x = self.last_pc_x.load(.acquire);
-        const pc_z = self.last_pc_z.load(.acquire);
-        const render_dist = self.effective_render_dist.load(.acquire);
-        const dx = @as(i64, cx) - @as(i64, pc_x);
-        const dz = @as(i64, cz) - @as(i64, pc_z);
-        const max_dist = @as(i64, render_dist) + CHUNK_UNLOAD_BUFFER;
-        if (!isWithinDistance(dx, dz, max_dist)) {
-            self.storage.chunks_mutex.unlockShared();
-
-            self.storage.chunks_mutex.lock();
-            if (self.storage.chunks.get(ChunkKey{ .x = cx, .z = cz })) |data| {
-                if ((data.chunk.state == .queued_for_mesh or data.chunk.state == .meshing) and data.chunk.job_token == job.data.chunk.job_token) {
-                    data.chunk.state = .generated;
-                }
-            }
-            self.storage.chunks_mutex.unlock();
-            return;
-        }
-
-        chunk_data.chunk.pin();
-        const neighbors = NeighborChunks{
-            .north = self.storage.pinMeshNeighborLocked(.{ .x = cx, .z = cz - 1 }),
-            .south = self.storage.pinMeshNeighborLocked(.{ .x = cx, .z = cz + 1 }),
-            .east = self.storage.pinMeshNeighborLocked(.{ .x = cx + 1, .z = cz }),
-            .west = self.storage.pinMeshNeighborLocked(.{ .x = cx - 1, .z = cz }),
-        };
-        self.storage.chunks_mutex.unlockShared();
-
-        defer {
-            chunk_data.chunk.unpin();
-            if (neighbors.north) |n| @as(*Chunk, @constCast(n)).unpin();
-            if (neighbors.south) |s| @as(*Chunk, @constCast(s)).unpin();
-            if (neighbors.east) |e| @as(*Chunk, @constCast(e)).unpin();
-            if (neighbors.west) |w| @as(*Chunk, @constCast(w)).unpin();
-        }
-
-        const mesh_revisions = MeshInputRevisions.capture(&chunk_data.chunk, neighbors);
-
         self.storage.chunks_mutex.lock();
-        if (self.storage.chunks.get(ChunkKey{ .x = cx, .z = cz })) |data| {
-            if (data.chunk.state == .queued_for_mesh and data.chunk.job_token == job.data.chunk.job_token) {
-                data.chunk.state = .meshing;
-            } else if (data.chunk.state != .meshing or data.chunk.job_token != job.data.chunk.job_token) {
-                self.storage.chunks_mutex.unlock();
-                return;
-            }
-        } else {
-            self.storage.chunks_mutex.unlock();
-            return;
-        }
-        self.storage.chunks_mutex.unlock();
-
-        if (chunk_data.chunk.state == .meshing and chunk_data.chunk.job_token == job.data.chunk.job_token) {
-            if (self.gpu.shouldUseGpuMeshReadyPath() and !chunk_data.chunk.force_cpu_mesh) {
-                self.storage.chunks_mutex.lock();
-                const publishable = if (self.storage.chunks.get(ChunkKey{ .x = cx, .z = cz })) |data|
-                    data.chunk.state == .meshing and data.chunk.job_token == job.data.chunk.job_token and mesh_revisions.matches(&data.chunk, neighbors)
-                else
-                    false;
-                chunk_data.chunk.state = if (publishable) .mesh_ready else .generated;
-                if (publishable) chunk_data.chunk.dirty = false;
-                self.storage.chunks_mutex.unlock();
-                if (!publishable) {
-                    self.enqueuePendingMesh(cx, cz, chunk_data.chunk.job_token);
-                    return;
-                }
-                self.enqueuePendingUpload(cx, cz);
-                _ = self.chunks_meshed_total.fetchAdd(1, .monotonic);
-                return;
-            }
-            chunk_data.render.mesh.buildWithNeighbors(&chunk_data.chunk, neighbors, self.atlas) catch |err| {
-                log.log.errWithTrace("Mesh build failed for chunk ({}, {}): {}", .{ cx, cz, err });
-                self.storage.chunks_mutex.lock();
-                chunk_data.chunk.state = .generated;
-                self.storage.chunks_mutex.unlock();
-                self.enqueuePendingMesh(cx, cz, chunk_data.chunk.job_token);
-                return;
-            };
-            if (self.mesh_queue.abort_worker) {
-                self.storage.chunks_mutex.lock();
-                chunk_data.chunk.state = .generated;
-                self.storage.chunks_mutex.unlock();
-                self.enqueuePendingMesh(cx, cz, chunk_data.chunk.job_token);
-                return;
-            }
-            self.storage.chunks_mutex.lock();
-            const publishable = if (self.storage.chunks.get(ChunkKey{ .x = cx, .z = cz })) |data|
-                data.chunk.state == .meshing and data.chunk.job_token == job.data.chunk.job_token and mesh_revisions.matches(&data.chunk, neighbors)
-            else
-                false;
-            chunk_data.chunk.state = if (publishable) .mesh_ready else .generated;
-            if (publishable) chunk_data.chunk.dirty = false;
-            self.storage.chunks_mutex.unlock();
-            if (!publishable) {
-                self.enqueuePendingMesh(cx, cz, chunk_data.chunk.job_token);
-                return;
-            }
-            self.enqueuePendingUpload(cx, cz);
-            _ = self.chunks_meshed_total.fetchAdd(1, .monotonic);
-        }
+        defer self.storage.chunks_mutex.unlock();
+        const data = self.ownedMeshLocked(key, token) orelse return false;
+        if (data.chunk.dirty or !std.meta.eql(inputs.revisions, CpuMeshInputs.captureLocked(self.storage, key, null))) return false;
+        data.render.mesh.swapPendingVertices(&built);
+        data.chunk.state = .mesh_ready;
+        return true;
     }
 
     fn markNeighborsForRemesh(self: *ChunkQueueCoordinator, cx: i32, cz: i32) void {
@@ -1717,6 +1692,117 @@ test "stale mesh job resets chunk to generated" {
     });
 
     try testing.expectEqual(Chunk.State.generated, data.chunk.state);
+}
+
+test "CPU mesh builds allow foreground edits and publish only current inputs" {
+    const testing = std.testing;
+    const DuringBuild = struct {
+        const Change = enum { distant_edit, neighbor_edit, neighbor_light, publish_north, supersede };
+        storage: *ChunkStorage,
+        change: ?Change = null,
+        applied: bool = false,
+
+        // The private mesh makes its first allocation after input capture.
+        // Interleave the edit here without timers or a blocked worker thread.
+        fn alloc(ctx: *anyopaque, len: usize, alignment: std.mem.Alignment, ret_addr: usize) ?[*]u8 {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            if (self.change) |change| {
+                self.change = null;
+                self.apply(change);
+            }
+            return testing.allocator.rawAlloc(len, alignment, ret_addr);
+        }
+
+        fn apply(self: *@This(), change: Change) void {
+            if (!self.storage.lighting_mutex.tryLock()) return;
+            self.storage.lighting_mutex.unlock();
+            if (!self.storage.chunks_mutex.tryLock()) return;
+            self.storage.chunks_mutex.unlock();
+            switch (change) {
+                .distant_edit, .neighbor_edit => {
+                    var mutation = @import("world_mutation.zig").WorldMutationCoordinator.init(self.storage, testing.allocator, null, false);
+                    const cx: i32 = if (change == .distant_edit) 40 else 1;
+                    const edit = mutation.applyBlockMutation(cx * world_core.CHUNK_SIZE_X + 3, 4, 3, .dirt) catch unreachable;
+                    self.applied = edit != null;
+                },
+                .neighbor_light, .publish_north, .supersede => {
+                    self.storage.lighting_mutex.lock();
+                    defer self.storage.lighting_mutex.unlock();
+                    self.storage.chunks_mutex.lock();
+                    defer self.storage.chunks_mutex.unlock();
+                    switch (change) {
+                        .neighbor_light => {
+                            const east = &self.storage.chunks.get(.{ .x = 1, .z = 0 }).?.chunk;
+                            east.setSkyLight(0, 4, 3, 12);
+                            east.markLightChanged();
+                        },
+                        .publish_north => self.storage.chunks.get(.{ .x = 0, .z = -1 }).?.chunk.state = .generated,
+                        .supersede => {
+                            const center = &self.storage.chunks.get(.{ .x = 0, .z = 0 }).?.chunk;
+                            self.storage.renewJobTokenLocked(center);
+                            center.state = .queued_for_mesh;
+                        },
+                        else => unreachable,
+                    }
+                    self.applied = true;
+                },
+            }
+        }
+
+        fn free(_: *anyopaque, memory: []u8, alignment: std.mem.Alignment, ret_addr: usize) void {
+            testing.allocator.rawFree(memory, alignment, ret_addr);
+        }
+    };
+    var during: DuringBuild = .{ .storage = undefined };
+    var storage = ChunkStorage.init(.{ .ptr = &during, .vtable = &.{
+        .alloc = DuringBuild.alloc,
+        .resize = std.mem.Allocator.noResize,
+        .remap = std.mem.Allocator.noRemap,
+        .free = DuringBuild.free,
+    } });
+    defer storage.deinitWithoutRHI();
+    during.storage = &storage;
+    const center = try storage.getOrCreate(0, 0);
+    for ([_]i32{ 0, 1, 40 }) |cx| {
+        const chunk = &(try storage.getOrCreate(cx, 0)).chunk;
+        chunk.generated = true;
+        chunk.state = .generated;
+        chunk.setBlock(3, 4, 3, .stone);
+    }
+    const north = &(try storage.getOrCreate(0, -1)).chunk;
+    north.generated = true;
+    north.state = .generating;
+    var atlas: TextureAtlas = undefined;
+    atlas.tile_mappings = @splat(TextureAtlas.BlockTiles.uniform(7));
+    var gpu = GpuAccelerationCoordinator.init(null, null);
+    var queue = JobQueue.init(testing.allocator);
+    defer queue.deinit();
+    var coordinator = try ChunkQueueCoordinator.init(testing.allocator, &storage, undefined, &atlas, &queue, &queue, undefined, 8, &gpu);
+    defer coordinator.deinit();
+
+    for (std.enums.values(DuringBuild.Change)) |change| {
+        center.chunk.state = .queued_for_mesh;
+        const previous = center.render.mesh.pending_solid;
+        const retries = coordinator.pending_mesh_incoming.items.len;
+        during.change = change;
+        during.applied = false;
+        ChunkQueueCoordinator.processMeshJob(&coordinator, .{
+            .type = .chunk_meshing,
+            .dist_sq = 0,
+            .data = .{ .chunk = .{ .x = 0, .z = 0, .job_token = center.chunk.job_token } },
+        });
+        try testing.expect(during.applied);
+        try testing.expectEqual(@as(usize, 1), coordinator.pending_upload_incoming.items.len);
+        if (change == .distant_edit) {
+            try testing.expectEqual(Chunk.State.mesh_ready, center.chunk.state);
+            try testing.expect(center.render.mesh.pending_solid.?.len > 0);
+        } else {
+            try testing.expectEqual(previous.?.ptr, center.render.mesh.pending_solid.?.ptr);
+            const superseded = change == .supersede;
+            try testing.expectEqual(if (superseded) Chunk.State.queued_for_mesh else Chunk.State.generated, center.chunk.state);
+            try testing.expectEqual(retries + @intFromBool(!superseded), coordinator.pending_mesh_incoming.items.len);
+        }
+    }
 }
 
 test "runtime edits enqueue dirty renderable chunks immediately" {

@@ -48,13 +48,12 @@ pub const GpuAccelerationCoordinator = struct {
 
         if (new_force_cpu == self.force_cpu_meshing) return;
 
+        storage.chunks_mutex.lock();
+        defer storage.chunks_mutex.unlock();
         self.force_cpu_meshing = new_force_cpu;
         if (!new_force_cpu) return;
 
         log.log.warn("FORCE_CPU_MESHING: GPU mesher disabled at runtime, resetting mesh-ready/uploading chunks for CPU re-mesh", .{});
-        storage.chunks_mutex.lock();
-        defer storage.chunks_mutex.unlock();
-
         var reset_iter = storage.iteratorUnsafe();
         while (reset_iter.next()) |entry| {
             const chunk = &entry.value_ptr.*.chunk;

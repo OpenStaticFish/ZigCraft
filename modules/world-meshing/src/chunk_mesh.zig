@@ -134,6 +134,18 @@ pub const ChunkMesh = struct {
         }
     }
 
+    /// Install a validated worker's CPU buffers. The private mesh uses the
+    /// same allocator and disposes of the previous buffers outside world locks.
+    pub fn swapPendingVertices(self: *ChunkMesh, built: *ChunkMesh) void {
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        std.mem.swap(?[]Vertex, &self.pending_solid, &built.pending_solid);
+        std.mem.swap(?[]Vertex, &self.pending_cutout, &built.pending_cutout);
+        std.mem.swap(?[]Vertex, &self.pending_fluid, &built.pending_fluid);
+        self.diag_tile0_count = built.diag_tile0_count;
+        self.diag_total_verts = built.diag_total_verts;
+    }
+
     /// Build the full chunk mesh from chunk data and neighbors.
     /// Delegates greedy meshing to the meshing stage modules.
     pub fn buildWithNeighbors(self: *ChunkMesh, chunk: *const Chunk, neighbors: NeighborChunks, atlas: *const TextureAtlas) !void {
