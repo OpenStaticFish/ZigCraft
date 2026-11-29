@@ -1269,20 +1269,15 @@ fn drainTestUnloadBatch(streamer: *WorldStreamer, center: ChunkKey) !void {
     streamer.finishUnloadJob();
 }
 
-test "stationary eviction retries adjacent published chunks on the last discovery page" {
+fn initTestUnloadStreamer(streamer: *WorldStreamer, storage: *ChunkStorage, queue: *JobQueue, vertices: *GlobalVertexAllocator) !void {
     const testing = std.testing;
-    var storage = ChunkStorage.init(testing.allocator);
-    defer storage.deinitWithoutRHI();
-    var queue = JobQueue.init(testing.allocator);
-    defer queue.deinit();
-    var vertices: GlobalVertexAllocator = undefined; // Chunks have no GPU allocations.
-    var streamer = WorldStreamer{
+    streamer.* = .{
         .allocator = testing.allocator,
-        .storage = &storage,
+        .storage = storage,
         .generator = undefined,
         .atlas = undefined,
-        .gen_queue = &queue,
-        .mesh_queue = &queue,
+        .gen_queue = queue,
+        .mesh_queue = queue,
         .gen_pool = undefined,
         .mesh_pool = undefined,
         .queue_coordinator = undefined,
@@ -1290,9 +1285,76 @@ test "stationary eviction retries adjacent published chunks on the last discover
         .active_render_distance = 2,
         .startup_stream_radius = 2,
         .gpu_acceleration = GpuAccelerationCoordinator.init(null, null),
-        .vertex_allocator = &vertices,
+        .vertex_allocator = vertices,
     };
-    streamer.queue_coordinator = try ChunkQueueCoordinator.init(testing.allocator, &storage, undefined, undefined, &queue, &queue, &vertices, 1, &streamer.gpu_acceleration);
+    streamer.queue_coordinator = try ChunkQueueCoordinator.init(testing.allocator, storage, undefined, undefined, queue, queue, vertices, 1, &streamer.gpu_acceleration);
+}
+
+test "distant eviction keeps a queued tunnel opening incremental" {
+    const testing = std.testing;
+    var storage = ChunkStorage.init(testing.allocator);
+    defer storage.deinitWithoutRHI();
+    var queue = JobQueue.init(testing.allocator);
+    defer queue.deinit();
+    var vertices: GlobalVertexAllocator = undefined; // No GPU allocations.
+    var streamer: WorldStreamer = undefined;
+    try initTestUnloadStreamer(&streamer, &storage, &queue, &vertices);
+    defer streamer.queue_coordinator.deinit();
+    defer streamer.unload_candidates.deinit(testing.allocator);
+    defer streamer.canceled_lighting.drain(false);
+    defer queue.stop();
+
+    const center = &(try storage.getOrCreate(0, 0)).chunk;
+    const east = &(try storage.getOrCreate(1, 0)).chunk;
+    const distant = &(try storage.getOrCreate(40, 0)).chunk;
+    for ([_]*Chunk{ center, east, distant }) |chunk| {
+        chunk.fill(.stone);
+        chunk.generated = true;
+        chunk.state = .generated;
+    }
+    const opening = world_core.CHUNK_SIZE_X - 2;
+    center.setBlock(opening - 2, 4, 4, .torch);
+    for (4..world_core.CHUNK_SIZE_Y) |y| center.setBlock(opening - 1, @intCast(y), 4, .air);
+    center.setBlock(opening + 1, 4, 4, .air);
+    east.setBlock(0, 4, 4, .air);
+    var lighting = @import("lighting_engine.zig").WorldLightingEngine.init(&storage, testing.allocator);
+    try lighting.recomputeArea(0, 0, opening, 4);
+
+    try streamer.unload_candidates.append(testing.allocator, .{ .x = 40, .z = 0 });
+    try stageTestUnloadBatch(&streamer, .{ .x = 0, .z = 0 });
+    // Enough for this incremental spread, too small for even one full-rebuild
+    // scratch chunk. An accidental fallback would leave an uncompleted retry.
+    var buffer: [32 * 1024]u8 = undefined;
+    comptime std.debug.assert(buffer.len < @sizeOf(Chunk));
+    var fixed = std.heap.FixedBufferAllocator.init(&buffer);
+    var mutation = WorldMutationCoordinator.init(&storage, fixed.allocator(), null, false);
+    const edit = (try mutation.applyBlockMutation(opening, 4, 4, .air)).?;
+    try streamer.enqueueMutationLighting(&mutation, edit);
+    try testing.expectEqual(@as(usize, 1), queue.count());
+    streamer.finishUnloadJob();
+    try testing.expect(storage.get(40, 0) == null);
+    const job = queue.pop().?.data.generic;
+    job.process_fn(job.context);
+    try testing.expect(center.hasCurrentLighting() and east.hasCurrentLighting());
+    try testing.expect(east.getSkyLight(0, 4, 4) > 0 and east.getLight(0, 4, 4).getBlockLightB() > 0);
+    const center_light = try testing.allocator.dupe(world_core.PackedLight, &center.light);
+    defer testing.allocator.free(center_light);
+    const east_light = try testing.allocator.dupe(world_core.PackedLight, &east.light);
+    defer testing.allocator.free(east_light);
+    try lighting.recomputeArea(0, 0, opening, 4);
+    try testing.expectEqualSlices(world_core.PackedLight, &center.light, center_light);
+    try testing.expectEqualSlices(world_core.PackedLight, &east.light, east_light);
+}
+
+test "stationary eviction retries adjacent published chunks on the last discovery page" {
+    const testing = std.testing;
+    var storage = ChunkStorage.init(testing.allocator);
+    defer storage.deinitWithoutRHI();
+    var queue = JobQueue.init(testing.allocator);
+    defer queue.deinit();
+    var vertices: GlobalVertexAllocator = undefined; // Chunks have no GPU allocations.
+    var streamer: WorldStreamer = undefined;
+    try initTestUnloadStreamer(&streamer, &storage, &queue, &vertices);
     defer streamer.queue_coordinator.deinit();
     defer streamer.unload_candidates.deinit(testing.allocator);
     var batch: [8]ChunkKey = undefined;

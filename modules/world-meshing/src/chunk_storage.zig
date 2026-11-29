@@ -76,8 +76,6 @@ pub const ChunkStorage = struct {
     /// Serializes light/block writes against mesh and save readers.
     /// Acquire before chunks_mutex when both locks are needed.
     lighting_mutex: sync.RwLock,
-    /// Changes on block edits and relights, under lighting_mutex.
-    lighting_epoch: u64 = 0,
     allocator: std.mem.Allocator,
     next_job_token: u32,
     map_surface_revision: std.atomic.Value(u64),

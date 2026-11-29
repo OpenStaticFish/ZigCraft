@@ -23,6 +23,7 @@ const ChunkData = @import("world-meshing").ChunkData;
 const GpuBlockBuffer = @import("world-meshing").GpuBlockBuffer;
 const WorldLightingEngine = @import("lighting_engine.zig").WorldLightingEngine;
 const RelightMeshes = @import("lighting_engine.zig").RelightMeshes;
+const RemovalInputs = @import("lighting_engine.zig").RemovalInputs;
 
 pub const WorldMutationCoordinator = struct {
     storage: *ChunkStorage,
@@ -40,7 +41,7 @@ pub const WorldMutationCoordinator = struct {
     }
 
     pub const MutationResult = struct {
-        pub const LightingUpdate = enum { none, removal, recompute };
+        pub const LightingUpdate = union(enum) { none, removal: RemovalInputs, recompute };
 
         chunk_data: *ChunkData,
         chunk_x: i32,
@@ -49,7 +50,6 @@ pub const WorldMutationCoordinator = struct {
         local_y: u32,
         local_z: u32,
         lighting_update: LightingUpdate,
-        lighting_epoch: u64,
     };
 
     pub fn applyBlockMutation(self: *WorldMutationCoordinator, world_x: i32, world_y: i32, world_z: i32, block: BlockType) !?MutationResult {
@@ -68,15 +68,8 @@ pub const WorldMutationCoordinator = struct {
             if (!data.chunk.state.isPublished() or !data.chunk.generated) return null;
             const old = data.chunk.getBlock(local.x, local_y, local.z);
             if (old == block) return null;
-            var update = lightingUpdate(old, block);
-            if (update != .none) {
-                // An additive pass covers one opening, not an earlier queued
-                // edit in this chunk. A full rebuild covers both.
-                if (data.chunk.hasPendingOwnLightEdit()) update = .recompute;
-                WorldLightingEngine.beginBlockEditLocked(self.storage, cp.chunk_x, cp.chunk_z, local.x, local.z);
-                self.storage.lighting_epoch +%= 1;
-            }
             data.chunk.setBlock(local.x, local_y, local.z, block);
+            const update = self.lightingUpdateLocked(&data.chunk, old, block, local.x, local.z);
             self.invalidateNeighborsLocked(cp.chunk_x, cp.chunk_z, local.x, local.z);
             break :edit .{ data, update };
         };
@@ -97,17 +90,21 @@ pub const WorldMutationCoordinator = struct {
             .local_y = local_y,
             .local_z = local.z,
             .lighting_update = lighting_update,
-            .lighting_epoch = self.storage.lighting_epoch,
         };
     }
 
-    fn lightingUpdate(old: BlockType, new: BlockType) MutationResult.LightingUpdate {
+    fn lightingUpdateLocked(self: *WorldMutationCoordinator, chunk: *world_core.Chunk, old: BlockType, new: BlockType, local_x: u32, local_z: u32) MutationResult.LightingUpdate {
         const old_def = block_registry.getBlockDefinition(old);
         const new_def = block_registry.getBlockDefinition(new);
-        if (new == .air and old_def.isOpaque() and old_def.getLightEmissionLevel() == 0) return .removal;
-        if (!std.mem.eql(u4, &old_def.light_emission, &new_def.light_emission) or old_def.isOpaque() != new_def.isOpaque() or
-            block_registry.lightAttenuation(old) != block_registry.lightAttenuation(new)) return .recompute;
-        return .none;
+        if (std.mem.eql(u4, &old_def.light_emission, &new_def.light_emission) and old_def.isOpaque() == new_def.isOpaque() and
+            block_registry.lightAttenuation(old) == block_registry.lightAttenuation(new)) return .none;
+
+        // An additive pass covers one opening, not an earlier pending edit
+        // in the same chunk. Capture revisions after writing the new block.
+        const incremental = new == .air and old_def.isOpaque() and old_def.getLightEmissionLevel() == 0 and !chunk.hasPendingOwnLightEdit();
+        WorldLightingEngine.beginBlockEditLocked(self.storage, chunk.chunk_x, chunk.chunk_z, local_x, local_z);
+        if (!incremental) return .recompute;
+        return .{ .removal = RemovalInputs.captureLocked(self.storage, chunk.chunk_x, chunk.chunk_z, local_x, local_z) };
     }
 
     pub fn updateLighting(self: *WorldMutationCoordinator, result: MutationResult) !void {
@@ -119,7 +116,7 @@ pub const WorldMutationCoordinator = struct {
         var lighting = WorldLightingEngine.init(self.storage, self.allocator);
         switch (result.lighting_update) {
             .none => {},
-            .removal => try lighting.afterBlockRemoval(result.chunk_x, result.chunk_z, result.local_x, result.local_y, result.local_z, result.lighting_epoch, meshes),
+            .removal => |inputs| try lighting.afterBlockRemoval(result.chunk_x, result.chunk_z, result.local_x, result.local_y, result.local_z, inputs, meshes),
             .recompute => try lighting.recomputeAreaWithMeshes(result.chunk_x, result.chunk_z, result.local_x, result.local_z, meshes),
         }
     }
@@ -265,7 +262,7 @@ test "WorldMutationCoordinator relights water transitions" {
     var mutation = WorldMutationCoordinator.init(&storage, testing.allocator, null, false);
 
     const result = (try mutation.applyBlockMutation(1, 64, 2, .water)).?;
-    try testing.expectEqual(WorldMutationCoordinator.MutationResult.LightingUpdate.recompute, result.lighting_update);
+    try testing.expectEqual(MutationResultKind.recompute, std.meta.activeTag(result.lighting_update));
 }
 
 test "WorldMutationCoordinator relights dug tunnel from skylight shaft" {
@@ -331,7 +328,7 @@ test "WorldMutationCoordinator opens and seals a lit tunnel one voxel inside a c
     var clean = WorldLightingEngine.init(&reference, testing.allocator);
     for ([_]BlockType{ .air, .stone }) |block| {
         const result = (try mutation.applyBlockMutation(obstruction_x, 4, 4, block)).?;
-        try testing.expectEqual(if (block == .air) MutationResultKind.removal else .recompute, result.lighting_update);
+        try testing.expectEqual(if (block == .air) MutationResultKind.removal else .recompute, std.meta.activeTag(result.lighting_update));
         try mutation.updateLighting(result);
 
         reference.get(0, 0).?.chunk.setBlock(obstruction_x, 4, 4, block);
@@ -386,7 +383,7 @@ test "WorldMutationCoordinator local recompute keeps exterior skylight and RGB t
     var clean = WorldLightingEngine.init(&reference, testing.allocator);
     for ([_]BlockType{ .torch, .air }) |block| {
         const result = (try mutation.applyBlockMutation(emitter_x, 4, 1, block)).?;
-        try testing.expectEqual(MutationResultKind.recompute, result.lighting_update);
+        try testing.expectEqual(MutationResultKind.recompute, std.meta.activeTag(result.lighting_update));
         try mutation.updateLighting(result);
 
         reference.get(0, 0).?.chunk.setBlock(emitter_x, 4, 1, block);
@@ -590,7 +587,7 @@ test "WorldMutationCoordinator reloaded exterior sheds stale light and keeps its
     try testing.expectEqual(revision, reloaded.light_revision.load(.acquire));
 }
 
-const MutationResultKind = WorldMutationCoordinator.MutationResult.LightingUpdate;
+const MutationResultKind = std.meta.Tag(WorldMutationCoordinator.MutationResult.LightingUpdate);
 
 fn addSolidLightingChunk(storage: *ChunkStorage, cx: i32) !*world_core.Chunk {
     const data = try storage.getOrCreate(cx, 0);

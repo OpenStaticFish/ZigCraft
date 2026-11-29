@@ -56,6 +56,27 @@ const LightingRevision = struct {
     }
 };
 
+/// A queued opening borrows no neighbor pointers. Compare the same reachable
+/// slots at execution, including absent chunks and replaced chunk lifetimes.
+pub const RemovalInputs = struct {
+    slots: [9]?LightingRevision = .{null} ** 9,
+
+    pub fn captureLocked(storage: *ChunkStorage, cx: i32, cz: i32, local_x: u32, local_z: u32) RemovalInputs {
+        const xs = editReach(local_x, CHUNK_SIZE_X);
+        const zs = editReach(local_z, CHUNK_SIZE_Z);
+        var inputs: RemovalInputs = .{};
+        var dz = zs.min;
+        while (dz <= zs.max) : (dz += 1) {
+            var dx = xs.min;
+            while (dx <= xs.max) : (dx += 1) {
+                const chunk = lightingChunkLocked(storage, .{ .x = cx + dx, .z = cz + dz }, null) orelse continue;
+                inputs.slots[@intCast((dz + 1) * 3 + dx + 1)] = LightingRevision.of(chunk);
+            }
+        }
+        return inputs;
+    }
+};
+
 /// Record the target slots and the exterior faces actually probed.
 /// An empty probe matters too: a newly published source can change the result.
 const RelightInputs = struct {
@@ -121,7 +142,6 @@ pub const Eviction = struct {
     /// The frame thread already checked the current view and owns both locks.
     pub fn publishLocked(self: *const Eviction, storage: *ChunkStorage) void {
         self.chunk.state = .unloading;
-        storage.lighting_epoch +%= 1;
         for (self.scratch, 0..) |*updated, i| {
             const chunk = &storage.chunks.get(.{ .x = updated.chunk_x, .z = updated.chunk_z }).?.chunk;
             chunk.lighting_valid = true;
@@ -189,7 +209,6 @@ pub const WorldLightingEngine = struct {
         inheritPendingEdits(arriving, &component);
         var meshes: RelightMeshes = .{};
         if (sky_queue.items.len != 0 or rgb_queue.items.len != 0) {
-            self.storage.lighting_epoch +%= 1;
             self.publishIncrementalLighting(.arrival, cx, cz, sky_queue.items, rgb_queue.items, &meshes);
         }
         return meshes;
@@ -246,17 +265,19 @@ pub const WorldLightingEngine = struct {
         _ = try self.relightWithSnapshot(center_cx, center_cz, null, meshes);
     }
 
-    pub fn afterBlockRemoval(self: *WorldLightingEngine, center_cx: i32, center_cz: i32, local_x: u32, local_y: u32, local_z: u32, edit_epoch: u64, meshes: *RelightMeshes) !void {
+    pub fn afterBlockRemoval(self: *WorldLightingEngine, center_cx: i32, center_cz: i32, local_x: u32, local_y: u32, local_z: u32, inputs: RemovalInputs, meshes: *RelightMeshes) !void {
         self.storage.lighting_mutex.lock();
         defer self.storage.lighting_mutex.unlock();
 
         // Another job may already have lit the opening without reaching
         // this edit's whole window. An additive pass would stop at that light.
-        if (edit_epoch != self.storage.lighting_epoch) {
+        self.storage.chunks_mutex.lockShared();
+        const current = RemovalInputs.captureLocked(self.storage, center_cx, center_cz, local_x, local_z);
+        self.storage.chunks_mutex.unlockShared();
+        if (!std.meta.eql(inputs, current)) {
             _ = try self.relightWithSnapshot(center_cx, center_cz, null, meshes);
             return;
         }
-        self.storage.lighting_epoch +%= 1;
 
         const dx = editReach(local_x, CHUNK_SIZE_X);
         const dz = editReach(local_z, CHUNK_SIZE_Z);
@@ -426,7 +447,6 @@ pub const WorldLightingEngine = struct {
         if (inputs) |captured| {
             if (!captured.matchesLocked(self.storage, arriving)) return error.RelightInputsChanged;
         }
-        self.storage.lighting_epoch +%= 1;
         if (arriving) |arrival| inheritPendingEdits(arrival.chunk, &component);
         entries = component.iterator();
         while (entries.next()) |entry| {
@@ -984,7 +1004,6 @@ test "WorldLightingEngine relight snapshots retry local changes and ignore dista
                         chunk.markLightChanged();
                     },
                 }
-                self.storage.lighting_epoch +%= 1;
                 self.edited = true;
                 self.storage.chunks_mutex.unlock();
                 self.storage.lighting_mutex.unlock();
