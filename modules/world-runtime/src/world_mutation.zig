@@ -63,7 +63,7 @@ pub const WorldMutationCoordinator = struct {
             self.storage.chunks_mutex.lock();
             defer self.storage.chunks_mutex.unlock();
             const data = self.storage.chunks.get(.{ .x = cp.chunk_x, .z = cp.chunk_z }) orelse return null;
-            if (data.chunk.state == .generating or data.chunk.state == .unloading or !data.chunk.generated) return null;
+            if (!data.chunk.state.isPublished() or !data.chunk.generated) return null;
             const old = data.chunk.getBlock(local.x, local_y, local.z);
             if (old == block) return null;
             data.chunk.setBlock(local.x, local_y, local.z, block);
@@ -119,10 +119,7 @@ pub const WorldMutationCoordinator = struct {
 
     fn invalidateNeighborLocked(self: *WorldMutationCoordinator, cx: i32, cz: i32) void {
         const neighbor = self.storage.chunks.get(.{ .x = cx, .z = cz }) orelse return;
-        switch (neighbor.chunk.state) {
-            .missing, .queued_for_generation, .generating, .unloading => return,
-            else => neighbor.chunk.dirty = true,
-        }
+        if (neighbor.chunk.state.isPublished()) neighbor.chunk.dirty = true;
     }
 };
 
@@ -134,6 +131,7 @@ test "WorldMutationCoordinator places block within bounds" {
 
     const data = try storage.getOrCreate(0, 0);
     data.chunk.generated = true;
+    data.chunk.state = .generated;
     var mutation = WorldMutationCoordinator.init(&storage, testing.allocator, null, false);
     const result = (try mutation.applyBlockMutation(1, 64, 2, .stone)).?;
 
@@ -169,6 +167,7 @@ test "WorldMutationCoordinator marks boundary neighbors dirty" {
     const north = try storage.getOrCreate(0, -1);
     const south = try storage.getOrCreate(0, 1);
     center.chunk.generated = true;
+    center.chunk.state = .generated;
     for ([_]*ChunkData{ west, east, north, south }) |neighbor| {
         neighbor.chunk.generated = true;
         neighbor.chunk.state = .generated;
@@ -232,6 +231,7 @@ test "WorldMutationCoordinator ignores no-op mutations" {
 
     const data = try storage.getOrCreate(0, 0);
     data.chunk.generated = true;
+    data.chunk.state = .generated;
     data.chunk.setBlock(1, 64, 2, .stone);
     data.chunk.dirty = false;
 
@@ -247,6 +247,7 @@ test "WorldMutationCoordinator relights water transitions" {
 
     const data = try storage.getOrCreate(0, 0);
     data.chunk.generated = true;
+    data.chunk.state = .generated;
     var mutation = WorldMutationCoordinator.init(&storage, testing.allocator, null, false);
 
     const result = (try mutation.applyBlockMutation(1, 64, 2, .water)).?;
@@ -261,6 +262,7 @@ test "WorldMutationCoordinator relights dug tunnel from skylight shaft" {
 
     const data = try storage.getOrCreate(0, 0);
     data.chunk.generated = true;
+    data.chunk.state = .generated;
     for (0..CHUNK_SIZE_Z) |z| {
         for (0..CHUNK_SIZE_X) |x| {
             data.chunk.setBlock(@intCast(x), 5, @intCast(z), .stone);
@@ -468,7 +470,7 @@ test "WorldMutationCoordinator reloaded exterior sheds stale light and keeps its
     {
         storage.lighting_mutex.lock();
         defer storage.lighting_mutex.unlock();
-        try lighting.reconcileChunkArrivalLocked(reloaded);
+        try testing.expect((try lighting.reconcileChunkArrivalLocked(reloaded, reloaded.job_token)) != null);
         reloaded.state = .generated;
     }
     try testing.expect(reloaded.lighting_valid);
@@ -486,6 +488,7 @@ const MutationResultKind = WorldMutationCoordinator.MutationResult.LightingUpdat
 fn addSolidLightingChunk(storage: *ChunkStorage, cx: i32) !*world_core.Chunk {
     const data = try storage.getOrCreate(cx, 0);
     data.chunk.generated = true;
+    data.chunk.state = .generated;
     data.chunk.fill(.stone);
     return &data.chunk;
 }
@@ -506,6 +509,7 @@ test "WorldMutationCoordinator clears stale block light after emitter removal" {
 
     const data = try storage.getOrCreate(0, 0);
     data.chunk.generated = true;
+    data.chunk.state = .generated;
     var mutation = WorldMutationCoordinator.init(&storage, testing.allocator, null, false);
 
     const place_result = (try mutation.applyBlockMutation(4, 4, 4, .torch)).?;

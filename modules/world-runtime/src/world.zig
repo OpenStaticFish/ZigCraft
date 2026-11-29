@@ -672,7 +672,7 @@ pub const World = struct {
         var iter = self.storage.iteratorUnsafe();
         while (iter.next()) |entry| {
             const chunk = &entry.value_ptr.*.chunk;
-            if (chunk.state == .generating or chunk.state == .unloading) continue;
+            if (!chunk.state.isPublished()) continue;
             if (chunk.modified and chunk.generated) {
                 dirty_keys.append(self.allocator, entry.key_ptr.*) catch |err| {
                     log.log.err("Failed to track dirty chunk ({}, {}) for save: {}", .{ entry.key_ptr.*.x, entry.key_ptr.*.z, err });
@@ -786,7 +786,7 @@ pub const World = struct {
         self.storage.chunks_mutex.lockShared();
         defer self.storage.chunks_mutex.unlockShared();
         const data = self.storage.chunks.get(.{ .x = cp.chunk_x, .z = cp.chunk_z }) orelse return null;
-        if (data.chunk.state == .generating or data.chunk.state == .unloading or !data.chunk.generated) return null;
+        if (!data.chunk.state.isPublished() or !data.chunk.generated) return null;
         const local = worldToLocal(world_x, world_z);
         const light = data.chunk.getLight(local.x, @intCast(world_y), local.z);
         return .{

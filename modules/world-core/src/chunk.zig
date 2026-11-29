@@ -27,6 +27,13 @@ pub const Chunk = struct {
         uploading,
         renderable,
         unloading,
+
+        pub fn isPublished(self: State) bool {
+            return switch (self) {
+                .missing, .queued_for_generation, .generating, .unloading => false,
+                else => true,
+            };
+        }
     };
 
     chunk_x: i32,

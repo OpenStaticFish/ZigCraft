@@ -1004,18 +1004,21 @@ test "end-to-end edited terrain survives save reload" {
 
     // Persist a real world-owned full-detail chunk, destroy that storage-only
     // world state, then recreate it and reload it.
-    var source_world = initStorageOnlyPersistenceWorld(allocator);
-    source_world.save_manager = try SaveManager.init(allocator, save_path, "edit-persistence", 923, "integration");
-    const edited_data = try source_world.storage.getOrCreate(0, 0);
-    edited_data.chunk.generated = true;
-    var y: u32 = 0;
-    while (y <= 96) : (y += 1) {
-        edited_data.chunk.setBlock(0, y, 0, if (y == 96) .grass else .stone);
+    {
+        var source_world = initStorageOnlyPersistenceWorld(allocator);
+        defer deinitStorageOnlyPersistenceWorld(&source_world);
+        source_world.save_manager = try SaveManager.init(allocator, save_path, "edit-persistence", 923, "integration");
+        const edited_data = try source_world.storage.getOrCreate(0, 0);
+        edited_data.chunk.generated = true;
+        edited_data.chunk.state = .generated;
+        var y: u32 = 0;
+        while (y <= 96) : (y += 1) {
+            edited_data.chunk.setBlock(0, y, 0, if (y == 96) .grass else .stone);
+        }
+        source_world.saveAllModifiedChunks();
+        try testing.expect(!edited_data.chunk.modified);
+        try testing.expectEqual(@as(usize, 0), source_world.takeSaveFailureWarningCount());
     }
-    source_world.saveAllModifiedChunks();
-    try testing.expect(!edited_data.chunk.modified);
-    try testing.expectEqual(@as(usize, 0), source_world.takeSaveFailureWarningCount());
-    deinitStorageOnlyPersistenceWorld(&source_world);
 
     var reloaded_world = initStorageOnlyPersistenceWorld(allocator);
     defer deinitStorageOnlyPersistenceWorld(&reloaded_world);

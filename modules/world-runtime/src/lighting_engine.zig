@@ -12,6 +12,34 @@ const block_registry = world_core.block_registry;
 const ChunkKey = world_core.ChunkKey;
 const ChunkStorage = @import("world-meshing").ChunkStorage;
 
+pub const RelightMeshes = struct {
+    // A 3x3 rebuild plus its twelve exterior face neighbors.
+    keys: [21]ChunkKey = undefined,
+    count: usize = 0,
+
+    pub fn items(self: *const RelightMeshes) []const ChunkKey {
+        return self.keys[0..self.count];
+    }
+
+    fn add(self: *RelightMeshes, key: ChunkKey) void {
+        for (self.items()) |existing| {
+            if (existing.x == key.x and existing.z == key.z) return;
+        }
+        self.keys[self.count] = key;
+        self.count += 1;
+    }
+};
+
+const Arrival = struct {
+    chunk: *Chunk,
+    token: u32,
+    meshes: *RelightMeshes,
+
+    fn owns(self: Arrival, chunk: *const Chunk) bool {
+        return self.chunk == chunk and chunk.state == .generating and chunk.job_token == self.token;
+    }
+};
+
 /// Rebuilds local lighting for saved chunks and propagates runtime edits.
 pub const WorldLightingEngine = struct {
     storage: *ChunkStorage,
@@ -24,13 +52,10 @@ pub const WorldLightingEngine = struct {
     /// The generation worker holds lighting_mutex through publication. Saved
     /// light can refer to sources edited while this chunk was absent, so rebuild
     /// it and its neighbors from blocks before exposing it as boundary input.
-    pub fn reconcileChunkArrivalLocked(self: *WorldLightingEngine, arriving: *Chunk) !void {
-        const needs_migration = !arriving.lighting_valid;
-        if (try self.relightArea(arriving.chunk_x, arriving.chunk_z, arriving)) {
-            // Refreshing derived lighting shouldn't force neighbors to be
-            // saved on unload. The worker still needs to migrate legacy saves.
-            if (needs_migration) arriving.modified = true;
-        }
+    pub fn reconcileChunkArrivalLocked(self: *WorldLightingEngine, arriving: *Chunk, token: u32) !?RelightMeshes {
+        var meshes: RelightMeshes = .{};
+        if (!try self.relightArea(arriving.chunk_x, arriving.chunk_z, .{ .chunk = arriving, .token = token, .meshes = &meshes })) return null;
+        return meshes;
     }
 
     pub fn recomputeArea(self: *WorldLightingEngine, center_cx: i32, center_cz: i32, local_x: u32, local_z: u32) !void {
@@ -113,7 +138,7 @@ pub const WorldLightingEngine = struct {
         }
     }
 
-    fn relightArea(self: *WorldLightingEngine, center_cx: i32, center_cz: i32, arriving: ?*Chunk) !bool {
+    fn relightArea(self: *WorldLightingEngine, center_cx: i32, center_cz: i32, arriving: ?Arrival) !bool {
         var component = ComponentChunks.init(self.allocator);
         defer component.deinit();
         defer {
@@ -156,14 +181,18 @@ pub const WorldLightingEngine = struct {
 
         self.storage.chunks_mutex.lock();
         defer self.storage.chunks_mutex.unlock();
+        if (arriving) |arrival| {
+            const current = self.storage.chunks.get(.{ .x = center_cx, .z = center_cz }) orelse return false;
+            if (!arrival.owns(&current.chunk)) return false;
+        }
         entries = component.iterator();
         while (entries.next()) |entry| {
             const chunk = entry.value_ptr.*;
             const updated = staged.get(entry.key_ptr.*).?;
             const was_valid = chunk.lighting_valid;
             chunk.lighting_valid = true;
+            if (!was_valid and (arriving == null or chunk == arriving.?.chunk)) chunk.modified = true;
             if (std.mem.eql(u8, std.mem.asBytes(&chunk.light), std.mem.asBytes(&updated.light))) {
-                if (arriving == null and !was_valid) chunk.modified = true;
                 continue;
             }
             // Neighboring meshes sample light across chunk faces even if the
@@ -171,13 +200,17 @@ pub const WorldLightingEngine = struct {
             for (CHUNK_INTERFACES) |edge| {
                 const key = ChunkKey{ .x = chunk.chunk_x + edge.dx, .z = chunk.chunk_z + edge.dz };
                 const neighbor = self.storage.chunks.get(key) orelse continue;
-                if (!canPinForLighting(&neighbor.chunk, arriving) or neighbor.chunk.dirty) continue;
-                if (faceLightChanged(chunk, updated, edge.face)) neighbor.chunk.dirty = true;
+                if (!canPinForLighting(&neighbor.chunk, null)) continue;
+                if (faceLightChanged(chunk, updated, edge.face)) {
+                    neighbor.chunk.dirty = true;
+                    if (arriving) |arrival| arrival.meshes.add(key);
+                }
             }
             @memcpy(&chunk.light, &updated.light);
             chunk.dirty = true;
             if (arriving == null) chunk.modified = true;
             chunk.markLightChanged();
+            if (arriving) |arrival| arrival.meshes.add(entry.key_ptr.*);
         }
         return true;
     }
@@ -195,18 +228,20 @@ pub const WorldLightingEngine = struct {
                 const key = ChunkKey{ .x = entry.key_ptr.x + edge.dx, .z = entry.key_ptr.z + edge.dz };
                 if (component.contains(key)) continue;
                 const data = self.storage.chunks.get(key) orelse continue;
-                if (data.chunk.state == .generating or data.chunk.state == .unloading) continue;
-                if (!data.chunk.generated or !data.chunk.lighting_valid) continue;
+                if (!canPinForLighting(&data.chunk, null) or !data.chunk.lighting_valid) continue;
                 try seedIncomingFace(entry.value_ptr.*, &data.chunk, edge.face, self.allocator, sky_queue, rgb_queue);
             }
         }
     }
 
-    fn pinLoadedArea(self: *WorldLightingEngine, component: *ComponentChunks, center_cx: i32, center_cz: i32, min_dx: i32, max_dx: i32, min_dz: i32, max_dz: i32, arriving: ?*Chunk) !bool {
+    fn pinLoadedArea(self: *WorldLightingEngine, component: *ComponentChunks, center_cx: i32, center_cz: i32, min_dx: i32, max_dx: i32, min_dz: i32, max_dz: i32, arriving: ?Arrival) !bool {
         self.storage.chunks_mutex.lockShared();
         defer self.storage.chunks_mutex.unlockShared();
 
         const center = self.storage.chunks.get(.{ .x = center_cx, .z = center_cz }) orelse return false;
+        if (arriving) |arrival| {
+            if (!arrival.owns(&center.chunk)) return false;
+        }
         if (!canPinForLighting(&center.chunk, arriving)) return false;
 
         var dz = min_dz;
@@ -224,9 +259,11 @@ pub const WorldLightingEngine = struct {
     }
 };
 
-fn canPinForLighting(chunk: *Chunk, arriving: ?*Chunk) bool {
+fn canPinForLighting(chunk: *const Chunk, arriving: ?Arrival) bool {
     // Test the synchronized lifecycle state before reading worker-owned data.
-    if (chunk.state == .unloading or (chunk.state == .generating and chunk != arriving)) return false;
+    if (chunk.state.isPublished()) return chunk.generated;
+    const arrival = arriving orelse return false;
+    if (!arrival.owns(chunk)) return false;
     return chunk.generated;
 }
 
@@ -466,12 +503,14 @@ test "WorldLightingEngine propagates RGB light through loaded chunk boundaries" 
     const center = try storage.getOrCreate(0, 0);
     const east = try storage.getOrCreate(1, 0);
     center.chunk.generated = true;
+    center.chunk.state = .generating;
     east.chunk.generated = true;
+    east.chunk.state = .generated;
     center.chunk.setBlock(CHUNK_SIZE_X - 1, 200, 1, .torch);
     var lighting = WorldLightingEngine.init(&storage, testing.allocator);
     storage.lighting_mutex.lock();
     defer storage.lighting_mutex.unlock();
-    try lighting.reconcileChunkArrivalLocked(&center.chunk);
+    try testing.expect((try lighting.reconcileChunkArrivalLocked(&center.chunk, center.chunk.job_token)) != null);
     try testing.expect(east.chunk.getLight(2, 200, 1).getBlockLightR() > 0);
 }
 
@@ -483,6 +522,7 @@ test "WorldLightingEngine unchanged saved arrival preserves resident mesh revisi
     const east = &(try storage.getOrCreate(1, 0)).chunk;
     for ([_]*Chunk{ arriving, east }) |chunk| {
         chunk.generated = true;
+        chunk.state = .generated;
         chunk.fill(.stone);
     }
     arriving.setBlock(CHUNK_SIZE_X - 1, 4, 4, .torch);
@@ -498,7 +538,7 @@ test "WorldLightingEngine unchanged saved arrival preserves resident mesh revisi
 
     storage.lighting_mutex.lock();
     defer storage.lighting_mutex.unlock();
-    try lighting.reconcileChunkArrivalLocked(arriving);
+    try testing.expect((try lighting.reconcileChunkArrivalLocked(arriving, arriving.job_token)) != null);
     try testing.expectEqual(before, east.getLight(0, 4, 4));
     try testing.expectEqual(revision, east.light_revision.load(.acquire));
     try testing.expect(!east.dirty and !east.modified and east.lighting_valid);
@@ -514,6 +554,7 @@ test "WorldLightingEngine saved arrival preserves resident light at every alloca
             const east = &(try storage.getOrCreate(1, 0)).chunk;
             for ([_]*Chunk{ arriving, east }) |chunk| {
                 chunk.generated = true;
+                chunk.state = .generated;
                 chunk.fill(.stone);
                 chunk.lighting_valid = true;
             }
@@ -532,7 +573,7 @@ test "WorldLightingEngine saved arrival preserves resident light at every alloca
             storage.lighting_mutex.lock();
             defer storage.lighting_mutex.unlock();
             var lighting = WorldLightingEngine.init(&storage, allocator);
-            lighting.reconcileChunkArrivalLocked(arriving) catch |err| {
+            const relit = lighting.reconcileChunkArrivalLocked(arriving, arriving.job_token) catch |err| {
                 try testing.expectEqualSlices(PackedLight, before, &east.light);
                 try testing.expectEqual(revision, east.light_revision.load(.acquire));
                 try testing.expect(east.lighting_valid and !east.dirty and !east.modified);
@@ -540,10 +581,11 @@ test "WorldLightingEngine saved arrival preserves resident light at every alloca
 
                 // Reattempt the same saved arrival with memory available.
                 lighting.allocator = testing.allocator;
-                try lighting.reconcileChunkArrivalLocked(arriving);
+                try testing.expect((try lighting.reconcileChunkArrivalLocked(arriving, arriving.job_token)) != null);
                 try testing.expect(east.getLight(1, 4, 4).getBlockLightB() > 0);
                 return err;
             };
+            try testing.expect(relit != null);
             try testing.expect(east.getLight(1, 4, 4).getBlockLightB() > 0);
             try testing.expectEqual(revision + 1, east.light_revision.load(.acquire));
         }
@@ -559,6 +601,8 @@ test "WorldLightingEngine removes stale light across an affected chunk boundary"
     const east = try storage.getOrCreate(1, 0);
     center.chunk.generated = true;
     east.chunk.generated = true;
+    center.chunk.state = .generated;
+    east.chunk.state = .generated;
     center.chunk.setBlock(CHUNK_SIZE_X - 1, 4, 1, .torch);
     var lighting = WorldLightingEngine.init(&storage, testing.allocator);
     try lighting.recomputeArea(0, 0, CHUNK_SIZE_X - 1, 1);
@@ -577,6 +621,8 @@ test "WorldLightingEngine keeps unaffected chunks out of local recomputes" {
     const distant = try storage.getOrCreate(2, 0);
     center.chunk.generated = true;
     distant.chunk.generated = true;
+    center.chunk.state = .generated;
+    distant.chunk.state = .generated;
     distant.chunk.setLight(1, 1, 1, PackedLight.init(0, 13));
 
     var lighting = WorldLightingEngine.init(&storage, testing.allocator);
@@ -595,6 +641,8 @@ test "WorldLightingEngine preserves neighbor light during interior recompute" {
     const east = try storage.getOrCreate(1, 0);
     center.chunk.generated = true;
     east.chunk.generated = true;
+    center.chunk.state = .generated;
+    east.chunk.state = .generated;
     east.chunk.setBlock(0, 4, 1, .torch);
 
     var lighting = WorldLightingEngine.init(&storage, testing.allocator);

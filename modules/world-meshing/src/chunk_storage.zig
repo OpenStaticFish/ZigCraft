@@ -260,11 +260,7 @@ pub const ChunkStorage = struct {
     pub fn pinMeshNeighborLocked(self: *ChunkStorage, key: ChunkKey) ?*const Chunk {
         const data = self.chunks.get(key) orelse return null;
         const chunk = &data.chunk;
-        switch (chunk.state) {
-            .missing, .queued_for_generation, .generating, .unloading => return null,
-            else => {},
-        }
-        if (!chunk.generated) return null;
+        if (!chunk.state.isPublished() or !chunk.generated) return null;
         chunk.pin();
         return chunk;
     }
