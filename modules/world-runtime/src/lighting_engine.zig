@@ -40,6 +40,25 @@ const Arrival = struct {
     }
 };
 
+pub const Eviction = struct {
+    chunk: *Chunk,
+    view_revision: *const u64,
+    expected_revision: u64,
+
+    /// Caller holds chunks_mutex. The only remaining pin must be ours.
+    pub fn canCommit(self: Eviction) bool {
+        return self.view_revision.* == self.expected_revision and
+            canClaimEviction(self.chunk, 1);
+    }
+};
+
+pub fn canClaimEviction(chunk: *const Chunk, owned_pins: u32) bool {
+    return switch (chunk.state) {
+        .generating, .meshing, .uploading, .unloading => false,
+        else => chunk.pin_count.load(.acquire) == owned_pins and !chunk.relight_pending,
+    };
+}
+
 /// Rebuilds local lighting for saved chunks and propagates runtime edits.
 pub const WorldLightingEngine = struct {
     storage: *ChunkStorage,
@@ -89,23 +108,33 @@ pub const WorldLightingEngine = struct {
     }
 
     fn relightWithSnapshot(self: *WorldLightingEngine, cx: i32, cz: i32, arrival: ?Arrival, meshes: *RelightMeshes) !bool {
-        return self.relightArea(cx, cz, arrival, meshes, true, false) catch |err| switch (err) {
+        return self.relightArea(cx, cz, arrival, meshes, true, null) catch |err| switch (err) {
             // A competing relight/edit/publication won the race. Retry once
             // under the lock so continuous mutations cannot starve a rebuild.
-            error.RelightInputsChanged => self.relightArea(cx, cz, arrival, meshes, false, false),
+            error.RelightInputsChanged => self.relightArea(cx, cz, arrival, meshes, false, null),
             else => err,
         };
     }
 
-    /// Caller holds lighting_mutex and has marked the pinned source unloading.
-    /// Keep the source out of both the rebuild and its incoming boundary.
-    /// A null result means the frame has already spent its eviction relight budget.
-    pub fn reconcileEvictionLocked(self: *WorldLightingEngine, source: *const Chunk, budget: *usize) !?RelightMeshes {
+    /// Caller holds lighting_mutex and pins the source. Only mark it unloading
+    /// when the survivor light and current view can be committed together.
+    pub fn reconcileEvictionLocked(self: *WorldLightingEngine, eviction: Eviction, budget: *usize) !?RelightMeshes {
+        const source = eviction.chunk;
         var meshes: RelightMeshes = .{};
-        if (self.hasSurvivingLightContribution(source)) {
+        if (source.generated and self.hasSurvivingLightContribution(source)) {
             if (budget.* == 0) return null;
             budget.* -= 1;
-            _ = try self.relightArea(source.chunk_x, source.chunk_z, null, &meshes, false, true);
+            const rebuilt = self.relightArea(source.chunk_x, source.chunk_z, null, &meshes, true, eviction) catch |err| switch (err) {
+                error.RelightInputsChanged => return null,
+                else => return err,
+            };
+            if (!rebuilt) return null;
+        } else {
+            self.storage.chunks_mutex.lock();
+            defer self.storage.chunks_mutex.unlock();
+            if (!eviction.canCommit()) return null;
+            source.state = .unloading;
+            self.storage.lighting_epoch +%= 1;
         }
         return meshes;
     }
@@ -219,7 +248,7 @@ pub const WorldLightingEngine = struct {
         }
     }
 
-    fn relightArea(self: *WorldLightingEngine, center_cx: i32, center_cz: i32, arriving: ?Arrival, meshes: *RelightMeshes, allow_concurrent_readers: bool, evicting: bool) !bool {
+    fn relightArea(self: *WorldLightingEngine, center_cx: i32, center_cz: i32, arriving: ?Arrival, meshes: *RelightMeshes, allow_concurrent_readers: bool, eviction: ?Eviction) !bool {
         var component = ComponentChunks.init(self.allocator);
         defer component.deinit();
         defer {
@@ -229,7 +258,7 @@ pub const WorldLightingEngine = struct {
 
         const residency = self.storage.getMapSurfaceRevision();
         const epoch = self.storage.lighting_epoch;
-        if (!try self.pinLoadedArea(&component, center_cx, center_cz, -1, 1, -1, 1, arriving, !evicting)) return false;
+        if (!try self.pinLoadedArea(&component, center_cx, center_cz, -1, 1, -1, 1, arriving, eviction == null)) return false;
 
         // Propagation can allocate. Keep the completed lighting (and its
         // revision) intact until both passes have succeeded.
@@ -262,7 +291,8 @@ pub const WorldLightingEngine = struct {
         // Apply it only after direct sunlight is initialized in scratch.
         const boundaries = try self.allocator.alloc(BoundaryFace, if (local_arrival) 0 else staged.count() * CHUNK_INTERFACES.len);
         defer self.allocator.free(boundaries);
-        const faces = if (local_arrival) boundaries else self.captureRelightBoundary(&staged, boundaries);
+        const excluded = if (eviction) |departing| departing.chunk else null;
+        const faces = if (local_arrival) boundaries else self.captureRelightBoundary(&staged, boundaries, excluded);
         defer for (faces) |face| face.source.unpin();
         {
             if (allow_concurrent_readers) self.storage.lighting_mutex.unlock();
@@ -298,6 +328,10 @@ pub const WorldLightingEngine = struct {
         if (allow_concurrent_readers and (epoch != self.storage.lighting_epoch or residency != self.storage.getMapSurfaceRevision())) {
             return error.RelightInputsChanged;
         }
+        if (eviction) |departing| {
+            if (!departing.canCommit()) return false;
+            departing.chunk.state = .unloading;
+        }
         self.storage.lighting_epoch +%= 1;
         entries = component.iterator();
         while (entries.next()) |entry| {
@@ -305,7 +339,7 @@ pub const WorldLightingEngine = struct {
             const updated = staged.get(entry.key_ptr.*).?;
             const was_valid = chunk.lighting_valid;
             if (!local_arrival or chunk == arriving.?.chunk) chunk.lighting_valid = true;
-            if (!evicting and !was_valid and (arriving == null or chunk == arriving.?.chunk)) chunk.modified = true;
+            if (eviction == null and !was_valid and (arriving == null or chunk == arriving.?.chunk)) chunk.modified = true;
             if (std.mem.eql(u8, std.mem.asBytes(&chunk.light), std.mem.asBytes(&updated.light))) {
                 continue;
             }
@@ -322,14 +356,14 @@ pub const WorldLightingEngine = struct {
             }
             @memcpy(&chunk.light, &updated.light);
             chunk.dirty = true;
-            if (arriving == null and !evicting) chunk.modified = true;
+            if (arriving == null and eviction == null) chunk.modified = true;
             chunk.markLightChanged();
             meshes.add(entry.key_ptr.*);
         }
         return true;
     }
 
-    fn captureRelightBoundary(self: *WorldLightingEngine, component: *const ComponentChunks, faces: []BoundaryFace) []BoundaryFace {
+    fn captureRelightBoundary(self: *WorldLightingEngine, component: *const ComponentChunks, faces: []BoundaryFace, excluded: ?*Chunk) []BoundaryFace {
         self.storage.chunks_mutex.lockShared();
         defer self.storage.chunks_mutex.unlockShared();
 
@@ -340,7 +374,7 @@ pub const WorldLightingEngine = struct {
                 const key = ChunkKey{ .x = entry.key_ptr.x + edge.dx, .z = entry.key_ptr.z + edge.dz };
                 if (component.contains(key)) continue;
                 const data = self.storage.chunks.get(key) orelse continue;
-                if (!canPinForLighting(&data.chunk, null) or !data.chunk.lighting_valid) continue;
+                if (&data.chunk == excluded or !canPinForLighting(&data.chunk, null) or !data.chunk.lighting_valid) continue;
                 data.chunk.pin();
                 faces[count].capture(entry.value_ptr.*, &data.chunk, edge.face);
                 count += 1;
@@ -366,6 +400,7 @@ pub const WorldLightingEngine = struct {
             var dx = min_dx;
             while (dx <= max_dx) : (dx += 1) {
                 const key = ChunkKey{ .x = center_cx + dx, .z = center_cz + dz };
+                if (!require_center and dx == 0 and dz == 0) continue;
                 const data = self.storage.chunks.get(key) orelse continue;
                 if (!canPinForLighting(&data.chunk, arriving)) continue;
                 try component.put(key, &data.chunk);
