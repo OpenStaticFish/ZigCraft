@@ -130,15 +130,6 @@ if [[ "$CAPTURE_RESULT" == success ]]; then
         echo "$pass"
         exit 0
     fi
-elif [[ ! -s "$answer" || $(cat "$answer") == "$pass" ]]; then
-    {
-        printf 'Deterministic visual check failed: %s.\n' "$failure_class"
-        printf 'No model diagnosis was available for this failure.\n'
-        if [[ -f "$evidence/outcomes.txt" ]]; then
-            printf '\n'
-            tail -c 16384 "$evidence/outcomes.txt" | sed 's/^/    /'
-        fi
-    } > "$answer"
 fi
 
 # A maintainer may close a tracker while the model is running.
@@ -152,7 +143,17 @@ body="$RUNNER_TEMP/visual-publication.md"
     fi
     printf '%s\n\n' "$run_marker"
     printf 'Menu capture at %s · [Workflow run](%s)\n\n' "$GITHUB_SHA" "$run_url"
-    python3 scripts/opencode_visual_markdown.py "$answer"
+    if [[ "$CAPTURE_RESULT" == failure && ( ! -s "$answer" || $(cat "$answer") == "$pass" ) ]]; then
+        printf 'Deterministic visual check failed: %s.\n' "$failure_class"
+        printf 'No model diagnosis was available for this failure.\n'
+        if [[ -f "$evidence/outcomes.txt" ]]; then
+            printf '\n'
+            tail -c 16384 "$evidence/outcomes.txt" |
+                python3 scripts/opencode_visual_markdown.py --literal /dev/stdin
+        fi
+    else
+        python3 scripts/opencode_visual_markdown.py --repository "$GITHUB_REPOSITORY" "$answer"
+    fi
 } > "$body"
 bash scripts/authorize_source_task.sh
 if [[ -n "$open_tracker" ]]; then

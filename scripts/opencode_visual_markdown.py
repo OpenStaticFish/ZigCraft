@@ -1,31 +1,49 @@
 """Restrict visual diagnoses to Markdown without model-supplied links or images."""
 
+import argparse
 import re
 import sys
 from pathlib import Path
+from textwrap import indent
 
-from opencode_discussion_markdown import AT_SIGN
-
-
-# GitHub Markdown supports inline/reference links and images, angle-bracket
-# autolinks and HTML, and bare web URLs. Escape their opening syntax.
-LINK_OPEN = re.compile(r"(\\*)([\[<])")
-WEB_ADDRESS = re.compile(r"https?(?=://)|www(?=\.)", re.IGNORECASE)
+from opencode_discussion_markdown import ReplyHTML, github_preview
 
 
-def escape_link_open(match):
-    backslashes, opener = match.groups()
-    if len(backslashes) % 2:
-        return match[0]
-    return backslashes + "\\" + opener
+LINK_OR_MEDIA = re.compile(r"<(?:a|img|picture|video|audio|source)\b", re.IGNORECASE)
 
 
-def restrict_markdown(diagnosis):
-    diagnosis = AT_SIGN.sub("＠", diagnosis)
-    diagnosis = LINK_OPEN.sub(escape_link_open, diagnosis)
-    return WEB_ADDRESS.sub(r"\g<0>\\", diagnosis)
+def literal_block(text):
+    # A closing fence must be on its own line and at least as long as the opener.
+    fences = []
+    for character in ("~", "`"):
+        closing = re.compile(rf" {{0,3}}({character}+)[ \t]*")
+        lengths = (len(match[1]) for line in text.splitlines() if (match := closing.fullmatch(line)))
+        fences.append(character * max(3, max(lengths, default=0) + 1))
+    fence = min(fences, key=len)
+    if not text.endswith("\n"):
+        text += "\n"
+    # Exceptionally long fence lines can push the body over GitHub's size limit.
+    if len(text) + 2 * len(fence) > 60_000:
+        return indent(text, "    ")
+    return f"{fence}\n{text}{fence}\n"
+
+
+def restrict_markdown(diagnosis, render):
+    rendered = render(diagnosis)
+    if not rendered.strip() or LINK_OR_MEDIA.search(rendered) or ReplyHTML(rendered).changed:
+        return literal_block(diagnosis)
+    return diagnosis
 
 
 if __name__ == "__main__":
-    diagnosis = Path(sys.argv[1]).read_text(encoding="utf-8", errors="replace")
-    sys.stdout.write(restrict_markdown(diagnosis))
+    parser = argparse.ArgumentParser()
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--repository")
+    mode.add_argument("--literal", action="store_true")
+    parser.add_argument("path", type=Path)
+    args = parser.parse_args()
+    text = args.path.read_bytes().decode("utf-8", errors="replace")
+    if args.literal:
+        sys.stdout.write(literal_block(text))
+    else:
+        sys.stdout.write(restrict_markdown(text, lambda source: github_preview(args.repository, source)))
