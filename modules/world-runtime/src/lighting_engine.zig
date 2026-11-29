@@ -239,6 +239,7 @@ pub const WorldLightingEngine = struct {
         const boundaries = try self.allocator.alloc(BoundaryFace, if (local_arrival) 0 else staged.count() * CHUNK_INTERFACES.len);
         defer self.allocator.free(boundaries);
         const faces = if (local_arrival) boundaries else self.captureRelightBoundary(&staged, boundaries);
+        defer for (faces) |face| face.source.unpin();
         {
             if (allow_concurrent_readers) self.storage.lighting_mutex.unlock();
             defer if (allow_concurrent_readers) self.storage.lighting_mutex.lock();
@@ -316,6 +317,7 @@ pub const WorldLightingEngine = struct {
                 if (component.contains(key)) continue;
                 const data = self.storage.chunks.get(key) orelse continue;
                 if (!canPinForLighting(&data.chunk, null) or !data.chunk.lighting_valid) continue;
+                data.chunk.pin();
                 faces[count].capture(entry.value_ptr.*, &data.chunk, edge.face);
                 count += 1;
             }
@@ -377,11 +379,13 @@ const ChunkInterface = enum {
 };
 const BoundaryFace = struct {
     target: *Chunk,
+    source: *Chunk,
     side: ChunkInterface,
     light: [@max(CHUNK_SIZE_X, CHUNK_SIZE_Z) * CHUNK_SIZE_Y]PackedLight,
 
-    fn capture(self: *BoundaryFace, target: *Chunk, source: *const Chunk, side: ChunkInterface) void {
+    fn capture(self: *BoundaryFace, target: *Chunk, source: *Chunk, side: ChunkInterface) void {
         self.target = target;
+        self.source = source;
         self.side = side;
         for (0..faceWidth(side)) |h| {
             const x, const z = facePosition(side.opposite(), @intCast(h));
@@ -730,11 +734,14 @@ test "WorldLightingEngine retries saved arrivals and edits when an unlocked snap
     const EditDuringPropagation = struct {
         storage: *ChunkStorage,
         neighbor: *Chunk,
+        exterior: *Chunk,
         edited: bool = false,
+        exterior_pinned: bool = false,
 
         fn alloc(context: *anyopaque, len: usize, alignment: std.mem.Alignment, ret_addr: usize) ?[*]u8 {
             const self: *@This() = @ptrCast(@alignCast(context));
             if (!self.edited and self.storage.lighting_mutex.tryLock()) {
+                self.exterior_pinned = self.exterior.isPinned();
                 self.neighbor.setBlock(0, 4, 4, .stone);
                 self.storage.lighting_epoch +%= 1;
                 self.edited = true;
@@ -751,6 +758,11 @@ test "WorldLightingEngine retries saved arrivals and edits when an unlocked snap
     defer storage.deinitWithoutRHI();
     const arriving = &(try storage.getOrCreate(0, 0)).chunk;
     const east = &(try storage.getOrCreate(1, 0)).chunk;
+    const exterior = &(try storage.getOrCreate(2, 0)).chunk;
+    exterior.fill(.stone);
+    exterior.generated = true;
+    exterior.state = .generated;
+    exterior.lighting_valid = true;
     arriving.fill(.stone);
     arriving.setBlock(CHUNK_SIZE_X - 1, 4, 4, .torch);
     arriving.generated = true;
@@ -760,7 +772,7 @@ test "WorldLightingEngine retries saved arrivals and edits when an unlocked snap
     east.generated = true;
     east.state = .generated;
     const revision = east.light_revision.load(.acquire);
-    var edit = EditDuringPropagation{ .storage = &storage, .neighbor = east };
+    var edit = EditDuringPropagation{ .storage = &storage, .neighbor = east, .exterior = exterior };
     var lighting = WorldLightingEngine.init(&storage, .{ .ptr = &edit, .vtable = &.{
         .alloc = EditDuringPropagation.alloc,
         .resize = std.mem.Allocator.noResize,
@@ -774,13 +786,16 @@ test "WorldLightingEngine retries saved arrivals and edits when an unlocked snap
         arriving.state = .generated;
     }
     try testing.expect(edit.edited);
+    try testing.expect(edit.exterior_pinned and !exterior.isPinned());
     try testing.expectEqual(@as(u4, 0), east.getBlockLight(0, 4, 4));
     try testing.expectEqual(revision, east.light_revision.load(.acquire));
 
     east.setBlock(0, 4, 4, .air);
     edit.edited = false;
+    edit.exterior_pinned = false;
     try lighting.recomputeArea(0, 0, 0, 0);
     try testing.expect(edit.edited);
+    try testing.expect(edit.exterior_pinned and !exterior.isPinned());
     try testing.expectEqual(@as(u4, 0), east.getBlockLight(0, 4, 4));
     try testing.expectEqual(revision, east.light_revision.load(.acquire));
 }

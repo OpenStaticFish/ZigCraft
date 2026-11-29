@@ -68,7 +68,7 @@ pub const ChunkMesh = struct {
     fluid_allocation: ?VertexAllocation = null,
     // These describe the uploaded mesh; pending or failed uploads must not
     // change the region in which the current water draw can sample reflections.
-    fluid_bounds: ?struct { min: [3]f32, max: [3]f32 } = null,
+    fluid_bounds: ?FluidBounds = null,
 
     ready: bool = false,
 
@@ -252,14 +252,34 @@ pub const ChunkMesh = struct {
         self.diag_total_verts = total;
     }
 
+    const FluidBounds = struct { min: [3]f32, max: [3]f32 };
+
+    pub const StagedUpload = struct {
+        solid: ?VertexAllocation = null,
+        cutout: ?VertexAllocation = null,
+        fluid: ?VertexAllocation = null,
+        fluid_bounds: ?FluidBounds = null,
+
+        pub fn discard(self: StagedUpload, allocator: *GlobalVertexAllocator) void {
+            if (self.solid) |allocation| allocator.free(allocation);
+            if (self.cutout) |allocation| allocator.free(allocation);
+            if (self.fluid) |allocation| allocator.free(allocation);
+        }
+    };
+
     pub fn upload(self: *ChunkMesh, allocator: *GlobalVertexAllocator) void {
+        if (self.stageUpload(allocator)) |staged| {
+            self.publishUpload(allocator, staged);
+        } else {
+            self.ready = self.solid_allocation != null or self.cutout_allocation != null or self.fluid_allocation != null;
+        }
+    }
+
+    /// Transfer without replacing the drawable mesh. On a failed transfer
+    /// the pending vertices remain available for a later retry.
+    pub fn stageUpload(self: *ChunkMesh, allocator: *GlobalVertexAllocator) ?StagedUpload {
         self.mutex.lock();
         defer self.mutex.unlock();
-
-        const old_solid = self.solid_allocation;
-        const old_cutout = self.cutout_allocation;
-        const old_fluid = self.fluid_allocation;
-        const had_old_allocations = old_solid != null or old_cutout != null or old_fluid != null;
 
         const solid_count: u32 = if (self.pending_solid) |v| @intCast(v.len) else 0;
         const cutout_count: u32 = if (self.pending_cutout) |v| @intCast(v.len) else 0;
@@ -332,7 +352,7 @@ pub const ChunkMesh = struct {
         }
 
         if (alloc_ok) {
-            self.fluid_bounds = null;
+            var bounds: ?FluidBounds = null;
             if (self.pending_fluid) |vertices| {
                 if (vertices.len > 0) {
                     var min = vertices[0].pos;
@@ -343,7 +363,7 @@ pub const ChunkMesh = struct {
                             max[axis] = @max(max[axis], vertex.pos[axis]);
                         }
                     }
-                    self.fluid_bounds = .{ .min = min, .max = max };
+                    bounds = .{ .min = min, .max = max };
                 }
             }
             if (self.pending_solid) |v| self.allocator.free(v);
@@ -353,22 +373,26 @@ pub const ChunkMesh = struct {
             self.pending_cutout = null;
             self.pending_fluid = null;
 
-            if (old_solid) |a| allocator.free(a);
-            if (old_cutout) |a| allocator.free(a);
-            if (old_fluid) |a| allocator.free(a);
-            self.solid_allocation = new_solid;
-            self.cutout_allocation = new_cutout;
-            self.fluid_allocation = new_fluid;
-            self.ready = true;
+            return .{ .solid = new_solid, .cutout = new_cutout, .fluid = new_fluid, .fluid_bounds = bounds };
         } else {
             if (new_solid) |a| allocator.free(a);
             if (new_cutout) |a| allocator.free(a);
             if (new_fluid) |a| allocator.free(a);
-            self.solid_allocation = old_solid;
-            self.cutout_allocation = old_cutout;
-            self.fluid_allocation = old_fluid;
-            self.ready = had_old_allocations;
+            return null;
         }
+    }
+
+    pub fn publishUpload(self: *ChunkMesh, allocator: *GlobalVertexAllocator, staged: StagedUpload) void {
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        if (self.solid_allocation) |a| allocator.free(a);
+        if (self.cutout_allocation) |a| allocator.free(a);
+        if (self.fluid_allocation) |a| allocator.free(a);
+        self.solid_allocation = staged.solid;
+        self.cutout_allocation = staged.cutout;
+        self.fluid_allocation = staged.fluid;
+        self.fluid_bounds = staged.fluid_bounds;
+        self.ready = true;
     }
 
     /// Replaces all GPU allocations with externally produced vertex ranges.
