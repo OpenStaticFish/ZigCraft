@@ -137,6 +137,7 @@ pub const WorstFrame = struct {
 pub const BuildMetadata = struct {
     mode: []const u8,
     world: []const u8,
+    timing_limits_enforced: bool = true,
     sampled_scene: []const u8 = "world",
     headless: bool = true,
     resolution: [2]u32 = .{ 1920, 1080 },
@@ -204,6 +205,14 @@ pub const SloThresholds = struct {
     draw_calls_max: f64,
     vertices_max: f64,
     gpu_memory_mb_max: f64,
+
+    fn exceededBy(self: SloThresholds, results: BenchmarkResults) bool {
+        const slow = results.fps.p1 < self.fps_p1_min or results.max_frame_ms > self.max_frame_ms;
+        return (results.build.timing_limits_enforced and slow) or
+            results.draw_calls_avg > self.draw_calls_max or
+            results.vertices_avg > self.vertices_max or
+            results.gpu_memory_mb_max > self.gpu_memory_mb_max;
+    }
 };
 
 pub const BenchmarkRunner = struct {
@@ -235,7 +244,11 @@ pub const BenchmarkRunner = struct {
             .render_distance = render_distance,
             .duration_s = duration_s,
             .world_seed = world_seed,
-            .build = .{ .mode = build_mode, .world = benchmark_world },
+            .build = .{
+                .mode = build_mode,
+                .world = benchmark_world,
+                .timing_limits_enforced = !environmentFlag("ZIGCRAFT_BENCHMARK_REPORT_ONLY_TIMING"),
+            },
             .provenance = provenanceFromEnvironment(),
             .output_path = output_path,
             .start_ms = nowMs(),
@@ -492,18 +505,9 @@ pub fn validateResults(results: BenchmarkResults) !void {
         if (!std.math.isFinite(@field(results.gpu_ms.completed_pass_ms_avg, field.name))) return error.NonFiniteBenchmarkResult;
     }
     const thresholds = thresholdsForResults(results);
-    const breached = results.fps.p1 < thresholds.fps_p1_min or
-        results.max_frame_ms > thresholds.max_frame_ms or
-        results.draw_calls_avg > thresholds.draw_calls_max or
-        results.vertices_avg > thresholds.vertices_max or
-        results.gpu_memory_mb_max > thresholds.gpu_memory_mb_max;
-    if (breached) {
-        std.log.err("benchmark SLO breach for {s}: p1 FPS {d:.2}/{d:.2}, max frame {d:.2}/{d:.2}ms, draw calls {d:.2}/{d:.2}, vertices {d:.2}/{d:.2}, GPU memory {d:.2}/{d:.2}MiB", .{
+    if (thresholds.exceededBy(results)) {
+        std.log.err("benchmark SLO breach for {s}: draw calls {d:.2}/{d:.2}, vertices {d:.2}/{d:.2}, GPU memory {d:.2}/{d:.2}MiB", .{
             results.preset,
-            results.fps.p1,
-            thresholds.fps_p1_min,
-            results.max_frame_ms,
-            thresholds.max_frame_ms,
             results.draw_calls_avg,
             thresholds.draw_calls_max,
             results.vertices_avg,
@@ -511,6 +515,9 @@ pub fn validateResults(results: BenchmarkResults) !void {
             results.gpu_memory_mb_max,
             thresholds.gpu_memory_mb_max,
         });
+        if (results.build.timing_limits_enforced) {
+            std.log.warn("benchmark timing limits: p1 FPS {d:.2}/{d:.2}, max frame {d:.2}/{d:.2}ms", .{ results.fps.p1, thresholds.fps_p1_min, results.max_frame_ms, thresholds.max_frame_ms });
+        }
         const cpu = results.cpu_phase_ms_avg;
         const gpu = results.gpu_ms.completed_pass_ms_avg;
         std.log.warn("benchmark wall ms avg: frame={d:.2} beginFrame={d:.2} (fence wait={d:.2}) screen update={d:.2} record/draw={d:.2} endFrame/submit={d:.2}", .{ results.frame_ms.avg, cpu.begin_frame, cpu.fence_wait_within_begin_frame, cpu.screen_update, cpu.record_draw, cpu.end_frame_submit });
@@ -535,6 +542,28 @@ fn thresholdsForResults(results: BenchmarkResults) SloThresholds {
         thresholds.draw_calls_max *= 1.0 + extra_chunks * 0.05;
     }
     return thresholds;
+}
+
+test "hosted timing is report-only and resource budgets still apply" {
+    var runner = try BenchmarkRunner.init(std.testing.allocator, "low", "stationary", 6, 1, 1, "Debug", "overworld", "unused.json");
+    defer runner.deinit();
+    runner.warmup_ready = true;
+    var gpu = std.mem.zeroes(GpuTimingResults);
+    gpu.submitted_frame_index = 1;
+    try runner.recordFrame(1, .{}, gpu, null, 1, 1);
+    var result = try runner.makeResults();
+    const limits = thresholdsForResults(result);
+    try std.testing.expectEqual(@as(f64, 1), result.fps.p1);
+    try std.testing.expectEqual(@as(f64, 1000), result.max_frame_ms);
+    result.build.timing_limits_enforced = true;
+    try std.testing.expect(limits.exceededBy(result));
+    result.build.timing_limits_enforced = false;
+    try validateResults(result);
+    inline for (.{ "draw_calls_avg", "vertices_avg", "gpu_memory_mb_max" }, .{ limits.draw_calls_max, limits.vertices_max, limits.gpu_memory_mb_max }) |field, limit| {
+        var over_budget = result;
+        @field(over_budget, field) = limit + 1;
+        try std.testing.expect(limits.exceededBy(over_budget));
+    }
 }
 
 fn results_json(results: BenchmarkResults, allocator: std.mem.Allocator) ![]u8 {

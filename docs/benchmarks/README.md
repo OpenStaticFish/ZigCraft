@@ -52,8 +52,12 @@ while chunks stream during measurement. Earlier runs could substitute the
 loading screen, particularly during traversal and teleport. Comparisons require
 the same scene policy before applying the individual metric checks.
 
-The harness enforces absolute preset limits for p1 FPS, worst frame time, draw
-calls, vertices, and GPU resource memory before writing a successful result.
+On both hosted Lavapipe runners, p1 FPS and worst frame time are measurements,
+not pass/fail criteria. The manual workflow sets
+`ZIGCRAFT_BENCHMARK_REPORT_ONLY_TIMING=1` and publishes trends without failing
+on Bencher alerts. Local runs still enforce the preset timing limits by default.
+The JSON records the policy in `build.timing_limits_enforced`.
+Draw calls, vertices, and GPU resource memory remain hard limits on every runner.
 An SLO breach exits nonzero and writes `<scenario>.json.slo-failure.json` for
 diagnosis. This artifact cannot be used as a successful result or baseline.
 The hosted matrix uses `--keep-going` to collect all scenarios and fails the

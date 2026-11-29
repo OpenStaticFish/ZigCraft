@@ -10,7 +10,10 @@ expected_testbeds = {
   "blacksmith-16vcpu-ubuntu-2404" => "blacksmith-16vcpu-ubuntu-2404-lavapipe-world-v2",
 }
 abort "untested benchmark runner" unless runners.sort == expected_testbeds.keys.sort
-step = workflow.dig("jobs", "benchmark", "steps").find { |s| s["name"] == "Publish Bencher trends" }
+steps = workflow.dig("jobs", "benchmark", "steps")
+suite = steps.find { |s| s["id"] == "suite" }
+abort "hosted timings must be report-only" unless suite.dig("env", "ZIGCRAFT_BENCHMARK_REPORT_ONLY_TIMING") == "1"
+step = steps.find { |s| s["name"] == "Publish Bencher trends" }
 # Capture the CLI arguments from the shipped workflow step without contacting Bencher.
 command = "bencher() { printf '%s\\n' \"$@\" > arguments; }\n" + step.fetch("run")
 
@@ -35,6 +38,7 @@ Dir.mktmpdir do |dir|
            "BENCHER_PROJECT" => "fixture", "BENCHER_BRANCH" => "dev", "RUNNER_TEMP" => dir}
     abort "publication failed" unless system(env, "bash", "-euo", "pipefail", "-c", command, chdir: dir)
     args = File.readlines(File.join(dir, "arguments"), chomp: true)
+    abort "trend alerts must not fail the hosted benchmark" if args.include?("--err") || args.include?("--error-on-alert")
     abort "wrong testbed for #{runner}" unless args.fetch(args.index("--testbed") + 1) == expected
     abort "expected Bencher JSON adapter" unless args.fetch(args.index("--adapter") + 1) == "json"
     report = JSON.parse(File.read(args.fetch(args.index("--file") + 1)))
