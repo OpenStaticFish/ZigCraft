@@ -642,7 +642,7 @@ pub const ChunkQueueCoordinator = struct {
             // Lighting workers can invalidate this upload during the transfer.
             switch (self.gpu.queueGpuMesh(data, ref.job_token, force_cpu_mesh)) {
                 .queued => {},
-                .deferred => self.deferGpuUpload(key, data, ref.job_token),
+                .deferred => self.deferGpuUpload(ref, data),
                 .unavailable => {
                     if (self.upload_queue.pending_cpu != null) {
                         // The pop above reserved room; no allocation or
@@ -676,13 +676,19 @@ pub const ChunkQueueCoordinator = struct {
         }
     }
 
-    fn deferGpuUpload(self: *ChunkQueueCoordinator, key: ChunkKey, expected: *world_meshing.ChunkData, job_token: u32) void {
+    fn deferGpuUpload(self: *ChunkQueueCoordinator, ref: UploadRef, expected: *world_meshing.ChunkData) void {
+        const key = ref.key;
         const retry_mesh = retry: {
-            self.storage.chunks_mutex.lock();
+            if (!self.storage.chunks_mutex.tryLock()) {
+                // The popped entry reserved a slot. Retry on a later frame,
+                // validating its original token before submitting again.
+                self.upload_queue.ready.push(ref) catch unreachable;
+                return;
+            }
             defer self.storage.chunks_mutex.unlock();
             const data = self.storage.chunks.get(key) orelse return;
             const chunk = &data.chunk;
-            if (data != expected or chunk.state != .uploading or chunk.job_token != job_token) return;
+            if (data != expected or chunk.state != .uploading or chunk.job_token != ref.job_token) return;
             chunk.mesh_attempts +|= 1;
             // Persistent GPU queue or block-buffer pressure falls back to CPU.
             if (chunk.mesh_attempts >= 8) chunk.force_cpu_mesh = true;
@@ -690,7 +696,7 @@ pub const ChunkQueueCoordinator = struct {
             chunk.state = if (retry_mesh) .generated else .mesh_ready;
             break :retry retry_mesh;
         };
-        if (retry_mesh) self.enqueuePendingMesh(key.x, key.z, job_token) else self.enqueuePendingUpload(key.x, key.z);
+        if (retry_mesh) self.enqueuePendingMesh(key.x, key.z, ref.job_token) else self.enqueuePendingUpload(key.x, key.z);
     }
 
     /// False leaves ownership with the caller. True consumes the transfer
@@ -1572,13 +1578,72 @@ test "deferred GPU upload preserves a newer remesh transition" {
     var coordinator = try ChunkQueueCoordinator.init(testing.allocator, &storage, undefined, undefined, undefined, undefined, undefined, 1, &gpu);
     defer coordinator.deinit();
     coordinator.requestDirtyRemesh(0, 0);
-    coordinator.deferGpuUpload(.{ .x = 0, .z = 0 }, data, captured_token);
+    coordinator.deferGpuUpload(.{ .key = .{ .x = 0, .z = 0 }, .job_token = captured_token }, data);
 
     try testing.expectEqual(Chunk.State.generated, data.chunk.state);
     try testing.expectEqual(@as(u8, 0), data.chunk.mesh_attempts);
     try testing.expectEqual(@as(usize, 1), coordinator.pending_mesh_incoming.items.len);
     try testing.expectEqual(data.chunk.job_token, coordinator.pending_mesh_incoming.items[0].job_token);
     try testing.expectEqual(@as(usize, 0), coordinator.pending_upload_incoming.items.len);
+}
+
+test "GPU deferral retains the selected upload without waiting on a storage writer" {
+    const testing = std.testing;
+    const rhi = @import("engine-rhi").rhi;
+    const Device = struct {
+        storage: *ChunkStorage,
+        writes: usize = 0,
+        fn createBuffer(_: *anyopaque, _: usize, _: rhi.BufferUsage) rhi.RhiError!rhi.BufferHandle {
+            return 1;
+        }
+        fn destroyBuffer(_: *anyopaque, _: rhi.BufferHandle) void {}
+        fn updateBuffer(raw: *anyopaque, _: rhi.BufferHandle, _: usize, _: []const u8) rhi.RhiError!void {
+            const self: *@This() = @ptrCast(@alignCast(raw));
+            // Reproduce a writer acquiring the lock after selection but
+            // before queueGpuMesh reports deferral.
+            if (self.writes == 0) self.storage.chunks_mutex.lock();
+            self.writes += 1;
+        }
+    };
+    var storage = ChunkStorage.init(testing.allocator);
+    defer storage.deinitWithoutRHI();
+    var device = Device{ .storage = &storage };
+    var factory: rhi.IResourceFactory.VTable = undefined;
+    factory.createBuffer = Device.createBuffer;
+    factory.destroyBuffer = Device.destroyBuffer;
+    factory.updateBuffer = Device.updateBuffer;
+    const blocks = try world_meshing.GpuBlockBuffer.init(testing.allocator, .{ .factory = .{ .ptr = &device, .vtable = &factory } }, 1);
+    defer blocks.deinit();
+    var mesher: @import("gpu_mesher.zig").GpuMesher = undefined;
+    mesher.allocator = testing.allocator;
+    mesher.mesh_queue = .empty;
+    defer mesher.mesh_queue.deinit(testing.allocator);
+    mesher.available = false;
+    var gpu = GpuAccelerationCoordinator.init(blocks, &mesher);
+    var coordinator = try ChunkQueueCoordinator.init(testing.allocator, &storage, undefined, undefined, undefined, undefined, undefined, 4, &gpu);
+    defer coordinator.deinit();
+    const data = try storage.getOrCreate(0, 0);
+    data.chunk.state = .mesh_ready;
+    coordinator.enqueuePendingUpload(0, 0);
+    coordinator.drainPendingUpload();
+    coordinator.processUploads();
+    try testing.expectEqual(@as(usize, 1), device.writes);
+    storage.chunks_mutex.unlock();
+    try testing.expectEqual(Chunk.State.uploading, data.chunk.state);
+    try testing.expectEqual(@as(u8, 0), data.chunk.mesh_attempts);
+    try testing.expectEqual(data.chunk.job_token, coordinator.upload_queue.ready.peek().?.job_token);
+    try testing.expectEqual(@as(usize, 0), coordinator.pending_upload_incoming.items.len);
+
+    coordinator.processUploads();
+    try testing.expectEqual(Chunk.State.mesh_ready, data.chunk.state);
+    try testing.expectEqual(@as(u8, 1), data.chunk.mesh_attempts);
+    mesher.available = true;
+    coordinator.drainPendingUpload();
+    coordinator.processUploads();
+    try testing.expectEqual(@as(usize, 3), device.writes);
+    try testing.expectEqual(@as(usize, 0), coordinator.upload_queue.count());
+    try testing.expectEqual(@as(usize, 1), mesher.mesh_queue.items.len);
+    try testing.expectEqual(data.chunk.job_token, mesher.mesh_queue.items[0].job_token);
 }
 
 test "pause and upload recovery invalidate submitted GPU results before replacement upload" {
