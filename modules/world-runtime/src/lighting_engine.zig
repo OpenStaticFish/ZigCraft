@@ -126,10 +126,24 @@ pub const WorldLightingEngine = struct {
         entries = component.iterator();
         while (entries.next()) |entry| {
             const chunk = entry.value_ptr.*;
-            @memcpy(&chunk.light, &staged.get(entry.key_ptr.*).?.light);
+            const updated = staged.get(entry.key_ptr.*).?;
+            const was_valid = chunk.lighting_valid;
+            chunk.lighting_valid = true;
+            if (std.mem.eql(u8, std.mem.asBytes(&chunk.light), std.mem.asBytes(&updated.light))) {
+                if (arriving == null and !was_valid) chunk.modified = true;
+                continue;
+            }
+            // Neighboring meshes sample light across chunk faces even if the
+            // light values in that neighbor's own volume did not change.
+            for (CHUNK_INTERFACES) |edge| {
+                const key = ChunkKey{ .x = chunk.chunk_x + edge.dx, .z = chunk.chunk_z + edge.dz };
+                const neighbor = self.storage.chunks.get(key) orelse continue;
+                if (!canPinForLighting(&neighbor.chunk, arriving) or neighbor.chunk.dirty) continue;
+                if (faceLightChanged(chunk, updated, edge.face)) neighbor.chunk.dirty = true;
+            }
+            @memcpy(&chunk.light, &updated.light);
             chunk.dirty = true;
             if (arriving == null) chunk.modified = true;
-            chunk.lighting_valid = true;
             chunk.markLightChanged();
         }
         return true;
@@ -225,22 +239,44 @@ fn seedChunkBlockLight(chunk: *Chunk, allocator: std.mem.Allocator, queue: *std.
     };
 }
 
-fn seedIncomingFace(center: *Chunk, neighbor: *const Chunk, interface: ChunkInterface, allocator: std.mem.Allocator, sky_queue: *std.ArrayListUnmanaged(SkyNode), rgb_queue: *std.ArrayListUnmanaged(RgbNode)) !void {
-    const width: usize = switch (interface) {
+fn faceWidth(interface: ChunkInterface) usize {
+    return switch (interface) {
         .west, .east => CHUNK_SIZE_Z,
         .north, .south => CHUNK_SIZE_X,
     };
-    for (0..width) |horizontal| {
-        const h: u32 = @intCast(horizontal);
-        const positions = switch (interface) {
-            .west => .{ .{ @as(u32, 0), h }, .{ @as(u32, CHUNK_SIZE_X - 1), h } },
-            .east => .{ .{ @as(u32, CHUNK_SIZE_X - 1), h }, .{ @as(u32, 0), h } },
-            .north => .{ .{ h, @as(u32, 0) }, .{ h, @as(u32, CHUNK_SIZE_Z - 1) } },
-            .south => .{ .{ h, @as(u32, CHUNK_SIZE_Z - 1) }, .{ h, @as(u32, 0) } },
-        };
+}
+
+fn facePosition(interface: ChunkInterface, h: u32) [2]u32 {
+    return switch (interface) {
+        .west => .{ 0, h },
+        .east => .{ CHUNK_SIZE_X - 1, h },
+        .north => .{ h, 0 },
+        .south => .{ h, CHUNK_SIZE_Z - 1 },
+    };
+}
+
+fn faceLightChanged(before: *const Chunk, after: *const Chunk, interface: ChunkInterface) bool {
+    for (0..faceWidth(interface)) |horizontal| {
+        const x, const z = facePosition(interface, @intCast(horizontal));
+        for (0..CHUNK_SIZE_Y) |height| {
+            const y: u32 = @intCast(height);
+            if (@as(u16, @bitCast(before.getLight(x, y, z))) != @as(u16, @bitCast(after.getLight(x, y, z)))) return true;
+        }
+    }
+    return false;
+}
+
+fn seedIncomingFace(center: *Chunk, neighbor: *const Chunk, interface: ChunkInterface, allocator: std.mem.Allocator, sky_queue: *std.ArrayListUnmanaged(SkyNode), rgb_queue: *std.ArrayListUnmanaged(RgbNode)) !void {
+    const opposite: ChunkInterface = switch (interface) {
+        .west => .east,
+        .east => .west,
+        .north => .south,
+        .south => .north,
+    };
+    for (0..faceWidth(interface)) |horizontal| {
         // Saved/player-placed emitters can sit above generated surface heights.
-        const ax, const az = positions[0];
-        const bx, const bz = positions[1];
+        const ax, const az = facePosition(interface, @intCast(horizontal));
+        const bx, const bz = facePosition(opposite, @intCast(horizontal));
         for (0..CHUNK_SIZE_Y) |height| {
             const y: u32 = @intCast(height);
             const incoming = neighbor.getLight(bx, y, bz);
@@ -405,6 +441,35 @@ test "WorldLightingEngine propagates RGB light through loaded chunk boundaries" 
     defer storage.lighting_mutex.unlock();
     try lighting.reconcileChunkArrivalLocked(&center.chunk);
     try testing.expect(east.chunk.getLight(2, 200, 1).getBlockLightR() > 0);
+}
+
+test "WorldLightingEngine unchanged saved arrival preserves resident mesh revision" {
+    const testing = std.testing;
+    var storage = ChunkStorage.init(testing.allocator);
+    defer storage.deinitWithoutRHI();
+    const arriving = &(try storage.getOrCreate(0, 0)).chunk;
+    const east = &(try storage.getOrCreate(1, 0)).chunk;
+    for ([_]*Chunk{ arriving, east }) |chunk| {
+        chunk.generated = true;
+        chunk.fill(.stone);
+    }
+    arriving.setBlock(CHUNK_SIZE_X - 1, 4, 4, .torch);
+    east.setBlock(0, 4, 4, .air);
+    var lighting = WorldLightingEngine.init(&storage, testing.allocator);
+    try lighting.recomputeArea(0, 0, 0, 0);
+    const before = east.getLight(0, 4, 4);
+    try testing.expect(before.getBlockLightB() > 0);
+    const revision = east.light_revision.load(.acquire);
+    east.dirty = false;
+    east.modified = false;
+    arriving.state = .generating;
+
+    storage.lighting_mutex.lock();
+    defer storage.lighting_mutex.unlock();
+    try lighting.reconcileChunkArrivalLocked(arriving);
+    try testing.expectEqual(before, east.getLight(0, 4, 4));
+    try testing.expectEqual(revision, east.light_revision.load(.acquire));
+    try testing.expect(!east.dirty and !east.modified and east.lighting_valid);
 }
 
 test "WorldLightingEngine saved arrival preserves resident light at every allocation failure" {
