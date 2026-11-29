@@ -403,11 +403,11 @@ pub const WorldStreamer = struct {
             self.last_unload_render_dist != unload_render_dist or
             self.frame_counter % 60 == 0;
         if (needs_unload_scan) {
-            var unload_succeeded = true;
-            self.processUnloads(player_pos) catch |err| {
+            const unload_succeeded = self.processUnloads(player_pos) catch |err| blk: {
                 log.log.warn("processUnloads error (non-fatal): {}", .{err});
-                unload_succeeded = false;
+                break :blk false;
             };
+            self.has_processed_unloads = unload_succeeded;
             if (unload_succeeded) {
                 self.has_processed_unloads = true;
                 self.last_unload_pc_x = pc.chunk_x;
@@ -592,7 +592,7 @@ pub const WorldStreamer = struct {
         self.storage.chunks_mutex.unlock();
     }
 
-    fn processUnloads(self: *WorldStreamer, player_pos: Vec3) !void {
+    fn processUnloads(self: *WorldStreamer, player_pos: Vec3) !bool {
         const pc = worldToChunkFromFloat(player_pos.x, player_pos.z);
         const render_dist_unload = self.render_distance;
         const unload_distance = @as(i128, render_dist_unload) + CHUNK_UNLOAD_BUFFER;
@@ -619,8 +619,25 @@ pub const WorldStreamer = struct {
             }
         }
 
-        for (to_remove.items) |key| {
-            const unload_candidate = (try prepareChunkUnload(self.storage, self.allocator, key)) orelse continue;
+        return self.processUnloadCandidates(to_remove.items);
+    }
+
+    fn processUnloadCandidates(self: *WorldStreamer, keys: []const ChunkKey) bool {
+        var relight_budget: usize = 1;
+        var finished = true;
+        for (keys) |key| {
+            const unload_candidate = switch (prepareChunkUnload(self.storage, self.allocator, key, &relight_budget) catch |err| {
+                log.log.warn("Chunk ({},{}) eviction relight failed: {}", .{ key.x, key.z, err });
+                finished = false;
+                continue;
+            }) {
+                .skip => continue,
+                .deferred => {
+                    finished = false;
+                    continue;
+                },
+                .ready => |candidate| candidate,
+            };
             const chunk = unload_candidate.chunk;
 
             const save_enqueued = chunk.modified and chunk.generated and self.save_manager != null;
@@ -643,6 +660,7 @@ pub const WorldStreamer = struct {
             self.storage.chunks_mutex.unlock();
             self.queue_coordinator.requestRelitMeshes(unload_candidate.meshes);
         }
+        return finished;
     }
 
     fn logMissingChunkDiagnostic(self: *WorldStreamer, pc_x: i32, pc_z: i32) void {
@@ -811,29 +829,36 @@ const UnloadCandidate = struct {
     meshes: @import("lighting_engine.zig").RelightMeshes,
 };
 
-fn prepareChunkUnload(storage: *ChunkStorage, allocator: std.mem.Allocator, key: ChunkKey) !?UnloadCandidate {
+const UnloadPreparation = union(enum) { skip, deferred, ready: UnloadCandidate };
+
+fn prepareChunkUnload(storage: *ChunkStorage, allocator: std.mem.Allocator, key: ChunkKey, budget: *usize) !UnloadPreparation {
     storage.lighting_mutex.lock();
     defer storage.lighting_mutex.unlock();
     const chunk, const previous = claim: {
         storage.chunks_mutex.lock();
         defer storage.chunks_mutex.unlock();
-        const data = storage.chunks.get(key) orelse return null;
+        const data = storage.chunks.get(key) orelse return .skip;
         const chunk = &data.chunk;
-        if (!canUnloadChunk(chunk)) return null;
+        if (!canUnloadChunk(chunk)) return .skip;
         const previous = chunk.state;
         chunk.pin();
         chunk.state = .unloading;
         break :claim .{ chunk, previous };
     };
-    errdefer {
+    var prepared = false;
+    defer if (!prepared) {
         storage.chunks_mutex.lock();
         defer storage.chunks_mutex.unlock();
         chunk.state = previous;
         chunk.unpin();
-    }
+    };
     var lighting = @import("lighting_engine.zig").WorldLightingEngine.init(storage, allocator);
-    const meshes: @import("lighting_engine.zig").RelightMeshes = if (previous.isPublished() and chunk.generated) try lighting.reconcileEvictionLocked(chunk) else .{};
-    return .{ .chunk = chunk, .meshes = meshes };
+    const meshes: @import("lighting_engine.zig").RelightMeshes = if (previous.isPublished() and chunk.generated)
+        (try lighting.reconcileEvictionLocked(chunk, budget)) orelse return .deferred
+    else
+        .{};
+    prepared = true;
+    return .{ .ready = .{ .chunk = chunk, .meshes = meshes } };
 }
 
 test "eviction clears cached corner light without losing an independent exterior source" {
@@ -872,16 +897,31 @@ test "eviction clears cached corner light without losing an independent exterior
     try testing.expect(exterior.getLight(0, 4, edge_z).getBlockLightB() > 0);
     const key = ChunkKey{ .x = 1, .z = 1 };
     var failing = testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 0 });
-    try testing.expectError(error.OutOfMemory, prepareChunkUnload(&storage, failing.allocator(), key));
+    const unrelated_key = ChunkKey{ .x = 8, .z = 0 };
+    _ = try storage.getOrCreate(unrelated_key.x, unrelated_key.z);
+    // No GPU vertices were allocated in this fixture.
+    var vertices: GlobalVertexAllocator = undefined;
+    var streamer: WorldStreamer = undefined;
+    streamer.allocator = failing.allocator();
+    streamer.storage = &storage;
+    streamer.vertex_allocator = &vertices;
+    streamer.save_manager = null;
+    streamer.gpu_acceleration = GpuAccelerationCoordinator.init(null, null);
+    streamer.queue_coordinator = try ChunkQueueCoordinator.init(testing.allocator, &storage, undefined, undefined, undefined, undefined, &vertices, 1, &streamer.gpu_acceleration);
+    defer streamer.queue_coordinator.deinit();
+    try testing.expect(!streamer.processUnloadCandidates(&.{ key, unrelated_key }));
+    try testing.expect(storage.get(unrelated_key.x, unrelated_key.z) == null);
     const departing = &storage.get(1, 1).?.chunk;
     try testing.expectEqual(Chunk.State.generated, departing.state);
     try testing.expect(!departing.isPinned());
     try testing.expect(exterior.getLight(0, 4, edge_z).getBlockLightB() > 0);
 
-    const candidate = (try prepareChunkUnload(&storage, testing.allocator, key)).?;
+    var budget: usize = 0;
+    try testing.expect((try prepareChunkUnload(&storage, testing.allocator, key, &budget)) == .deferred);
+    try testing.expect(!departing.isPinned());
+    budget = 1;
+    const candidate = (try prepareChunkUnload(&storage, testing.allocator, key, &budget)).ready;
     candidate.chunk.unpin();
-    // No GPU vertices were allocated in this fixture.
-    var vertices: GlobalVertexAllocator = undefined;
     try testing.expect(storage.remove(key.x, key.z, &vertices));
     try testing.expectEqual(@as(u4, 0), exterior.getBlockLight(0, 4, edge_z));
     const exterior_revision = exterior.light_revision.load(.acquire);

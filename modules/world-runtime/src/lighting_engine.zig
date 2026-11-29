@@ -99,9 +99,12 @@ pub const WorldLightingEngine = struct {
 
     /// Caller holds lighting_mutex and has marked the pinned source unloading.
     /// Keep the source out of both the rebuild and its incoming boundary.
-    pub fn reconcileEvictionLocked(self: *WorldLightingEngine, source: *const Chunk) !RelightMeshes {
+    /// A null result means the frame has already spent its eviction relight budget.
+    pub fn reconcileEvictionLocked(self: *WorldLightingEngine, source: *const Chunk, budget: *usize) !?RelightMeshes {
         var meshes: RelightMeshes = .{};
         if (self.hasSurvivingLightContribution(source)) {
+            if (budget.* == 0) return null;
+            budget.* -= 1;
             _ = try self.relightArea(source.chunk_x, source.chunk_z, null, &meshes, false, true);
         }
         return meshes;
