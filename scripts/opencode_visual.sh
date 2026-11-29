@@ -49,17 +49,6 @@ EOF
         ;;
 esac
 
-opencode-ci "${attachments[@]}" < "$prompt" > "$answer"
-if ! grep -q '[^[:space:]]' "$answer" || (( $(wc -c < "$answer") > 32768 )); then
-    echo "Visual inference returned an empty or oversized response." >&2
-    exit 1
-fi
-if [[ $(cat "$answer") == "$pass" ]]; then
-    [[ "$CAPTURE_RESULT" == success ]] || { echo "Failure diagnosis returned a pass marker." >&2; exit 1; }
-    echo "$pass"
-    exit 0
-fi
-
 issues="repos/$GITHUB_REPOSITORY/issues"
 bot='github-actions[bot]'
 class_marker="<!-- visual-test-class: $failure_class -->"
@@ -86,6 +75,17 @@ while IFS=$'\t' read -r issue state comments already_published; do
         open_tracker=$issue
     fi
 done <<< "$trackers"
+
+opencode-ci "${attachments[@]}" < "$prompt" > "$answer"
+if ! grep -q '[^[:space:]]' "$answer" || (( $(wc -c < "$answer") > 32768 )); then
+    echo "Visual inference returned an empty or oversized response." >&2
+    exit 1
+fi
+if [[ $(cat "$answer") == "$pass" ]]; then
+    [[ "$CAPTURE_RESULT" == success ]] || { echo "Failure diagnosis returned a pass marker." >&2; exit 1; }
+    echo "$pass"
+    exit 0
+fi
 
 body="$RUNNER_TEMP/visual-publication.md"
 {

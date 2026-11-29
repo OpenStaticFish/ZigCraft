@@ -40,6 +40,7 @@ class PublisherTests(VisualTests):
         self.evidence.mkdir()
         (self.evidence / "comparison.log").write_text("comparison log excerpt\n")
         self.stub("opencode-ci", """
+            [[ "$MODEL_AVAILABLE" == true ]] || exit 1
             cat > "$RUNNER_TEMP/model-input"
             printf '%s\\n' '@someone diagnosis'
         """)
@@ -59,7 +60,8 @@ class PublisherTests(VisualTests):
         self.issues = []
         self.comments = []
 
-    def publish(self, run, sha, failure_class="black-golden", artifact_attempt=1, publisher_attempt=1):
+    def publish(self, run, sha, failure_class="black-golden", artifact_attempt=1,
+                publisher_attempt=1, model_available=True):
         (self.evidence / "failure-class.txt").write_text(f"{failure_class}\n")
         for name, records in (("issues", self.issues), ("comments", self.comments)):
             # Emit successive REST pages to exercise the same pagination as gh.
@@ -71,6 +73,7 @@ class PublisherTests(VisualTests):
             GITHUB_ACTOR="tester", GITHUB_TRIGGERING_ACTOR="tester", GITHUB_SHA=sha,
             GITHUB_RUN_ID=str(run), GITHUB_RUN_ATTEMPT=str(publisher_attempt),
             VISUAL_ARTIFACT=f"visual-evidence-{run}-{artifact_attempt}",
+            MODEL_AVAILABLE=str(model_available).lower(),
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout
@@ -97,12 +100,16 @@ class PublisherTests(VisualTests):
 
         other_class = self.publish(12, "second-sha", "rmse-mismatch")
         self.assertTrue(other_class.startswith("create\n<!-- visual-test-class: rmse-mismatch -->"))
-        self.assertEqual(self.publish(11, "second-sha", artifact_attempt=2, publisher_attempt=3), "")
-        self.assertEqual(self.publish(10, "first-sha"), "")
+        self.assertEqual(self.publish(
+            11, "second-sha", artifact_attempt=2, publisher_attempt=3, model_available=False
+        ), "")
+        self.assertEqual(self.publish(10, "first-sha", model_available=False), "")
 
         tracker["state"] = "closed"
-        self.assertEqual(self.publish(11, "second-sha", artifact_attempt=2, publisher_attempt=3), "")
-        self.assertEqual(self.publish(10, "first-sha"), "")
+        self.assertEqual(self.publish(
+            11, "second-sha", artifact_attempt=2, publisher_attempt=3, model_available=False
+        ), "")
+        self.assertEqual(self.publish(10, "first-sha", model_available=False), "")
         self.assertTrue(self.publish(13, "second-sha").startswith("create\n"))
         self.assertTrue(self.publish(11, "second-sha", artifact_attempt=4, publisher_attempt=4).startswith("create\n"))
 

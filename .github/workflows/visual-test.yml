@@ -33,10 +33,13 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-devenv
+        id: devenv
       - uses: ./.github/actions/start-weston
+        id: weston
         with:
           log-file: ${{ runner.temp }}/visual-evidence/weston.log
       - uses: ./.github/actions/setup-lavapipe
+        id: lavapipe
 
       - name: Capture menu screenshot
         id: capture
@@ -68,6 +71,9 @@ jobs:
       - name: Record capture and comparison outcomes
         if: ${{ !cancelled() }}
         env:
+          DEVENV_SETUP: ${{ steps.devenv.outcome }}
+          WESTON_SETUP: ${{ steps.weston.outcome }}
+          LAVAPIPE_SETUP: ${{ steps.lavapipe.outcome }}
           CAPTURE: ${{ steps.capture.outcome }}
           COMPARISON: ${{ steps.compare.outcome }}
           COMPARISON_FAILURE: ${{ steps.compare.outputs.failure_class }}
@@ -86,8 +92,12 @@ jobs:
             failure_class=none
           fi
           printf '%s\n' "$failure_class" > "$evidence/failure-class.txt"
-          printf 'Menu capture: %s\nGolden comparison: %s\nWeston cleanup: %s\nFailure class: %s\n' \
-            "$CAPTURE" "$COMPARISON" "$CLEANUP" "$failure_class" > "$evidence/outcomes.txt"
+          {
+            printf 'Devenv setup: %s\nWeston setup: %s\nLavapipe setup: %s\n' \
+              "$DEVENV_SETUP" "$WESTON_SETUP" "$LAVAPIPE_SETUP"
+            printf 'Menu capture: %s\nGolden comparison: %s\nWeston cleanup: %s\nFailure class: %s\n' \
+              "$CAPTURE" "$COMPARISON" "$CLEANUP" "$failure_class"
+          } > "$evidence/outcomes.txt"
       - name: Upload visual evidence
         id: upload
         if: ${{ !cancelled() }}
