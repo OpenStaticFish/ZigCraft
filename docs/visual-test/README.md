@@ -2,6 +2,8 @@
 
 `visual-test.yml` captures the menu in Lavapipe headless mode and compares it against `docs/visual-test/golden/menu.png` with ImageMagick RMSE. The capture is recorded after UI composition and before frame submission/presentation, so the copied image is the same final color target in both headless and windowed paths. The comparison rejects effectively black actuals and baselines before calculating RMSE; a black image is not visual-regression evidence.
 
+Scheduled runs are paused. Run the workflow manually on `dev`, or add the `run-visual-test` label to a pull request targeting `dev`.
+
 ## Current Baseline Status
 
 The tracked `golden/menu.png` is known to be black and is therefore intentionally **not a valid baseline**. It has not been replaced by this change. Until a reviewed candidate is promoted, CI should fail loudly rather than treating an all-black image as a valid visual result.

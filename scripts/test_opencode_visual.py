@@ -81,7 +81,7 @@ class PublisherTests(VisualTests):
             args.append("--without-inference")
         result = self.run_script(
             "opencode_visual.sh", *args, CAPTURE_RESULT="failure",
-            GITHUB_EVENT_NAME="schedule", GITHUB_REPOSITORY="OpenStaticFish/ZigCraft",
+            GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REPOSITORY="OpenStaticFish/ZigCraft",
             GITHUB_REF="refs/heads/dev", GITHUB_SERVER_URL="https://github.com",
             GITHUB_ACTOR="tester", GITHUB_TRIGGERING_ACTOR="tester", GITHUB_SHA=sha,
             GITHUB_RUN_ID=str(run), GITHUB_RUN_ATTEMPT=str(publisher_attempt),
@@ -141,7 +141,7 @@ class PublisherTests(VisualTests):
                 action, body = self.publish(10, "first-sha", **options).split("\n", 1)
                 self.assertEqual(action, "create")
                 self.assertIn("Deterministic visual check failed: black-golden.", body)
-                self.assertIn("Golden comparison: failure", body)
+                self.assertIn("\n\n    Golden comparison: failure\n", body)
 
     def test_replay_preflight_does_not_need_the_artifact(self):
         _, body = self.publish(10, "first-sha").split("\n", 1)
@@ -181,22 +181,27 @@ class PublisherTests(VisualTests):
                 )
 
     def test_trackers_across_shas_classes_replays_and_closure(self):
-        first = self.publish(10, "first-sha")
+        diagnosis = "**Golden comparison** failed.\n\n> See `comparison.log`, @someone."
+        expected_markdown = "\n\n**Golden comparison** failed.\n\n> See `comparison.log`, ＠someone.\n"
+        first = self.publish(10, "first-sha", model_answer=diagnosis)
         action, body = first.split("\n", 1)
         self.assertEqual(action, "create")
         self.assertIn("<!-- visual-test-class: black-golden -->", body)
         self.assertIn("<!-- visual-test-evidence: 10 -->", body)
-        self.assertIn("    ＠someone diagnosis", body)
+        self.assertTrue(body.endswith(expected_markdown))
         self.assertIn("comparison log excerpt", (self.temp / "model-input").read_text())
         tracker = {"number": 42, "state": "open", "comments": 0, "body": body}
         self.issues.append(tracker)
 
-        second = self.publish(11, "second-sha", artifact_attempt=2, publisher_attempt=2)
+        second = self.publish(
+            11, "second-sha", artifact_attempt=2, publisher_attempt=2, model_answer=diagnosis
+        )
         action, comment = second.split("\n", 1)
         self.assertEqual(action, "comment on 42")
         self.assertIn("second-sha", comment)
         self.assertIn("/runs/11/attempts/2", comment)
         self.assertNotIn("visual-test-class", comment)
+        self.assertTrue(comment.endswith(expected_markdown))
         tracker["comments"] = 1
         self.comments.append({"id": 99, "user": {"login": BOT}, "body": comment})
 

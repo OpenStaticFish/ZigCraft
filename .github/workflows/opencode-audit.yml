@@ -1,8 +1,7 @@
 name: opencode-audit
 
 on:
-  schedule:
-    - cron: "0 6 * * 1"
+  # Keep manual while the weekly cadence is under discussion in #994.
   workflow_dispatch:
     inputs:
       module:

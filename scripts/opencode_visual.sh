@@ -133,7 +133,8 @@ elif [[ ! -s "$answer" || $(cat "$answer") == "$pass" ]]; then
         printf 'Deterministic visual check failed: %s.\n' "$failure_class"
         printf 'No model diagnosis was available for this failure.\n'
         if [[ -f "$evidence/outcomes.txt" ]]; then
-            tail -c 16384 "$evidence/outcomes.txt"
+            printf '\n'
+            tail -c 16384 "$evidence/outcomes.txt" | sed 's/^/    /'
         fi
     } > "$answer"
 fi
@@ -149,8 +150,8 @@ body="$RUNNER_TEMP/visual-publication.md"
     fi
     printf '%s\n\n' "$run_marker"
     printf 'Menu capture at %s · [Workflow run](%s)\n\n' "$GITHUB_SHA" "$run_url"
-    # Render model text literally, including log excerpts and any mentions.
-    sed -e 's/@/＠/g' -e 's/^/    /' "$answer"
+    # Preserve diagnosis Markdown while preventing account mentions.
+    sed 's/@/＠/g' "$answer"
 } > "$body"
 bash scripts/authorize_source_task.sh
 if [[ -n "$open_tracker" ]]; then
