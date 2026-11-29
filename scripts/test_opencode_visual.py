@@ -181,8 +181,20 @@ class PublisherTests(VisualTests):
                 )
 
     def test_trackers_across_shas_classes_replays_and_closure(self):
-        diagnosis = "**Golden comparison** failed.\n\n> See `comparison.log`, @someone."
-        expected_markdown = "\n\n**Golden comparison** failed.\n\n> See `comparison.log`, ＠someone.\n"
+        diagnosis = (
+            "**Golden comparison** failed.\n\n> See `comparison.log`, @someone.\n\n"
+            "[Report](https://example.org) ![Inline](https://example.org/image.png)\n"
+            "![Image][img] <HTTP://example.org>\n\n"
+            "[img]: https://example.org/image.png\n\n"
+            '<img src="https://example.org/image.png"> www.example.org &#64;someone'
+        )
+        expected_markdown = (
+            "\n\n**Golden comparison** failed.\n\n> See `comparison.log`, ＠someone.\n\n"
+            r"\[Report](https\://example.org) !\[Inline](https\://example.org/image.png)" "\n"
+            r"!\[Image]\[img] \<HTTP\://example.org>" "\n\n"
+            r"\[img]: https\://example.org/image.png" "\n\n"
+            r'\<img src="https\://example.org/image.png"> www\.example.org ＠someone' "\n"
+        )
         first = self.publish(10, "first-sha", model_answer=diagnosis)
         action, body = first.split("\n", 1)
         self.assertEqual(action, "create")

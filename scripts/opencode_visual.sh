@@ -100,6 +100,8 @@ edit files, or file an issue. If every check passes, return exactly this single 
 $pass
 Otherwise return the issue description as text: name the failed check, the
 expected appearance and what is actually visible. The CI publisher files the issue.
+Use Markdown for emphasis, lists, quotes, and code. Do not add links or images;
+the publisher supplies the workflow link.
 EOF
     else
         sed "s|\\\$WORKFLOW_URL|$run_url|g" .github/prompts/visual-test-diagnose.md > "$prompt"
@@ -150,8 +152,7 @@ body="$RUNNER_TEMP/visual-publication.md"
     fi
     printf '%s\n\n' "$run_marker"
     printf 'Menu capture at %s · [Workflow run](%s)\n\n' "$GITHUB_SHA" "$run_url"
-    # Preserve diagnosis Markdown while preventing account mentions.
-    sed 's/@/＠/g' "$answer"
+    python3 scripts/opencode_visual_markdown.py "$answer"
 } > "$body"
 bash scripts/authorize_source_task.sh
 if [[ -n "$open_tracker" ]]; then
