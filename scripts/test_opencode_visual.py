@@ -110,6 +110,19 @@ class PublisherTests(VisualTests):
 
         self.assertTrue(self.publish(11, "second-sha").startswith("create\n"))
 
+    def test_distinct_setup_failures_publish_separately_for_one_run(self):
+        for attempt, setup in enumerate(("devenv", "weston", "lavapipe"), start=1):
+            with self.subTest(setup=setup):
+                failure_class = f"{setup}-setup-error"
+                action, body = self.publish(10, "first-sha", failure_class, attempt, attempt).split("\n", 1)
+                self.assertEqual(action, "create")
+                self.assertIn(f"<!-- visual-test-class: {failure_class} -->", body)
+                self.issues.append({"number": 40 + attempt, "state": "open", "comments": 0, "body": body})
+                self.assertEqual(
+                    self.publish(10, "first-sha", failure_class, 4, 4, model_available=False),
+                    "",
+                )
+
     def test_trackers_across_shas_classes_replays_and_closure(self):
         first = self.publish(10, "first-sha")
         action, body = first.split("\n", 1)

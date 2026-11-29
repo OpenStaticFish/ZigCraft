@@ -17,7 +17,8 @@ case "$CAPTURE_RESULT" in
     failure)
         failure_class=$(cat "$evidence/failure-class.txt")
         case "$failure_class" in
-            setup-error|capture-failed|comparison-error|black-golden|black-actual|rmse-mismatch|cleanup-error) ;;
+            setup-error|devenv-setup-error|weston-setup-error|lavapipe-setup-error|\
+            capture-failed|comparison-error|black-golden|black-actual|rmse-mismatch|cleanup-error) ;;
             *) echo "Expected a recognized visual failure class." >&2; exit 1 ;;
         esac
         ;;

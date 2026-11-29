@@ -80,7 +80,13 @@ jobs:
           CLEANUP: ${{ steps.cleanup.outcome }}
         run: |
           evidence="$RUNNER_TEMP/visual-evidence"
-          if [[ "$CAPTURE" == failure ]]; then
+          if [[ "$DEVENV_SETUP" == failure ]]; then
+            failure_class=devenv-setup-error
+          elif [[ "$WESTON_SETUP" == failure ]]; then
+            failure_class=weston-setup-error
+          elif [[ "$LAVAPIPE_SETUP" == failure ]]; then
+            failure_class=lavapipe-setup-error
+          elif [[ "$CAPTURE" == failure ]]; then
             failure_class=capture-failed
           elif [[ "$CAPTURE" != success ]]; then
             failure_class=setup-error
