@@ -60,7 +60,11 @@ The hosted matrix uses `--keep-going` to collect all scenarios and fails the
 job if any scenario fails.
 The manual workflow defaults to the original 2-vCPU runner. The optional
 16-vCPU runner runs the same workload, records its own runner class and
-publishes to a separate Bencher testbed. Compare revisions on the same class.
+publishes to a separate Bencher testbed. The corrected series use
+`<runner-label>-lavapipe-world-v2`: world rendering throughout sampling,
+uncapped wall-clock FPS, and matched-submission GPU time. Benchmark names
+include the sample duration (for example, `low/traversal/5s`). The previous
+`github-actions-lavapipe` and `blacksmith-16vcpu-lavapipe` series are historical.
 `cpu_phase_ms_avg` breaks down host wall time (the fence wait is included in
 `begin_frame`). `gpu_ms.total` measures the enclosing GPU frame. Individual
 pass intervals can overlap or include earlier queued work, so they should not

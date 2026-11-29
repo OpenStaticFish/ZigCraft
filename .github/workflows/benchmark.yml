@@ -115,18 +115,29 @@ jobs:
         if: env.BENCHER_API_TOKEN != '' && env.BENCHER_PROJECT != ''
         env:
           BENCHER_BRANCH: ${{ github.ref_name }}
-          BENCHER_TESTBED: ${{ matrix.runner == 'blacksmith-16vcpu-ubuntu-2404' && 'blacksmith-16vcpu-lavapipe' || 'github-actions-lavapipe' }}
+          BENCHER_TESTBED: ${{ matrix.runner }}-lavapipe-world-v2
         run: |
-          for preset in low medium high; do for scenario in stationary traversal rapid-turn teleport-eviction; do
-            bencher run \
-              --project "$BENCHER_PROJECT" \
-              --branch "$BENCHER_BRANCH" \
-              --testbed "$BENCHER_TESTBED" \
-              --token "$BENCHER_API_TOKEN" \
-              --adapter json \
-              --err \
-              "cat benchmark-results/${preset}/${scenario}.json"
-          done; done
+          report="$RUNNER_TEMP/bencher-results.json"
+          jq -e '
+            [.results[][] |
+              if .build.sampled_scene != "world" or .frame_time_method != "uncapped-wall-clock" then
+                error("incompatible scene or FPS method for the world-v2 testbed")
+              else
+                {key: "\(.preset)/\(.scenario)/\(.duration_s)s", value: {
+                  "fps-p1": {value: .fps.p1},
+                  "fps-avg": {value: .fps.avg},
+                  "gpu-total-avg-ms": {value: .gpu_ms.total.avg},
+                  "draw-calls-avg": {value: .draw_calls_avg}
+                }}
+              end] | from_entries
+          ' benchmark-baseline.json > "$report"
+          bencher run \
+            --project "$BENCHER_PROJECT" \
+            --branch "$BENCHER_BRANCH" \
+            --testbed "$BENCHER_TESTBED" \
+            --adapter json \
+            --err \
+            --file "$report"
 
       - name: Upload benchmark artifacts
         if: always()
