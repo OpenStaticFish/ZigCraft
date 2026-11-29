@@ -6,7 +6,7 @@ Scheduled runs are paused. Run the workflow manually on `dev`, or add the `run-v
 
 ## Current Baseline Status
 
-The tracked `golden/menu.png` is known to be black and is therefore intentionally **not a valid baseline**. It has not been replaced by this change. Until a reviewed candidate is promoted, CI should fail loudly rather than treating an all-black image as a valid visual result.
+The tracked `golden/menu.png` is a 1920×1080 HomeScreen capture from headless Weston and Lavapipe. Two fresh captures matched the original [CI capture](https://github.com/OpenStaticFish/ZigCraft/actions/runs/46269269582/attempts/1) at a normalized RMSE of `0`.
 
 ## Regenerating The Golden
 
