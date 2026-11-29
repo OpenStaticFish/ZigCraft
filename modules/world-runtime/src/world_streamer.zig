@@ -620,17 +620,7 @@ pub const WorldStreamer = struct {
         }
 
         for (to_remove.items) |key| {
-            const unload_candidate = blk: {
-                self.storage.chunks_mutex.lock();
-                defer self.storage.chunks_mutex.unlock();
-
-                const data = self.storage.chunks.get(key) orelse continue;
-                if (!canUnloadChunk(&data.chunk)) continue;
-                const previous_state = data.chunk.state;
-                data.chunk.pin();
-                data.chunk.state = .unloading;
-                break :blk .{ .chunk = &data.chunk, .previous_state = previous_state };
-            };
+            const unload_candidate = (try prepareChunkUnload(self.storage, self.allocator, key)) orelse continue;
             const chunk = unload_candidate.chunk;
 
             const save_enqueued = chunk.modified and chunk.generated and self.save_manager != null;
@@ -651,6 +641,7 @@ pub const WorldStreamer = struct {
                 chunk.unpin();
             }
             self.storage.chunks_mutex.unlock();
+            self.queue_coordinator.requestRelitMeshes(unload_candidate.meshes);
         }
     }
 
@@ -814,6 +805,99 @@ const MutationLightingJob = struct {
         self.allocator.destroy(self);
     }
 };
+
+const UnloadCandidate = struct {
+    chunk: *Chunk,
+    meshes: @import("lighting_engine.zig").RelightMeshes,
+};
+
+fn prepareChunkUnload(storage: *ChunkStorage, allocator: std.mem.Allocator, key: ChunkKey) !?UnloadCandidate {
+    storage.lighting_mutex.lock();
+    defer storage.lighting_mutex.unlock();
+    const chunk, const previous = claim: {
+        storage.chunks_mutex.lock();
+        defer storage.chunks_mutex.unlock();
+        const data = storage.chunks.get(key) orelse return null;
+        const chunk = &data.chunk;
+        if (!canUnloadChunk(chunk)) return null;
+        const previous = chunk.state;
+        chunk.pin();
+        chunk.state = .unloading;
+        break :claim .{ chunk, previous };
+    };
+    errdefer {
+        storage.chunks_mutex.lock();
+        defer storage.chunks_mutex.unlock();
+        chunk.state = previous;
+        chunk.unpin();
+    }
+    var lighting = @import("lighting_engine.zig").WorldLightingEngine.init(storage, allocator);
+    const meshes: @import("lighting_engine.zig").RelightMeshes = if (previous.isPublished() and chunk.generated) try lighting.reconcileEvictionLocked(chunk) else .{};
+    return .{ .chunk = chunk, .meshes = meshes };
+}
+
+test "eviction clears cached corner light without losing an independent exterior source" {
+    const testing = std.testing;
+    const Lighting = @import("lighting_engine.zig").WorldLightingEngine;
+    const edge_x = world_core.CHUNK_SIZE_X - 1;
+    const edge_z = world_core.CHUNK_SIZE_Z - 1;
+    var storage = ChunkStorage.init(testing.allocator);
+    defer storage.deinitWithoutRHI();
+    var reference = ChunkStorage.init(testing.allocator);
+    defer reference.deinitWithoutRHI();
+    for ([_]*ChunkStorage{ &storage, &reference }) |world| {
+        for (0..3) |cx| {
+            const chunk = &(try world.getOrCreate(@intCast(cx), 0)).chunk;
+            chunk.fill(.stone);
+            chunk.state = .generated;
+            chunk.generated = true;
+        }
+        const receiver = &world.get(1, 0).?.chunk;
+        const exterior = &world.get(2, 0).?.chunk;
+        receiver.setBlock(edge_x, 4, edge_z, .air);
+        exterior.setBlock(0, 4, edge_z, .air);
+        receiver.setBlock(edge_x, 4, 4, .air);
+        exterior.setBlock(0, 4, 4, .torch);
+        if (world == &storage) {
+            const departing = &(try world.getOrCreate(1, 1)).chunk;
+            departing.fill(.stone);
+            departing.state = .generated;
+            departing.generated = true;
+            departing.setBlock(edge_x, 4, 0, .torch);
+        }
+        var lighting = Lighting.init(world, testing.allocator);
+        try lighting.recomputeArea(1, 0, 0, 0);
+    }
+    const exterior = &storage.get(2, 0).?.chunk;
+    try testing.expect(exterior.getLight(0, 4, edge_z).getBlockLightB() > 0);
+    const key = ChunkKey{ .x = 1, .z = 1 };
+    var failing = testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 0 });
+    try testing.expectError(error.OutOfMemory, prepareChunkUnload(&storage, failing.allocator(), key));
+    const departing = &storage.get(1, 1).?.chunk;
+    try testing.expectEqual(Chunk.State.generated, departing.state);
+    try testing.expect(!departing.isPinned());
+    try testing.expect(exterior.getLight(0, 4, edge_z).getBlockLightB() > 0);
+
+    const candidate = (try prepareChunkUnload(&storage, testing.allocator, key)).?;
+    candidate.chunk.unpin();
+    // No GPU vertices were allocated in this fixture.
+    var vertices: GlobalVertexAllocator = undefined;
+    try testing.expect(storage.remove(key.x, key.z, &vertices));
+    try testing.expectEqual(@as(u4, 0), exterior.getBlockLight(0, 4, edge_z));
+    const exterior_revision = exterior.light_revision.load(.acquire);
+
+    var mutation = WorldMutationCoordinator.init(&storage, testing.allocator, null, false);
+    try mutation.updateLighting((try mutation.applyBlockMutation(4, 4, 4, .torch)).?);
+    reference.get(0, 0).?.chunk.setBlock(4, 4, 4, .torch);
+    var clean = Lighting.init(&reference, testing.allocator);
+    try clean.recomputeArea(1, 0, 0, 0);
+    for (0..3) |cx| {
+        const x: i32 = @intCast(cx);
+        try testing.expectEqualSlices(world_core.PackedLight, &reference.get(x, 0).?.chunk.light, &storage.get(x, 0).?.chunk.light);
+    }
+    try testing.expect(storage.get(1, 0).?.chunk.getLight(edge_x, 4, 4).getBlockLightB() > 0);
+    try testing.expectEqual(exterior_revision, exterior.light_revision.load(.acquire));
+}
 
 /// Caller holds chunks_mutex. Queued edits pin the chunk; failed and canceled
 /// edits keep it resident until the main thread finishes the full retry.

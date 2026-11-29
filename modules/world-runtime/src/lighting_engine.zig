@@ -70,7 +70,7 @@ pub const WorldLightingEngine = struct {
             var chunks = component.valueIterator();
             while (chunks.next()) |chunk| chunk.*.unpin();
         }
-        if (!try self.pinLoadedArea(&component, cx, cz, -1, 1, -1, 1, .{ .chunk = arriving, .token = token })) return null;
+        if (!try self.pinLoadedArea(&component, cx, cz, -1, 1, -1, 1, .{ .chunk = arriving, .token = token }, true)) return null;
 
         var sky_queue: std.ArrayListUnmanaged(SkyNode) = .empty;
         defer sky_queue.deinit(self.allocator);
@@ -89,12 +89,33 @@ pub const WorldLightingEngine = struct {
     }
 
     fn relightWithSnapshot(self: *WorldLightingEngine, cx: i32, cz: i32, arrival: ?Arrival, meshes: *RelightMeshes) !bool {
-        return self.relightArea(cx, cz, arrival, meshes, true) catch |err| switch (err) {
+        return self.relightArea(cx, cz, arrival, meshes, true, false) catch |err| switch (err) {
             // A competing relight/edit/publication won the race. Retry once
             // under the lock so continuous mutations cannot starve a rebuild.
-            error.RelightInputsChanged => self.relightArea(cx, cz, arrival, meshes, false),
+            error.RelightInputsChanged => self.relightArea(cx, cz, arrival, meshes, false, false),
             else => err,
         };
+    }
+
+    /// Caller holds lighting_mutex and has marked the pinned source unloading.
+    /// Keep the source out of both the rebuild and its incoming boundary.
+    pub fn reconcileEvictionLocked(self: *WorldLightingEngine, source: *const Chunk) !RelightMeshes {
+        var meshes: RelightMeshes = .{};
+        if (self.hasSurvivingLightContribution(source)) {
+            _ = try self.relightArea(source.chunk_x, source.chunk_z, null, &meshes, false, true);
+        }
+        return meshes;
+    }
+
+    fn hasSurvivingLightContribution(self: *WorldLightingEngine, source: *const Chunk) bool {
+        self.storage.chunks_mutex.lockShared();
+        defer self.storage.chunks_mutex.unlockShared();
+        for (CHUNK_INTERFACES) |edge| {
+            const neighbor = self.storage.chunks.get(.{ .x = source.chunk_x + edge.dx, .z = source.chunk_z + edge.dz }) orelse continue;
+            if (!canPinForLighting(&neighbor.chunk, null)) continue;
+            if (faceCanSupplyLight(source, &neighbor.chunk, edge.face)) return true;
+        }
+        return false;
     }
 
     pub fn recomputeArea(self: *WorldLightingEngine, center_cx: i32, center_cz: i32, local_x: u32, local_z: u32) !void {
@@ -143,7 +164,7 @@ pub const WorldLightingEngine = struct {
             while (chunks.next()) |chunk| chunk.*.unpin();
         }
 
-        if (!try self.pinLoadedArea(&component, center_cx, center_cz, min_dx, max_dx, min_dz, max_dz, null)) return;
+        if (!try self.pinLoadedArea(&component, center_cx, center_cz, min_dx, max_dx, min_dz, max_dz, null, true)) return;
 
         var sky_queue = std.ArrayListUnmanaged(SkyNode).empty;
         defer sky_queue.deinit(self.allocator);
@@ -195,7 +216,7 @@ pub const WorldLightingEngine = struct {
         }
     }
 
-    fn relightArea(self: *WorldLightingEngine, center_cx: i32, center_cz: i32, arriving: ?Arrival, meshes: *RelightMeshes, allow_concurrent_readers: bool) !bool {
+    fn relightArea(self: *WorldLightingEngine, center_cx: i32, center_cz: i32, arriving: ?Arrival, meshes: *RelightMeshes, allow_concurrent_readers: bool, evicting: bool) !bool {
         var component = ComponentChunks.init(self.allocator);
         defer component.deinit();
         defer {
@@ -205,7 +226,7 @@ pub const WorldLightingEngine = struct {
 
         const residency = self.storage.getMapSurfaceRevision();
         const epoch = self.storage.lighting_epoch;
-        if (!try self.pinLoadedArea(&component, center_cx, center_cz, -1, 1, -1, 1, arriving)) return false;
+        if (!try self.pinLoadedArea(&component, center_cx, center_cz, -1, 1, -1, 1, arriving, !evicting)) return false;
 
         // Propagation can allocate. Keep the completed lighting (and its
         // revision) intact until both passes have succeeded.
@@ -281,7 +302,7 @@ pub const WorldLightingEngine = struct {
             const updated = staged.get(entry.key_ptr.*).?;
             const was_valid = chunk.lighting_valid;
             if (!local_arrival or chunk == arriving.?.chunk) chunk.lighting_valid = true;
-            if (!was_valid and (arriving == null or chunk == arriving.?.chunk)) chunk.modified = true;
+            if (!evicting and !was_valid and (arriving == null or chunk == arriving.?.chunk)) chunk.modified = true;
             if (std.mem.eql(u8, std.mem.asBytes(&chunk.light), std.mem.asBytes(&updated.light))) {
                 continue;
             }
@@ -298,7 +319,7 @@ pub const WorldLightingEngine = struct {
             }
             @memcpy(&chunk.light, &updated.light);
             chunk.dirty = true;
-            if (arriving == null) chunk.modified = true;
+            if (arriving == null and !evicting) chunk.modified = true;
             chunk.markLightChanged();
             meshes.add(entry.key_ptr.*);
         }
@@ -325,15 +346,17 @@ pub const WorldLightingEngine = struct {
         return faces[0..count];
     }
 
-    fn pinLoadedArea(self: *WorldLightingEngine, component: *ComponentChunks, center_cx: i32, center_cz: i32, min_dx: i32, max_dx: i32, min_dz: i32, max_dz: i32, arriving: ?Arrival) !bool {
+    fn pinLoadedArea(self: *WorldLightingEngine, component: *ComponentChunks, center_cx: i32, center_cz: i32, min_dx: i32, max_dx: i32, min_dz: i32, max_dz: i32, arriving: ?Arrival, require_center: bool) !bool {
         self.storage.chunks_mutex.lockShared();
         defer self.storage.chunks_mutex.unlockShared();
 
-        const center = self.storage.chunks.get(.{ .x = center_cx, .z = center_cz }) orelse return false;
-        if (arriving) |arrival| {
-            if (!arrival.owns(&center.chunk)) return false;
+        if (require_center) {
+            const center = self.storage.chunks.get(.{ .x = center_cx, .z = center_cz }) orelse return false;
+            if (arriving) |arrival| {
+                if (!arrival.owns(&center.chunk)) return false;
+            }
+            if (!canPinForLighting(&center.chunk, arriving)) return false;
         }
-        if (!canPinForLighting(&center.chunk, arriving)) return false;
 
         var dz = min_dz;
         while (dz <= max_dz) : (dz += 1) {
@@ -346,7 +369,7 @@ pub const WorldLightingEngine = struct {
                 data.chunk.pin();
             }
         }
-        return true;
+        return component.count() != 0;
     }
 };
 
@@ -499,6 +522,29 @@ fn facePosition(interface: ChunkInterface, h: u32) [2]u32 {
         .north => .{ h, 0 },
         .south => .{ h, CHUNK_SIZE_Z - 1 },
     };
+}
+
+fn faceCanSupplyLight(source: *const Chunk, target: *const Chunk, side: ChunkInterface) bool {
+    for (0..faceWidth(side)) |horizontal| {
+        const sx, const sz = facePosition(side, @intCast(horizontal));
+        const tx, const tz = facePosition(side.opposite(), @intCast(horizontal));
+        for (0..CHUNK_SIZE_Y) |height| {
+            const y: u32 = @intCast(height);
+            const block = target.getBlock(tx, y, tz);
+            if (block_registry.getBlockDefinition(block).isOpaque()) continue;
+            const outgoing = source.getLight(sx, y, sz);
+            const current = target.getLight(tx, y, tz);
+            if (canSupply(outgoing.getSkyLight() -| block_registry.lightAttenuation(block), current.getSkyLight()) or
+                canSupply(outgoing.getBlockLightR() -| 1, current.getBlockLightR()) or
+                canSupply(outgoing.getBlockLightG() -| 1, current.getBlockLightG()) or
+                canSupply(outgoing.getBlockLightB() -| 1, current.getBlockLightB())) return true;
+        }
+    }
+    return false;
+}
+
+fn canSupply(outgoing: u4, current: u4) bool {
+    return current != 0 and outgoing >= current;
 }
 
 fn faceLightChanged(before: *const Chunk, after: *const Chunk, interface: ChunkInterface) bool {
