@@ -59,6 +59,14 @@ class PublisherTests(VisualTests):
                 '--method GET') cat "$RUNNER_TEMP/issues" ;;
                 '--paginate repos/OpenStaticFish/ZigCraft/issues/'*'/comments?per_page=100')
                     cat "$RUNNER_TEMP/comments" ;;
+                '--method POST')
+                    [[ "$*" == 'api --method POST markdown --input -' ]]
+                    jq -e --arg answer "$MODEL_ANSWER" '
+                        .mode == "gfm" and .context == "OpenStaticFish/ZigCraft"
+                        and .text == ($answer + "\\n")
+                    ' >/dev/null
+                    [[ "$MARKDOWN_AVAILABLE" == true ]]
+                    printf '%s\\n' "$RENDERED_MARKDOWN" ;;
                 'create --repo') printf 'create\\n'; cat "${!#}" ;;
                 'comment '*) printf 'comment on %s\\n' "$3"; cat "${!#}" ;;
                 *) exit 1 ;;
@@ -68,9 +76,10 @@ class PublisherTests(VisualTests):
         self.comments = []
 
     def publish(self, run, sha, failure_class="black-golden", artifact_attempt=1,
-                publisher_attempt=1, model_available=True, preflight=False,
-                checkout_sha=None, model_answer="@someone diagnosis", expected_status=0,
-                without_inference=False, missing_artifact=False):
+                 publisher_attempt=1, model_available=True, preflight=False,
+                 checkout_sha=None, model_answer="A diagnosis.", expected_status=0,
+                 without_inference=False, missing_artifact=False, markdown_available=True,
+                 rendered_markdown="<p>A diagnosis.</p>"):
         for name, records in (("issues", self.issues), ("comments", self.comments)):
             # Emit successive REST pages to exercise the same pagination as gh.
             (self.temp / name).write_text("[]\n" + "\n".join(json.dumps([record]) for record in records))
@@ -81,7 +90,7 @@ class PublisherTests(VisualTests):
             args.append("--without-inference")
         result = self.run_script(
             "opencode_visual.sh", *args, CAPTURE_RESULT="failure",
-            GITHUB_EVENT_NAME="schedule", GITHUB_REPOSITORY="OpenStaticFish/ZigCraft",
+            GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REPOSITORY="OpenStaticFish/ZigCraft",
             GITHUB_REF="refs/heads/dev", GITHUB_SERVER_URL="https://github.com",
             GITHUB_ACTOR="tester", GITHUB_TRIGGERING_ACTOR="tester", GITHUB_SHA=sha,
             GITHUB_RUN_ID=str(run), GITHUB_RUN_ATTEMPT=str(publisher_attempt),
@@ -89,6 +98,7 @@ class PublisherTests(VisualTests):
             VISUAL_FAILURE_CLASS=failure_class,
             MODEL_AVAILABLE=str(model_available).lower(),
             MODEL_ANSWER=model_answer, CHECKOUT_SHA=checkout_sha or sha,
+            MARKDOWN_AVAILABLE=str(markdown_available).lower(), RENDERED_MARKDOWN=rendered_markdown,
             GITHUB_OUTPUT=str(output),
         )
         self.assertEqual(result.returncode, expected_status, result.stderr)
@@ -130,7 +140,8 @@ class PublisherTests(VisualTests):
         self.assertIn("/runs/10/attempts/1", body)
 
     def test_deterministic_fallback_when_inference_is_unavailable(self):
-        (self.evidence / "outcomes.txt").write_text("Golden comparison: failure\n")
+        excerpt = "Golden comparison: failure [log] https://example.org/\n~~~\n```\n"
+        (self.evidence / "outcomes.txt").write_text(excerpt)
         for options in (
             {"model_available": False},
             {"model_available": False, "without_inference": True},
@@ -141,7 +152,47 @@ class PublisherTests(VisualTests):
                 action, body = self.publish(10, "first-sha", **options).split("\n", 1)
                 self.assertEqual(action, "create")
                 self.assertIn("Deterministic visual check failed: black-golden.", body)
-                self.assertIn("Golden comparison: failure", body)
+                self.assertTrue(body.endswith(f"\n\n~~~~\n{excerpt}~~~~\n"))
+
+    def test_unsafe_or_unverified_markdown_is_literal_on_issue_and_comment(self):
+        for diagnosis, rendered, preview_available in (
+            ("Follow OpenStaticFish/ZigCraft#994.", '<p>Follow <a href="/issues/994">#994</a>.</p>', True),
+            ("![external](https://example.org/a.png)", '<p><img src="https://example.org/a.png"></p>', True),
+            ("Thanks, &#64;someone.", "<p>Thanks, @someone.</p>", True),
+            ("Unverified **diagnosis**\n~~~\n```\n[log]", "", False),
+        ):
+            with self.subTest(diagnosis=diagnosis):
+                options = dict(model_answer=diagnosis, rendered_markdown=rendered,
+                               markdown_available=preview_available)
+                self.issues = []
+                action, body = self.publish(10, "first-sha", **options).split("\n", 1)
+                self.assertEqual(action, "create")
+                fence = "~~~~" if "~~~" in diagnosis else "~~~"
+                expected = f"\n\n{fence}\n{diagnosis}\n{fence}\n"
+                self.assertTrue(body.endswith(expected))
+                self.assertIn("[Workflow run](", body)
+                self.issues.append({"number": 42, "state": "open", "comments": 0, "body": body})
+                action, body = self.publish(11, "second-sha", **options).split("\n", 1)
+                self.assertEqual(action, "comment on 42")
+                self.assertTrue(body.endswith(expected))
+                self.assertIn("[Workflow run](", body)
+
+    def test_oversized_fence_keeps_unicode_whitespace_and_links_in_code(self):
+        lines = ["~" * 15_100, "`" * 15_100, "\u00a0", "<https://example.org>"]
+        options = dict(
+            model_answer="\n".join(lines),
+            rendered_markdown='<p><a href="https://example.org">Link</a></p>',
+        )
+        expected = "\n\n" + "".join(f"    {line}\n" for line in lines)
+
+        action, body = self.publish(10, "first-sha", **options).split("\n", 1)
+        self.assertEqual(action, "create")
+        self.assertTrue(body.endswith(expected))
+        self.issues.append({"number": 42, "state": "open", "comments": 0, "body": body})
+
+        action, body = self.publish(11, "second-sha", **options).split("\n", 1)
+        self.assertEqual(action, "comment on 42")
+        self.assertTrue(body.endswith(expected))
 
     def test_replay_preflight_does_not_need_the_artifact(self):
         _, body = self.publish(10, "first-sha").split("\n", 1)
@@ -181,22 +232,36 @@ class PublisherTests(VisualTests):
                 )
 
     def test_trackers_across_shas_classes_replays_and_closure(self):
-        first = self.publish(10, "first-sha")
+        diagnosis = (
+            "**Golden comparison** failed.\n\n> See `[log] https://example.org`.\n\n"
+            "```text\n[comparison] https://example.org\n```"
+        )
+        rendered = (
+            "<p><strong>Golden comparison</strong> failed.</p>"
+            "<blockquote><p>See <code>[log] https://example.org</code>.</p></blockquote>"
+            "<pre><code>[comparison] https://example.org\n</code></pre>"
+        )
+        expected_markdown = f"\n\n{diagnosis}\n"
+        first = self.publish(10, "first-sha", model_answer=diagnosis, rendered_markdown=rendered)
         action, body = first.split("\n", 1)
         self.assertEqual(action, "create")
         self.assertIn("<!-- visual-test-class: black-golden -->", body)
         self.assertIn("<!-- visual-test-evidence: 10 -->", body)
-        self.assertIn("    ＠someone diagnosis", body)
+        self.assertTrue(body.endswith(expected_markdown))
         self.assertIn("comparison log excerpt", (self.temp / "model-input").read_text())
         tracker = {"number": 42, "state": "open", "comments": 0, "body": body}
         self.issues.append(tracker)
 
-        second = self.publish(11, "second-sha", artifact_attempt=2, publisher_attempt=2)
+        second = self.publish(
+            11, "second-sha", artifact_attempt=2, publisher_attempt=2,
+            model_answer=diagnosis, rendered_markdown=rendered,
+        )
         action, comment = second.split("\n", 1)
         self.assertEqual(action, "comment on 42")
         self.assertIn("second-sha", comment)
         self.assertIn("/runs/11/attempts/2", comment)
         self.assertNotIn("visual-test-class", comment)
+        self.assertTrue(comment.endswith(expected_markdown))
         tracker["comments"] = 1
         self.comments.append({"id": 99, "user": {"login": BOT}, "body": comment})
 

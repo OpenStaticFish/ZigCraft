@@ -100,6 +100,8 @@ edit files, or file an issue. If every check passes, return exactly this single 
 $pass
 Otherwise return the issue description as text: name the failed check, the
 expected appearance and what is actually visible. The CI publisher files the issue.
+Use Markdown for emphasis, lists, quotes, and code. Do not add links or images;
+the publisher supplies the workflow link.
 EOF
     else
         sed "s|\\\$WORKFLOW_URL|$run_url|g" .github/prompts/visual-test-diagnose.md > "$prompt"
@@ -128,14 +130,6 @@ if [[ "$CAPTURE_RESULT" == success ]]; then
         echo "$pass"
         exit 0
     fi
-elif [[ ! -s "$answer" || $(cat "$answer") == "$pass" ]]; then
-    {
-        printf 'Deterministic visual check failed: %s.\n' "$failure_class"
-        printf 'No model diagnosis was available for this failure.\n'
-        if [[ -f "$evidence/outcomes.txt" ]]; then
-            tail -c 16384 "$evidence/outcomes.txt"
-        fi
-    } > "$answer"
 fi
 
 # A maintainer may close a tracker while the model is running.
@@ -149,8 +143,17 @@ body="$RUNNER_TEMP/visual-publication.md"
     fi
     printf '%s\n\n' "$run_marker"
     printf 'Menu capture at %s · [Workflow run](%s)\n\n' "$GITHUB_SHA" "$run_url"
-    # Render model text literally, including log excerpts and any mentions.
-    sed -e 's/@/＠/g' -e 's/^/    /' "$answer"
+    if [[ "$CAPTURE_RESULT" == failure && ( ! -s "$answer" || $(cat "$answer") == "$pass" ) ]]; then
+        printf 'Deterministic visual check failed: %s.\n' "$failure_class"
+        printf 'No model diagnosis was available for this failure.\n'
+        if [[ -f "$evidence/outcomes.txt" ]]; then
+            printf '\n'
+            tail -c 16384 "$evidence/outcomes.txt" |
+                python3 scripts/opencode_visual_markdown.py --literal /dev/stdin
+        fi
+    else
+        python3 scripts/opencode_visual_markdown.py --repository "$GITHUB_REPOSITORY" "$answer"
+    fi
 } > "$body"
 bash scripts/authorize_source_task.sh
 if [[ -n "$open_tracker" ]]; then
