@@ -218,9 +218,15 @@ pub const ChunkStorage = struct {
                 .mesh = ChunkMesh.init(self.allocator),
             },
         };
-        data.chunk.job_token = self.next_job_token;
-        self.next_job_token += 1;
+        self.renewJobTokenLocked(&data.chunk);
         return data;
+    }
+
+    /// Caller holds chunks_mutex exclusively. A token must not be reused by
+    /// a replacement job or a new chunk at the same coordinates.
+    pub fn renewJobTokenLocked(self: *ChunkStorage, chunk: *Chunk) void {
+        chunk.job_token = self.next_job_token;
+        self.next_job_token +%= 1;
     }
 
     pub fn remove(self: *ChunkStorage, cx: i32, cz: i32, vertex_allocator: anytype) bool {

@@ -270,10 +270,10 @@ pub const ChunkQueueCoordinator = struct {
         while (iter.next()) |entry| {
             const chunk = &entry.value_ptr.*.chunk;
             if (chunk.state == .queued_for_generation or chunk.state == .generating) {
-                chunk.job_token +%= 1;
+                self.storage.renewJobTokenLocked(chunk);
                 chunk.state = .missing;
             } else if (chunk.state == .queued_for_mesh or chunk.state == .meshing or chunk.state == .uploading) {
-                chunk.job_token +%= 1;
+                self.storage.renewJobTokenLocked(chunk);
                 chunk.state = .generated;
             }
         }
@@ -425,7 +425,7 @@ pub const ChunkQueueCoordinator = struct {
                 const dz = @as(i64, data.chunk.chunk_z) - @as(i64, pc_z);
                 const max_dist = @as(i64, render_dist) + CHUNK_UNLOAD_BUFFER;
                 if (isWithinDistance(dx, dz, max_dist)) {
-                    data.chunk.job_token += 1;
+                    self.storage.renewJobTokenLocked(&data.chunk);
                     data.chunk.state = .missing;
                     log.log.warn("CHUNK_STUCK: ({},{}) in generating state too long, resetting to missing", .{ data.chunk.chunk_x, data.chunk.chunk_z });
                 }
@@ -436,7 +436,7 @@ pub const ChunkQueueCoordinator = struct {
                     data.chunk.mesh_attempts +|= 1;
                     if (data.chunk.mesh_attempts < 3) {
                         log.log.warn("CHUNK_UPLOAD_STUCK: ({},{}) in uploading state too long, resetting to generated (attempt {})", .{ data.chunk.chunk_x, data.chunk.chunk_z, data.chunk.mesh_attempts });
-                        data.chunk.job_token +%= 1;
+                        self.storage.renewJobTokenLocked(&data.chunk);
                         data.chunk.state = .generated;
                         if (recovery_count < recovery_enqueue.len) {
                             recovery_enqueue[recovery_count] = .{ .x = data.chunk.chunk_x, .z = data.chunk.chunk_z, .job_token = data.chunk.job_token };
@@ -492,7 +492,7 @@ pub const ChunkQueueCoordinator = struct {
                         if (!data.chunk.dirty or !data.chunk.generated) continue;
                         // Invalidate in-flight GPU/CPU mesh output before the
                         // replacement job is queued.
-                        data.chunk.job_token +%= 1;
+                        self.storage.renewJobTokenLocked(&data.chunk);
                         data.chunk.state = .generated;
                         enqueue_refs[enqueue_count] = .{
                             .x = data.chunk.chunk_x,
@@ -828,7 +828,7 @@ pub const ChunkQueueCoordinator = struct {
             switch (chunk.state) {
                 .renderable, .mesh_ready, .uploading => {
                     if (!chunk.dirty) continue;
-                    chunk.job_token +%= 1;
+                    self.storage.renewJobTokenLocked(chunk);
                     chunk.state = .generated;
                     pending[count] = .{ .x = key.x, .z = key.z, .job_token = chunk.job_token };
                     count += 1;
