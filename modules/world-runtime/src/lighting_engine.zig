@@ -41,14 +41,14 @@ const Arrival = struct {
 };
 
 const LightingRevision = struct {
-    token: u32,
+    residency_id: u64,
     content: u64,
     light: u64,
     valid: bool,
 
     fn of(chunk: *const Chunk) LightingRevision {
         return .{
-            .token = chunk.job_token,
+            .residency_id = chunk.residency_id,
             .content = chunk.content_revision.load(.acquire),
             .light = chunk.light_revision.load(.acquire),
             .valid = chunk.lighting_valid,
@@ -983,7 +983,7 @@ test "WorldLightingEngine relight snapshots retry local changes and ignore dista
     const testing = std.testing;
     const EditDuringPropagation = struct {
         storage: *ChunkStorage,
-        change: union(enum) { seal: *Chunk, publish: *Chunk, light_face: *Chunk },
+        change: union(enum) { seal: *Chunk, publish: *Chunk, remesh: *Chunk, light_face: *Chunk },
         exterior: *Chunk,
         edited: bool = false,
         exterior_pinned: bool = false,
@@ -995,6 +995,7 @@ test "WorldLightingEngine relight snapshots retry local changes and ignore dista
                 self.storage.chunks_mutex.lock();
                 switch (self.change) {
                     .seal => |chunk| chunk.setBlock(0, 4, 4, .stone),
+                    .remesh => |chunk| self.storage.renewJobTokenLocked(chunk),
                     .publish => |chunk| {
                         chunk.state = .generated;
                         self.storage.markMapSurfaceChanged();
@@ -1089,14 +1090,42 @@ test "WorldLightingEngine relight snapshots retry local changes and ignore dista
         try testing.expect(edit.edited and !chunk.isPinned());
     }
 
-    edit.change = .{ .light_face = exterior };
-    edit.edited = false;
     var meshes: RelightMeshes = .{};
     storage.lighting_mutex.lock();
     defer storage.lighting_mutex.unlock();
+    edit.change = .{ .remesh = exterior };
+    edit.edited = false;
+    try testing.expect(try lighting.relightArea(0, 0, null, &meshes, true, null));
+    try testing.expect(edit.edited and edit.exterior_pinned and !exterior.isPinned());
+
+    meshes = .{};
+    edit.change = .{ .light_face = exterior };
+    edit.edited = false;
     try testing.expectError(error.RelightInputsChanged, lighting.relightArea(0, 0, null, &meshes, true, null));
     try testing.expect(edit.edited and !exterior.isPinned());
     try testing.expectEqual(@as(usize, 0), meshes.count);
+}
+
+test "queued lighting inputs distinguish a pooled replacement with the same revisions" {
+    const testing = std.testing;
+    var storage = ChunkStorage.init(testing.allocator);
+    defer storage.deinitWithoutRHI();
+    // No mesh or GPU allocations. Recreate the neighbor at the same address.
+    var vertices: @import("world-meshing").GlobalVertexAllocator = undefined;
+    storage.chunks_mutex.lock();
+    defer storage.chunks_mutex.unlock();
+    const key = ChunkKey{ .x = 1, .z = 0 };
+    const east = try storage.getOrCreateUnlocked(key);
+    east.chunk.state = .generated;
+    east.chunk.generated = true;
+    const before = RemovalInputs.captureLocked(&storage, 0, 0, CHUNK_SIZE_X - 1, 4);
+    try testing.expect(storage.removeUnlocked(key.x, key.z, &vertices));
+    const replacement = try storage.getOrCreateUnlocked(key);
+    try testing.expectEqual(east, replacement);
+    replacement.chunk.state = .generated;
+    replacement.chunk.generated = true;
+    const after = RemovalInputs.captureLocked(&storage, 0, 0, CHUNK_SIZE_X - 1, 4);
+    try testing.expect(!std.meta.eql(before, after));
 }
 
 test "WorldLightingEngine does not queue direct sunlight across uniform open sky" {

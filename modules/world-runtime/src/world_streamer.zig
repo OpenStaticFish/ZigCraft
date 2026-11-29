@@ -1290,7 +1290,7 @@ fn initTestUnloadStreamer(streamer: *WorldStreamer, storage: *ChunkStorage, queu
     streamer.queue_coordinator = try ChunkQueueCoordinator.init(testing.allocator, storage, undefined, undefined, queue, queue, vertices, 1, &streamer.gpu_acceleration);
 }
 
-test "distant eviction keeps a queued tunnel opening incremental" {
+test "distant eviction and a neighbor remesh keep a queued tunnel opening incremental" {
     const testing = std.testing;
     var storage = ChunkStorage.init(testing.allocator);
     defer storage.deinitWithoutRHI();
@@ -1333,6 +1333,17 @@ test "distant eviction keeps a queued tunnel opening incremental" {
     try testing.expectEqual(@as(usize, 1), queue.count());
     streamer.finishUnloadJob();
     try testing.expect(storage.get(40, 0) == null);
+
+    // A changed neighboring face can require a new mesh while this chunk's
+    // own blocks and light are unchanged. Renew its token via the normal path.
+    const old_token = east.job_token;
+    east.state = .renderable;
+    east.dirty = true;
+    var remesh: @import("lighting_engine.zig").RelightMeshes = .{};
+    remesh.keys[0] = .{ .x = 1, .z = 0 };
+    remesh.count = 1;
+    streamer.queue_coordinator.requestRelitMeshes(remesh);
+    try testing.expect(old_token != east.job_token);
     const job = queue.pop().?.data.generic;
     job.process_fn(job.context);
     try testing.expect(center.hasCurrentLighting() and east.hasCurrentLighting());

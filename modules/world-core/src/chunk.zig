@@ -48,6 +48,9 @@ pub const Chunk = struct {
     map_surface_heights: [CHUNK_SIZE_X * CHUNK_SIZE_Z]i16,
     map_surface_revision: u64 = 0,
     state: State = .missing,
+    /// Assigned once when inserted into storage, including reuse from the pool.
+    /// Standalone and scratch chunks have no residency.
+    residency_id: u64 = 0,
     job_token: u32 = 0,
     /// Monotonic mesh-input revisions. They are updated while storage owns the chunk.
     content_revision: std.atomic.Value(u64) = .init(0),

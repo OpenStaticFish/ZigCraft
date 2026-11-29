@@ -78,6 +78,7 @@ pub const ChunkStorage = struct {
     lighting_mutex: sync.RwLock,
     allocator: std.mem.Allocator,
     next_job_token: u32,
+    next_residency_id: u64 = 1,
     map_surface_revision: std.atomic.Value(u64),
 
     pub fn init(allocator: std.mem.Allocator) ChunkStorage {
@@ -226,6 +227,8 @@ pub const ChunkStorage = struct {
                 .mesh = ChunkMesh.init(self.allocator),
             },
         };
+        data.chunk.residency_id = self.next_residency_id;
+        self.next_residency_id += 1;
         self.renewJobTokenLocked(&data.chunk);
         return data;
     }
