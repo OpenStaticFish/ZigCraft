@@ -3,31 +3,16 @@ set -euo pipefail
 bash scripts/authorize_source_task.sh
 
 evidence="$RUNNER_TEMP/visual-evidence"
-prompt="$RUNNER_TEMP/visual-prompt.md"
-answer="$RUNNER_TEMP/visual-answer.txt"
 # Rerunning only the publisher can reuse an artifact from an earlier attempt.
 if [[ ! "$VISUAL_ARTIFACT" =~ ^visual-evidence-([0-9]+)-([0-9]+)$ || "${BASH_REMATCH[1]}" != "$GITHUB_RUN_ID" ]]; then
     echo "Expected a visual evidence artifact for this run." >&2
     exit 1
 fi
 run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/${BASH_REMATCH[2]}"
-pass='VISUAL TEST PASSED: Menu screenshot looks correct'
 
-attachments=()
 case "$CAPTURE_RESULT" in
     success)
         failure_class=menu-appearance
-        test -s "$evidence/screenshot.png"
-        attachments=(--file "$evidence/screenshot.png")
-        cat .github/prompts/visual-test-verify.md > "$prompt"
-        cat >> "$prompt" <<EOF
-
-CI delivery: inspect the attached screenshot.png directly. Do not execute a command,
-edit files, or file an issue. If every check passes, return exactly this single line:
-$pass
-Otherwise return the issue description as text: name the failed check, the
-expected appearance and what is actually visible. The CI publisher files the issue.
-EOF
         ;;
     failure)
         failure_class=$(cat "$evidence/failure-class.txt")
@@ -35,13 +20,6 @@ EOF
             setup-error|capture-failed|comparison-error|black-golden|black-actual|rmse-mismatch|cleanup-error) ;;
             *) echo "Expected a recognized visual failure class." >&2; exit 1 ;;
         esac
-        sed "s|\\\$WORKFLOW_URL|$run_url|g" .github/prompts/visual-test-diagnose.md > "$prompt"
-        for log in outcomes.txt build-output.log comparison.log weston.log; do
-            if [[ -f "$evidence/$log" ]]; then
-                printf '\n--- %s (tail) ---\n' "$log" >> "$prompt"
-                tail -c 16384 "$evidence/$log" >> "$prompt"
-            fi
-        done
         ;;
     *)
         echo "Expected a completed deterministic capture job." >&2
@@ -62,20 +40,59 @@ trackers=$(gh api --method GET --paginate "$issues" -f "creator=$bot" -f state=a
         | [.number, .state, .comments, ($lines[1] == $run)] | @tsv')
 
 open_tracker=
+published=false
 while IFS=$'\t' read -r issue state comments already_published; do
     [[ -n "$issue" ]] || continue
-    [[ "$already_published" != true ]] || exit 0
+    if [[ "$already_published" == true ]]; then
+        published=true
+        break
+    fi
     if (( comments > 0 )); then
         replay=$(gh api --paginate "$issues/$issue/comments?per_page=100" |
             jq -r --arg bot "$bot" --arg run "$run_marker" '
                 .[] | select(.user.login == $bot and ((.body // "") | split("\n") | .[0] == $run))
                 | .id')
-        [[ -z "$replay" ]] || exit 0
+        if [[ -n "$replay" ]]; then
+            published=true
+            break
+        fi
     fi
     if [[ "$state" == open && -z "$open_tracker" ]]; then
         open_tracker=$issue
     fi
 done <<< "$trackers"
+
+if [[ "${1:-}" == --preflight ]]; then
+    printf 'published=%s\n' "$published" >> "$GITHUB_OUTPUT"
+    exit 0
+fi
+[[ "$published" == false ]] || exit 0
+
+prompt="$RUNNER_TEMP/visual-prompt.md"
+answer="$RUNNER_TEMP/visual-answer.txt"
+pass='VISUAL TEST PASSED: Menu screenshot looks correct'
+attachments=()
+if [[ "$CAPTURE_RESULT" == success ]]; then
+    test -s "$evidence/screenshot.png"
+    attachments=(--file "$evidence/screenshot.png")
+    cat .github/prompts/visual-test-verify.md > "$prompt"
+    cat >> "$prompt" <<EOF
+
+CI delivery: inspect the attached screenshot.png directly. Do not execute a command,
+edit files, or file an issue. If every check passes, return exactly this single line:
+$pass
+Otherwise return the issue description as text: name the failed check, the
+expected appearance and what is actually visible. The CI publisher files the issue.
+EOF
+else
+    sed "s|\\\$WORKFLOW_URL|$run_url|g" .github/prompts/visual-test-diagnose.md > "$prompt"
+    for log in outcomes.txt build-output.log comparison.log weston.log; do
+        if [[ -f "$evidence/$log" ]]; then
+            printf '\n--- %s (tail) ---\n' "$log" >> "$prompt"
+            tail -c 16384 "$evidence/$log" >> "$prompt"
+        fi
+    done
+fi
 
 opencode-ci "${attachments[@]}" < "$prompt" > "$answer"
 if ! grep -q '[^[:space:]]' "$answer" || (( $(wc -c < "$answer") > 32768 )); then

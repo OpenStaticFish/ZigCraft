@@ -61,22 +61,43 @@ class PublisherTests(VisualTests):
         self.comments = []
 
     def publish(self, run, sha, failure_class="black-golden", artifact_attempt=1,
-                publisher_attempt=1, model_available=True):
+                publisher_attempt=1, model_available=True, preflight=False):
         (self.evidence / "failure-class.txt").write_text(f"{failure_class}\n")
         for name, records in (("issues", self.issues), ("comments", self.comments)):
             # Emit successive REST pages to exercise the same pagination as gh.
             (self.temp / name).write_text("[]\n" + "\n".join(json.dumps([record]) for record in records))
+        output = self.temp / "preflight-output"
+        output.write_text("")
+        args = ["--preflight"] if preflight else []
         result = self.run_script(
-            "opencode_visual.sh", CAPTURE_RESULT="failure",
+            "opencode_visual.sh", *args, CAPTURE_RESULT="failure",
             GITHUB_EVENT_NAME="schedule", GITHUB_REPOSITORY="OpenStaticFish/ZigCraft",
             GITHUB_REF="refs/heads/dev", GITHUB_SERVER_URL="https://github.com",
             GITHUB_ACTOR="tester", GITHUB_TRIGGERING_ACTOR="tester", GITHUB_SHA=sha,
             GITHUB_RUN_ID=str(run), GITHUB_RUN_ATTEMPT=str(publisher_attempt),
             VISUAL_ARTIFACT=f"visual-evidence-{run}-{artifact_attempt}",
             MODEL_AVAILABLE=str(model_available).lower(),
+            GITHUB_OUTPUT=str(output),
         )
         self.assertEqual(result.returncode, 0, result.stderr)
+        if preflight:
+            self.assertEqual(result.stdout, "")
+            return output.read_text()
         return result.stdout
+
+    def test_preflight_reports_whether_to_skip_inference_setup(self):
+        self.assertEqual(
+            self.publish(10, "first-sha", model_available=False, preflight=True),
+            "published=false\n",
+        )
+        self.assertFalse((self.temp / "visual-prompt.md").exists())
+        _, body = self.publish(10, "first-sha").split("\n", 1)
+        self.issues.append({"number": 42, "state": "closed", "comments": 0, "body": body})
+        self.assertEqual(
+            self.publish(10, "first-sha", artifact_attempt=2, publisher_attempt=2,
+                         model_available=False, preflight=True),
+            "published=true\n",
+        )
 
     def test_trackers_across_shas_classes_replays_and_closure(self):
         first = self.publish(10, "first-sha")
