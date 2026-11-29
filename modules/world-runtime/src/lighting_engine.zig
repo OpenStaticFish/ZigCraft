@@ -40,6 +40,49 @@ const Arrival = struct {
     }
 };
 
+const LightingRevision = struct {
+    token: u32,
+    content: u64,
+    light: u64,
+    valid: bool,
+
+    fn of(chunk: *const Chunk) LightingRevision {
+        return .{
+            .token = chunk.job_token,
+            .content = chunk.content_revision.load(.acquire),
+            .light = chunk.light_revision.load(.acquire),
+            .valid = chunk.lighting_valid,
+        };
+    }
+};
+
+/// Record the target slots and the exterior faces actually probed.
+/// An empty probe matters too: a newly published source can change the result.
+const RelightInputs = struct {
+    const Kind = enum { target, boundary };
+    const Entry = struct { key: ChunkKey, kind: Kind, revision: ?LightingRevision };
+    const target_count = 9;
+    entries: [target_count + target_count * CHUNK_INTERFACES.len]Entry = undefined,
+    count: usize = 0,
+
+    fn record(self: *RelightInputs, key: ChunkKey, kind: Kind, chunk: ?*Chunk) void {
+        self.entries[self.count] = .{ .key = key, .kind = kind, .revision = if (chunk) |c| LightingRevision.of(c) else null };
+        self.count += 1;
+    }
+
+    fn matchesLocked(self: *const RelightInputs, storage: *ChunkStorage, arrival: ?Arrival) bool {
+        for (self.entries[0..self.count]) |entry| {
+            const live = switch (entry.kind) {
+                .target => lightingChunkLocked(storage, entry.key, arrival),
+                .boundary => boundarySourceLocked(storage, entry.key, null),
+            };
+            const current: ?LightingRevision = if (live) |chunk| LightingRevision.of(chunk) else null;
+            if (!std.meta.eql(entry.revision, current)) return false;
+        }
+        return true;
+    }
+};
+
 pub const Eviction = struct {
     chunk: *Chunk,
     inputs: Inputs = undefined,
@@ -49,20 +92,17 @@ pub const Eviction = struct {
 
     const input_width = 5;
     const center_index = (input_width * input_width) / 2;
-    const Inputs = [input_width * input_width]?Input;
-    const Input = struct { token: u32, content: u64, light: u64, valid: bool };
+    const Inputs = [input_width * input_width]?LightingRevision;
 
     // Includes the rebuild window and the incoming light at its exterior.
     // Comparing local lifetimes/revisions lets unrelated streaming continue.
     pub fn captureInputsLocked(self: *const Eviction, storage: *ChunkStorage) Inputs {
-        var inputs = [_]?Input{null} ** (input_width * input_width);
+        var inputs = [_]?LightingRevision{null} ** (input_width * input_width);
         for (&inputs, 0..) |*input, i| {
             const x = std.math.add(i32, self.chunk.chunk_x, @as(i32, @intCast(i % input_width)) - 2) catch continue;
             const z = std.math.add(i32, self.chunk.chunk_z, @as(i32, @intCast(i / input_width)) - 2) catch continue;
-            const data = storage.chunks.get(.{ .x = x, .z = z }) orelse continue;
-            const chunk = &data.chunk;
-            if (!canPinForLighting(chunk, null)) continue;
-            input.* = .{ .token = chunk.job_token, .content = chunk.content_revision.load(.acquire), .light = chunk.light_revision.load(.acquire), .valid = chunk.lighting_valid };
+            const chunk = lightingChunkLocked(storage, .{ .x = x, .z = z }, null) orelse continue;
+            input.* = LightingRevision.of(chunk);
         }
         return inputs;
     }
@@ -136,7 +176,7 @@ pub const WorldLightingEngine = struct {
             var chunks = component.valueIterator();
             while (chunks.next()) |chunk| chunk.*.unpin();
         }
-        if (!try self.pinLoadedArea(&component, cx, cz, -1, 1, -1, 1, .{ .chunk = arriving, .token = token }, true)) return null;
+        if (!try self.pinLoadedArea(&component, cx, cz, -1, 1, -1, 1, .{ .chunk = arriving, .token = token }, true, null)) return null;
 
         var sky_queue: std.ArrayListUnmanaged(SkyNode) = .empty;
         defer sky_queue.deinit(self.allocator);
@@ -228,7 +268,7 @@ pub const WorldLightingEngine = struct {
             while (chunks.next()) |chunk| chunk.*.unpin();
         }
 
-        if (!try self.pinLoadedArea(&component, center_cx, center_cz, dx.min, dx.max, dz.min, dz.max, null, true)) return;
+        if (!try self.pinLoadedArea(&component, center_cx, center_cz, dx.min, dx.max, dz.min, dz.max, null, true, null)) return;
 
         var sky_queue = std.ArrayListUnmanaged(SkyNode).empty;
         defer sky_queue.deinit(self.allocator);
@@ -294,9 +334,9 @@ pub const WorldLightingEngine = struct {
             while (chunks.next()) |chunk| chunk.*.unpin();
         }
 
-        const residency = self.storage.getMapSurfaceRevision();
-        const epoch = self.storage.lighting_epoch;
-        if (!try self.pinLoadedArea(&component, center_cx, center_cz, -1, 1, -1, 1, arriving, eviction == null)) return false;
+        var snapshot: RelightInputs = .{};
+        const inputs: ?*RelightInputs = if (allow_concurrent_readers and eviction == null) &snapshot else null;
+        if (!try self.pinLoadedArea(&component, center_cx, center_cz, -1, 1, -1, 1, arriving, eviction == null, inputs)) return false;
 
         // Propagation can allocate. Keep the completed lighting (and its
         // revision) intact until both passes have succeeded.
@@ -331,7 +371,7 @@ pub const WorldLightingEngine = struct {
         const boundaries = try self.allocator.alloc(BoundaryFace, if (local_arrival) 0 else staged.count() * CHUNK_INTERFACES.len);
         defer self.allocator.free(boundaries);
         const excluded = if (eviction) |departing| departing.chunk else null;
-        const faces = if (local_arrival) boundaries else self.captureRelightBoundary(&staged, boundaries, excluded);
+        const faces = if (local_arrival) boundaries else self.captureRelightBoundary(&staged, boundaries, excluded, inputs);
         defer for (faces) |face| face.source.unpin();
         {
             if (allow_concurrent_readers) self.storage.lighting_mutex.unlock();
@@ -383,8 +423,8 @@ pub const WorldLightingEngine = struct {
             const current = self.storage.chunks.get(.{ .x = center_cx, .z = center_cz }) orelse return false;
             if (!arrival.owns(&current.chunk)) return false;
         }
-        if (allow_concurrent_readers and (epoch != self.storage.lighting_epoch or residency != self.storage.getMapSurfaceRevision())) {
-            return error.RelightInputsChanged;
+        if (inputs) |captured| {
+            if (!captured.matchesLocked(self.storage, arriving)) return error.RelightInputsChanged;
         }
         self.storage.lighting_epoch +%= 1;
         if (arriving) |arrival| inheritPendingEdits(arrival.chunk, &component);
@@ -427,7 +467,7 @@ pub const WorldLightingEngine = struct {
         }
     }
 
-    fn captureRelightBoundary(self: *WorldLightingEngine, component: *const ComponentChunks, faces: []BoundaryFace, excluded: ?*Chunk) []BoundaryFace {
+    fn captureRelightBoundary(self: *WorldLightingEngine, component: *const ComponentChunks, faces: []BoundaryFace, excluded: ?*Chunk, inputs: ?*RelightInputs) []BoundaryFace {
         self.storage.chunks_mutex.lockShared();
 
         var count: usize = 0;
@@ -436,10 +476,11 @@ pub const WorldLightingEngine = struct {
             for (CHUNK_INTERFACES) |edge| {
                 const key = ChunkKey{ .x = entry.key_ptr.x + edge.dx, .z = entry.key_ptr.z + edge.dz };
                 if (component.contains(key)) continue;
-                const data = self.storage.chunks.get(key) orelse continue;
-                if (&data.chunk == excluded or !canPinForLighting(&data.chunk, null) or !data.chunk.lighting_valid) continue;
-                data.chunk.pin();
-                faces[count] = .{ .target = entry.value_ptr.*, .source = &data.chunk, .side = edge.face, .light = undefined };
+                const source = boundarySourceLocked(self.storage, key, excluded);
+                if (inputs) |captured| captured.record(key, .boundary, source);
+                const chunk = source orelse continue;
+                chunk.pin();
+                faces[count] = .{ .target = entry.value_ptr.*, .source = chunk, .side = edge.face, .light = undefined };
                 count += 1;
             }
         }
@@ -448,7 +489,7 @@ pub const WorldLightingEngine = struct {
         return faces[0..count];
     }
 
-    fn pinLoadedArea(self: *WorldLightingEngine, component: *ComponentChunks, center_cx: i32, center_cz: i32, min_dx: i32, max_dx: i32, min_dz: i32, max_dz: i32, arriving: ?Arrival, require_center: bool) !bool {
+    fn pinLoadedArea(self: *WorldLightingEngine, component: *ComponentChunks, center_cx: i32, center_cz: i32, min_dx: i32, max_dx: i32, min_dz: i32, max_dz: i32, arriving: ?Arrival, require_center: bool, inputs: ?*RelightInputs) !bool {
         self.storage.chunks_mutex.lockShared();
         defer self.storage.chunks_mutex.unlockShared();
 
@@ -466,15 +507,26 @@ pub const WorldLightingEngine = struct {
             while (dx <= max_dx) : (dx += 1) {
                 const key = ChunkKey{ .x = center_cx + dx, .z = center_cz + dz };
                 if (!require_center and dx == 0 and dz == 0) continue;
-                const data = self.storage.chunks.get(key) orelse continue;
-                if (!canPinForLighting(&data.chunk, arriving)) continue;
-                try component.put(key, &data.chunk);
-                data.chunk.pin();
+                const source = lightingChunkLocked(self.storage, key, arriving);
+                if (inputs) |captured| captured.record(key, .target, source);
+                const chunk = source orelse continue;
+                try component.put(key, chunk);
+                chunk.pin();
             }
         }
         return component.count() != 0;
     }
 };
+
+fn lightingChunkLocked(storage: *ChunkStorage, key: ChunkKey, arriving: ?Arrival) ?*Chunk {
+    const data = storage.chunks.get(key) orelse return null;
+    return if (canPinForLighting(&data.chunk, arriving)) &data.chunk else null;
+}
+
+fn boundarySourceLocked(storage: *ChunkStorage, key: ChunkKey, excluded: ?*Chunk) ?*Chunk {
+    const chunk = lightingChunkLocked(storage, key, null) orelse return null;
+    return if (chunk != excluded and chunk.lighting_valid) chunk else null;
+}
 
 fn canPinForLighting(chunk: *const Chunk, arriving: ?Arrival) bool {
     // Test the synchronized lifecycle state before reading worker-owned data.
@@ -907,11 +959,11 @@ test "WorldLightingEngine unchanged saved arrival preserves resident mesh revisi
     try testing.expect(!east.dirty and !east.modified and east.lighting_valid);
 }
 
-test "WorldLightingEngine retries saved arrivals and edits when an unlocked snapshot becomes stale" {
+test "WorldLightingEngine relight snapshots retry local changes and ignore distant publications" {
     const testing = std.testing;
     const EditDuringPropagation = struct {
         storage: *ChunkStorage,
-        neighbor: *Chunk,
+        change: union(enum) { seal: *Chunk, publish: *Chunk, light_face: *Chunk },
         exterior: *Chunk,
         edited: bool = false,
         exterior_pinned: bool = false,
@@ -920,9 +972,21 @@ test "WorldLightingEngine retries saved arrivals and edits when an unlocked snap
             const self: *@This() = @ptrCast(@alignCast(context));
             if (!self.edited and self.storage.lighting_mutex.tryLock()) {
                 self.exterior_pinned = self.exterior.isPinned();
-                self.neighbor.setBlock(0, 4, 4, .stone);
+                self.storage.chunks_mutex.lock();
+                switch (self.change) {
+                    .seal => |chunk| chunk.setBlock(0, 4, 4, .stone),
+                    .publish => |chunk| {
+                        chunk.state = .generated;
+                        self.storage.markMapSurfaceChanged();
+                    },
+                    .light_face => |chunk| {
+                        chunk.setLight(0, 4, 4, PackedLight.init(0, 15));
+                        chunk.markLightChanged();
+                    },
+                }
                 self.storage.lighting_epoch +%= 1;
                 self.edited = true;
+                self.storage.chunks_mutex.unlock();
                 self.storage.lighting_mutex.unlock();
             }
             return testing.allocator.rawAlloc(len, alignment, ret_addr);
@@ -950,7 +1014,7 @@ test "WorldLightingEngine retries saved arrivals and edits when an unlocked snap
     east.generated = true;
     east.state = .generated;
     const revision = east.light_revision.load(.acquire);
-    var edit = EditDuringPropagation{ .storage = &storage, .neighbor = east, .exterior = exterior };
+    var edit = EditDuringPropagation{ .storage = &storage, .change = .{ .seal = east }, .exterior = exterior };
     var lighting = WorldLightingEngine.init(&storage, .{ .ptr = &edit, .vtable = &.{
         .alloc = EditDuringPropagation.alloc,
         .resize = std.mem.Allocator.noResize,
@@ -976,6 +1040,44 @@ test "WorldLightingEngine retries saved arrivals and edits when an unlocked snap
     try testing.expect(edit.exterior_pinned and !exterior.isPinned());
     try testing.expectEqual(@as(u4, 0), east.getBlockLight(0, 4, 4));
     try testing.expectEqual(revision, east.light_revision.load(.acquire));
+
+    // Drive a single optimistic pass, without the retry wrapper, so a hidden
+    // fallback to rebuilding under the writer cannot make this test pass.
+    east.setBlock(0, 4, 4, .air);
+    const publications = [_]ChunkKey{
+        .{ .x = 40, .z = 8 }, // Unrelated to all sampled faces.
+        .{ .x = -1, .z = 0 }, // Previously empty target.
+        .{ .x = -2, .z = 0 }, // Previously empty face of the new west target.
+    };
+    for (publications, 0..) |key, i| {
+        const chunk = &(try storage.getOrCreate(key.x, key.z)).chunk;
+        chunk.generated = true;
+        chunk.state = .generating;
+        chunk.lighting_valid = true;
+        edit.change = .{ .publish = chunk };
+        edit.edited = false;
+        var meshes: RelightMeshes = .{};
+        storage.lighting_mutex.lock();
+        defer storage.lighting_mutex.unlock();
+        const pass = lighting.relightArea(0, 0, null, &meshes, true, null);
+        if (i == 0) {
+            try testing.expect(try pass);
+            try testing.expect(east.getBlockLight(0, 4, 4) > 0);
+        } else {
+            try testing.expectError(error.RelightInputsChanged, pass);
+            try testing.expectEqual(@as(usize, 0), meshes.count);
+        }
+        try testing.expect(edit.edited and !chunk.isPinned());
+    }
+
+    edit.change = .{ .light_face = exterior };
+    edit.edited = false;
+    var meshes: RelightMeshes = .{};
+    storage.lighting_mutex.lock();
+    defer storage.lighting_mutex.unlock();
+    try testing.expectError(error.RelightInputsChanged, lighting.relightArea(0, 0, null, &meshes, true, null));
+    try testing.expect(edit.edited and !exterior.isPinned());
+    try testing.expectEqual(@as(usize, 0), meshes.count);
 }
 
 test "WorldLightingEngine does not queue direct sunlight across uniform open sky" {
