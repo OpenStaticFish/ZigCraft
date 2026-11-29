@@ -44,11 +44,55 @@ pub const Eviction = struct {
     chunk: *Chunk,
     view_revision: *const u64,
     expected_revision: u64,
+    inputs: Inputs = undefined,
+    scratch: []Chunk = &.{},
+    changed: std.StaticBitSet(9) = .initEmpty(),
+    meshes: RelightMeshes = .{},
 
-    /// Caller holds chunks_mutex. The only remaining pin must be ours.
-    pub fn canCommit(self: Eviction) bool {
-        return self.view_revision.* == self.expected_revision and
-            canClaimEviction(self.chunk, 1);
+    const input_width = 5;
+    const center_index = (input_width * input_width) / 2;
+    const Inputs = [input_width * input_width]?Input;
+    const Input = struct { token: u32, content: u64, light: u64, valid: bool };
+
+    // Includes the rebuild window and the incoming light at its exterior.
+    // Comparing local lifetimes/revisions lets unrelated streaming continue.
+    pub fn captureInputsLocked(self: *const Eviction, storage: *ChunkStorage) Inputs {
+        var inputs = [_]?Input{null} ** (input_width * input_width);
+        for (&inputs, 0..) |*input, i| {
+            const x = std.math.add(i32, self.chunk.chunk_x, @as(i32, @intCast(i % input_width)) - 2) catch continue;
+            const z = std.math.add(i32, self.chunk.chunk_z, @as(i32, @intCast(i / input_width)) - 2) catch continue;
+            const data = storage.chunks.get(.{ .x = x, .z = z }) orelse continue;
+            const chunk = &data.chunk;
+            if (!canPinForLighting(chunk, null)) continue;
+            input.* = .{ .token = chunk.job_token, .content = chunk.content_revision.load(.acquire), .light = chunk.light_revision.load(.acquire), .valid = chunk.lighting_valid };
+        }
+        return inputs;
+    }
+
+    fn hasSurvivor(self: *const Eviction, key: ChunkKey) bool {
+        const x: usize = @intCast(key.x - self.chunk.chunk_x + 2);
+        const z: usize = @intCast(key.z - self.chunk.chunk_z + 2);
+        const i = z * input_width + x;
+        return i != center_index and self.inputs[i] != null;
+    }
+
+    pub fn canCommitLocked(self: *const Eviction, storage: *ChunkStorage) bool {
+        return canClaimEviction(self.chunk, 1) and std.meta.eql(self.inputs, self.captureInputsLocked(storage));
+    }
+
+    /// The frame thread already checked the current view and owns both locks.
+    pub fn publishLocked(self: *const Eviction, storage: *ChunkStorage) void {
+        self.chunk.state = .unloading;
+        storage.lighting_epoch +%= 1;
+        for (self.scratch, 0..) |*updated, i| {
+            const chunk = &storage.chunks.get(.{ .x = updated.chunk_x, .z = updated.chunk_z }).?.chunk;
+            chunk.lighting_valid = true;
+            if (self.changed.isSet(i)) {
+                @memcpy(&chunk.light, &updated.light);
+                chunk.markLightChanged();
+            }
+        }
+        for (self.meshes.items()) |key| storage.chunks.get(key).?.chunk.dirty = true;
     }
 };
 
@@ -116,36 +160,25 @@ pub const WorldLightingEngine = struct {
         };
     }
 
-    /// Caller holds lighting_mutex and pins the source. Only mark it unloading
-    /// when the survivor light and current view can be committed together.
-    pub fn reconcileEvictionLocked(self: *WorldLightingEngine, eviction: Eviction, budget: *usize) !?RelightMeshes {
+    /// Prepare private light data only. No resident state changes until the
+    /// frame thread accepts this result, even when no rebuild is necessary.
+    pub fn stageEvictionLocked(self: *WorldLightingEngine, eviction: *Eviction, budget: *usize) !bool {
         const source = eviction.chunk;
-        var meshes: RelightMeshes = .{};
-        if (source.generated and self.hasSurvivingLightContribution(source)) {
-            if (budget.* == 0) return null;
-            budget.* -= 1;
-            const rebuilt = self.relightArea(source.chunk_x, source.chunk_z, null, &meshes, true, eviction) catch |err| switch (err) {
-                error.RelightInputsChanged => return null,
-                else => return err,
-            };
-            if (!rebuilt) return null;
-        } else {
-            self.storage.chunks_mutex.lock();
-            defer self.storage.chunks_mutex.unlock();
-            if (!eviction.canCommit()) return null;
-            source.state = .unloading;
-            self.storage.lighting_epoch +%= 1;
-        }
-        return meshes;
+        if (eviction.inputs[Eviction.center_index] == null or !self.hasSurvivingLightContribution(source)) return true;
+        if (budget.* == 0) return false;
+        budget.* -= 1;
+        return self.relightArea(source.chunk_x, source.chunk_z, null, &eviction.meshes, true, eviction);
     }
 
     fn hasSurvivingLightContribution(self: *WorldLightingEngine, source: *const Chunk) bool {
-        self.storage.chunks_mutex.lockShared();
-        defer self.storage.chunks_mutex.unlockShared();
         for (CHUNK_INTERFACES) |edge| {
-            const neighbor = self.storage.chunks.get(.{ .x = source.chunk_x + edge.dx, .z = source.chunk_z + edge.dz }) orelse continue;
-            if (!canPinForLighting(&neighbor.chunk, null)) continue;
-            if (faceCanSupplyLight(source, &neighbor.chunk, edge.face)) return true;
+            self.storage.chunks_mutex.lockShared();
+            const neighbor = self.storage.pinMeshNeighborLocked(.{ .x = source.chunk_x + edge.dx, .z = source.chunk_z + edge.dz });
+            self.storage.chunks_mutex.unlockShared();
+            if (neighbor) |chunk| {
+                defer @constCast(chunk).unpin();
+                if (faceCanSupplyLight(source, chunk, edge.face)) return true;
+            }
         }
         return false;
     }
@@ -248,7 +281,7 @@ pub const WorldLightingEngine = struct {
         }
     }
 
-    fn relightArea(self: *WorldLightingEngine, center_cx: i32, center_cz: i32, arriving: ?Arrival, meshes: *RelightMeshes, allow_concurrent_readers: bool, eviction: ?Eviction) !bool {
+    fn relightArea(self: *WorldLightingEngine, center_cx: i32, center_cz: i32, arriving: ?Arrival, meshes: *RelightMeshes, allow_concurrent_readers: bool, eviction: ?*Eviction) !bool {
         var component = ComponentChunks.init(self.allocator);
         defer component.deinit();
         defer {
@@ -266,7 +299,8 @@ pub const WorldLightingEngine = struct {
         defer staged.deinit();
         try staged.ensureTotalCapacity(component.count());
         const scratch = try self.allocator.alloc(Chunk, component.count());
-        defer self.allocator.free(scratch);
+        var transferred = false;
+        defer if (!transferred) self.allocator.free(scratch);
         var entries = component.iterator();
         const local_arrival = if (arriving) |arrival| !arrival.rebuild_neighbors else false;
         var index: usize = 0;
@@ -319,6 +353,25 @@ pub const WorldLightingEngine = struct {
             try spreadBlockLight(&staged, self.allocator, &rgb_queue);
         }
 
+        if (eviction) |plan| {
+            self.storage.chunks_mutex.lockShared();
+            const current = plan.view_revision.* == plan.expected_revision and plan.canCommitLocked(self.storage);
+            self.storage.chunks_mutex.unlockShared();
+            if (!current) return error.RelightInputsChanged;
+            // Compute face changes here. The frame only validates revisions,
+            // copies changed lighting, and marks the affected meshes dirty.
+            for (scratch, 0..) |*updated, i| {
+                const key = ChunkKey{ .x = updated.chunk_x, .z = updated.chunk_z };
+                const chunk = component.get(key).?;
+                if (std.mem.eql(PackedLight, &chunk.light, &updated.light)) continue;
+                plan.changed.set(i);
+                meshes.add(key);
+                self.collectChangedFaces(chunk, updated, meshes, plan);
+            }
+            plan.scratch = scratch;
+            transferred = true;
+            return true;
+        }
         self.storage.chunks_mutex.lock();
         defer self.storage.chunks_mutex.unlock();
         if (arriving) |arrival| {
@@ -328,10 +381,6 @@ pub const WorldLightingEngine = struct {
         if (allow_concurrent_readers and (epoch != self.storage.lighting_epoch or residency != self.storage.getMapSurfaceRevision())) {
             return error.RelightInputsChanged;
         }
-        if (eviction) |departing| {
-            if (!departing.canCommit()) return false;
-            departing.chunk.state = .unloading;
-        }
         self.storage.lighting_epoch +%= 1;
         entries = component.iterator();
         while (entries.next()) |entry| {
@@ -339,33 +388,38 @@ pub const WorldLightingEngine = struct {
             const updated = staged.get(entry.key_ptr.*).?;
             const was_valid = chunk.lighting_valid;
             if (!local_arrival or chunk == arriving.?.chunk) chunk.lighting_valid = true;
-            if (eviction == null and !was_valid and (arriving == null or chunk == arriving.?.chunk)) chunk.modified = true;
+            if (!was_valid and (arriving == null or chunk == arriving.?.chunk)) chunk.modified = true;
             if (std.mem.eql(u8, std.mem.asBytes(&chunk.light), std.mem.asBytes(&updated.light))) {
                 continue;
             }
-            // Neighboring meshes sample light across chunk faces even if the
-            // light values in that neighbor's own volume did not change.
-            for (CHUNK_INTERFACES) |edge| {
-                const key = ChunkKey{ .x = chunk.chunk_x + edge.dx, .z = chunk.chunk_z + edge.dz };
-                const neighbor = self.storage.chunks.get(key) orelse continue;
-                if (!canPinForLighting(&neighbor.chunk, null)) continue;
-                if (faceLightChanged(chunk, updated, edge.face)) {
-                    neighbor.chunk.dirty = true;
-                    meshes.add(key);
-                }
-            }
+            self.collectChangedFaces(chunk, updated, meshes, null);
             @memcpy(&chunk.light, &updated.light);
             chunk.dirty = true;
-            if (arriving == null and eviction == null) chunk.modified = true;
+            if (arriving == null) chunk.modified = true;
             chunk.markLightChanged();
             meshes.add(entry.key_ptr.*);
+        }
+        for (meshes.items()) |key| {
+            if (self.storage.chunks.get(key)) |data| data.chunk.dirty = true;
         }
         return true;
     }
 
+    fn collectChangedFaces(self: *WorldLightingEngine, chunk: *Chunk, updated: *Chunk, meshes: *RelightMeshes, eviction: ?*const Eviction) void {
+        for (CHUNK_INTERFACES) |edge| {
+            const key = ChunkKey{ .x = chunk.chunk_x + edge.dx, .z = chunk.chunk_z + edge.dz };
+            if (eviction) |plan| {
+                if (!plan.hasSurvivor(key)) continue;
+            } else {
+                const neighbor = self.storage.chunks.get(key) orelse continue;
+                if (!canPinForLighting(&neighbor.chunk, null)) continue;
+            }
+            if (faceLightChanged(chunk, updated, edge.face)) meshes.add(key);
+        }
+    }
+
     fn captureRelightBoundary(self: *WorldLightingEngine, component: *const ComponentChunks, faces: []BoundaryFace, excluded: ?*Chunk) []BoundaryFace {
         self.storage.chunks_mutex.lockShared();
-        defer self.storage.chunks_mutex.unlockShared();
 
         var count: usize = 0;
         var chunks = component.iterator();
@@ -376,10 +430,12 @@ pub const WorldLightingEngine = struct {
                 const data = self.storage.chunks.get(key) orelse continue;
                 if (&data.chunk == excluded or !canPinForLighting(&data.chunk, null) or !data.chunk.lighting_valid) continue;
                 data.chunk.pin();
-                faces[count].capture(entry.value_ptr.*, &data.chunk, edge.face);
+                faces[count] = .{ .target = entry.value_ptr.*, .source = &data.chunk, .side = edge.face, .light = undefined };
                 count += 1;
             }
         }
+        self.storage.chunks_mutex.unlockShared();
+        for (faces[0..count]) |*face| face.capture();
         return faces[0..count];
     }
 
@@ -444,13 +500,10 @@ const BoundaryFace = struct {
     side: ChunkInterface,
     light: [@max(CHUNK_SIZE_X, CHUNK_SIZE_Z) * CHUNK_SIZE_Y]PackedLight,
 
-    fn capture(self: *BoundaryFace, target: *Chunk, source: *Chunk, side: ChunkInterface) void {
-        self.target = target;
-        self.source = source;
-        self.side = side;
-        for (0..faceWidth(side)) |h| {
-            const x, const z = facePosition(side.opposite(), @intCast(h));
-            for (0..CHUNK_SIZE_Y) |y| self.light[h * CHUNK_SIZE_Y + y] = source.getLight(x, @intCast(y), z);
+    fn capture(self: *BoundaryFace) void {
+        for (0..faceWidth(self.side)) |h| {
+            const x, const z = facePosition(self.side.opposite(), @intCast(h));
+            for (0..CHUNK_SIZE_Y) |y| self.light[h * CHUNK_SIZE_Y + y] = self.source.getLight(x, @intCast(y), z);
         }
     }
 

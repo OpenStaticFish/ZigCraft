@@ -32,6 +32,37 @@ const PendingMeshRef = struct {
     job_token: u32,
 };
 
+const UploadRef = struct {
+    key: ChunkKey,
+    job_token: u32,
+};
+
+const CpuUpload = struct {
+    ref: UploadRef,
+    expected: *world_meshing.ChunkData,
+    staged: ?world_meshing.ChunkMesh.StagedUpload,
+
+    fn discard(self: CpuUpload, vertices: *GlobalVertexAllocator) void {
+        if (self.staged) |transfer| transfer.discard(vertices);
+    }
+};
+
+const UploadQueue = struct {
+    ready: RingBuffer(UploadRef),
+    // Main-thread only. Keep at most one replacement's vertex ranges alive
+    // across frames; the rest keep their original, unstaged mesh buffers.
+    pending_cpu: ?CpuUpload = null,
+
+    pub fn count(self: *const UploadQueue) usize {
+        return self.ready.count() + @intFromBool(self.pending_cpu != null);
+    }
+
+    fn discardPendingCpu(self: *UploadQueue, vertices: *GlobalVertexAllocator) void {
+        if (self.pending_cpu) |pending| pending.discard(vertices);
+        self.pending_cpu = null;
+    }
+};
+
 const ChunkRevisions = struct {
     content: u64,
     light: u64,
@@ -93,7 +124,7 @@ pub const ChunkQueueCoordinator = struct {
     atlas: *const TextureAtlas,
     gen_queue: *JobQueue,
     mesh_queue: *JobQueue,
-    upload_queue: RingBuffer(ChunkKey),
+    upload_queue: UploadQueue,
     vertex_allocator: *GlobalVertexAllocator,
     gpu: *GpuAccelerationCoordinator,
     max_uploads_per_frame: usize,
@@ -136,7 +167,7 @@ pub const ChunkQueueCoordinator = struct {
             .atlas = atlas,
             .gen_queue = gen_queue,
             .mesh_queue = mesh_queue,
-            .upload_queue = try RingBuffer(ChunkKey).init(allocator, 256),
+            .upload_queue = .{ .ready = try RingBuffer(UploadRef).init(allocator, 256) },
             .vertex_allocator = vertex_allocator,
             .gpu = gpu,
             .max_uploads_per_frame = max_uploads_per_frame,
@@ -145,7 +176,8 @@ pub const ChunkQueueCoordinator = struct {
 
     pub fn deinit(self: *ChunkQueueCoordinator) void {
         while (self.takeRelightRetry()) |chunk| chunk.unpin();
-        self.upload_queue.deinit();
+        self.upload_queue.discardPendingCpu(self.vertex_allocator);
+        self.upload_queue.ready.deinit();
         self.pending_mesh_incoming.deinit(self.allocator);
         self.pending_upload_incoming.deinit(self.allocator);
     }
@@ -267,6 +299,8 @@ pub const ChunkQueueCoordinator = struct {
     }
 
     pub fn resetPausedChunks(self: *ChunkQueueCoordinator) void {
+        self.upload_queue.discardPendingCpu(self.vertex_allocator);
+        self.upload_queue.ready.clear();
         self.storage.lighting_mutex.lock();
         defer self.storage.lighting_mutex.unlock();
         self.storage.chunks_mutex.lock();
@@ -398,7 +432,7 @@ pub const ChunkQueueCoordinator = struct {
             } else if (data.chunk.state == .mesh_ready) {
                 // Safety net for lost pending-upload notifications.
                 data.chunk.state = .uploading;
-                self.upload_queue.push(key) catch {
+                self.upload_queue.ready.push(.{ .key = key, .job_token = data.chunk.job_token }) catch {
                     data.chunk.state = .mesh_ready;
                     continue;
                 };
@@ -429,6 +463,12 @@ pub const ChunkQueueCoordinator = struct {
                     log.log.warn("CHUNK_STUCK: ({},{}) in generating state too long, resetting to missing", .{ data.chunk.chunk_x, data.chunk.chunk_z });
                 }
             } else if (data.chunk.state == .uploading and frame_counter % 60 == 0) {
+                if (self.upload_queue.pending_cpu) |pending| {
+                    if (pending.expected == data and pending.ref.job_token == data.chunk.job_token) continue;
+                    // Other CPU uploads are still queued with intact pending
+                    // vertices while publication is backpressured.
+                    if (!self.gpu.isGpuMeshingEnabled() or data.chunk.force_cpu_mesh) continue;
+                }
                 const dx = @as(i64, data.chunk.chunk_x) - @as(i64, pc_x);
                 const dz = @as(i64, data.chunk.chunk_z) - @as(i64, pc_z);
                 if (isWithinDistance(dx, dz, render_dist)) {
@@ -566,51 +606,72 @@ pub const ChunkQueueCoordinator = struct {
             const data = self.storage.chunks.get(key) orelse continue;
             if (data.chunk.state != .mesh_ready) continue;
             data.chunk.state = .uploading;
-            self.upload_queue.push(key) catch {
+            self.upload_queue.ready.push(.{ .key = key, .job_token = data.chunk.job_token }) catch {
                 data.chunk.state = .mesh_ready;
             };
         }
     }
 
     pub fn processUploads(self: *ChunkQueueCoordinator) void {
-        var uploads: usize = 0;
-        while (!self.upload_queue.isEmpty() and uploads < self.max_uploads_per_frame) {
-            const key = self.upload_queue.pop() orelse break;
-            const candidate = candidate: {
-                self.storage.chunks_mutex.lockShared();
+        var budget = self.max_uploads_per_frame;
+        if (budget == 0) return;
+        if (self.upload_queue.pending_cpu) |pending| {
+            if (self.tryFinishCpuUpload(pending)) {
+                self.upload_queue.pending_cpu = null;
+                budget -= 1;
+            } else if (!self.gpu.isGpuMeshingEnabled()) {
+                return;
+            }
+        }
+        const ready = &self.upload_queue.ready;
+        // Visit a request at most once per frame. CPU requests waiting for
+        // the staging slot rotate to the tail so GPU submissions can proceed.
+        const attempts = @min(ready.count(), budget);
+        for (0..attempts) |_| {
+            const ref, const data, const force_cpu_mesh = candidate: {
+                // A lighting writer may also be committing under chunks_mutex.
+                // Leave the FIFO untouched for the next frame in that case.
+                if (!self.storage.chunks_mutex.tryLockShared()) return;
                 defer self.storage.chunks_mutex.unlockShared();
-                const data = self.storage.chunks.get(key) orelse break :candidate null;
-                if (data.chunk.state != .uploading) break :candidate null;
-                break :candidate .{ data, data.chunk.job_token, data.chunk.force_cpu_mesh };
+                const ref = ready.pop().?;
+                const data = self.storage.chunks.get(ref.key) orelse continue;
+                if (data.chunk.state != .uploading or data.chunk.job_token != ref.job_token) continue;
+                break :candidate .{ ref, data, data.chunk.force_cpu_mesh };
             };
-            if (candidate) |upload| {
-                const data, const job_token, const force_cpu_mesh = upload;
-                // Upload and eviction run on the main thread. Lighting workers
-                // can still invalidate the mesh while the GPU transfer runs.
-                switch (self.gpu.queueGpuMesh(data, job_token, force_cpu_mesh)) {
-                    .queued => {},
-                    .deferred => self.deferGpuUpload(key, data, job_token),
-                    .unavailable => {
-                        const staged = data.render.mesh.stageUpload(self.vertex_allocator);
+            const key = ref.key;
+            // Lighting workers can invalidate this upload during the transfer.
+            switch (self.gpu.queueGpuMesh(data, ref.job_token, force_cpu_mesh)) {
+                .queued => {},
+                .deferred => self.deferGpuUpload(key, data, ref.job_token),
+                .unavailable => {
+                    if (self.upload_queue.pending_cpu != null) {
+                        // The pop above reserved room; no allocation or
+                        // lost notification even under memory pressure.
+                        ready.push(ref) catch unreachable;
+                        continue;
+                    }
+                    const staged = data.render.mesh.stageUpload(self.vertex_allocator);
 
-                        if (data.render.mesh.diag_tile0_count > 0) {
-                            log.log.warn("TILE0_MESH: chunk ({},{}) has {}/{} vertices with tile_id=0 (WHITE)", .{
-                                data.chunk.chunk_x,                data.chunk.chunk_z,
-                                data.render.mesh.diag_tile0_count, data.render.mesh.diag_total_verts,
-                            });
-                        }
+                    if (data.render.mesh.diag_tile0_count > 0) {
+                        log.log.warn("TILE0_MESH: chunk ({},{}) has {}/{} vertices with tile_id=0 (WHITE)", .{
+                            data.chunk.chunk_x,                data.chunk.chunk_z,
+                            data.render.mesh.diag_tile0_count, data.render.mesh.diag_total_verts,
+                        });
+                    }
 
-                        if (staged == null) {
-                            log.log.warn("CHUNK_UPLOAD: ({},{}) transfer failed | existing solid={} cutout={} fluid={}", .{
-                                key.x,                                     key.z,
-                                data.render.mesh.solid_allocation != null, data.render.mesh.cutout_allocation != null,
-                                data.render.mesh.fluid_allocation != null,
-                            });
-                        }
-                        self.finishCpuUpload(key, data, job_token, staged);
-                    },
-                }
-                uploads += 1;
+                    if (staged == null) {
+                        log.log.warn("CHUNK_UPLOAD: ({},{}) transfer failed | existing solid={} cutout={} fluid={}", .{
+                            key.x,                                     key.z,
+                            data.render.mesh.solid_allocation != null, data.render.mesh.cutout_allocation != null,
+                            data.render.mesh.fluid_allocation != null,
+                        });
+                    }
+                    const pending = CpuUpload{ .ref = ref, .expected = data, .staged = staged };
+                    if (!self.tryFinishCpuUpload(pending)) {
+                        self.upload_queue.pending_cpu = pending;
+                        if (!self.gpu.isGpuMeshingEnabled()) return;
+                    }
+                },
             }
         }
     }
@@ -632,25 +693,24 @@ pub const ChunkQueueCoordinator = struct {
         if (retry_mesh) self.enqueuePendingMesh(key.x, key.z, job_token) else self.enqueuePendingUpload(key.x, key.z);
     }
 
-    fn finishCpuUpload(self: *ChunkQueueCoordinator, key: ChunkKey, expected: *world_meshing.ChunkData, job_token: u32, staged: ?world_meshing.ChunkMesh.StagedUpload) void {
-        var published = false;
-        defer if (!published) {
-            if (staged) |transfer| transfer.discard(self.vertex_allocator);
-        };
-        const state = publish: {
-            self.storage.lighting_mutex.lockShared();
+    /// False leaves ownership with the caller. True consumes the transfer
+    /// (publish or discard), even if eviction has already recycled the chunk.
+    fn tryFinishCpuUpload(self: *ChunkQueueCoordinator, pending: CpuUpload) bool {
+        if (!self.storage.lighting_mutex.tryLockShared()) return false;
+        const key = pending.ref.key;
+        const job_token = pending.ref.job_token;
+        const state: ?Chunk.State = publish: {
             defer self.storage.lighting_mutex.unlockShared();
-            self.storage.chunks_mutex.lock();
+            if (!self.storage.chunks_mutex.tryLock()) return false;
             defer self.storage.chunks_mutex.unlock();
-            const data = self.storage.chunks.get(key) orelse return;
+            const data = self.storage.chunks.get(key) orelse break :publish null;
             const chunk = &data.chunk;
-            if (data != expected or chunk.state != .uploading or chunk.job_token != job_token) return;
+            if (data != pending.expected or chunk.state != .uploading or chunk.job_token != job_token) break :publish null;
 
             if (chunk.dirty) {
                 chunk.state = .generated;
-            } else if (staged) |transfer| {
+            } else if (pending.staged) |transfer| {
                 data.render.mesh.publishUpload(self.vertex_allocator, transfer);
-                published = true;
                 chunk.state = .renderable;
                 chunk.mesh_attempts = 0;
                 chunk.force_cpu_mesh = false;
@@ -660,11 +720,13 @@ pub const ChunkQueueCoordinator = struct {
             }
             break :publish chunk.state;
         };
-        switch (state) {
+        if (state != .renderable) pending.discard(self.vertex_allocator);
+        switch (state orelse return true) {
             .generated => self.enqueuePendingMesh(key.x, key.z, job_token),
             .mesh_ready => self.enqueuePendingUpload(key.x, key.z),
             else => {},
         }
+        return true;
     }
 
     pub fn processGenJob(ctx: *anyopaque, job: Job) void {
@@ -1063,7 +1125,7 @@ test "stale generation job resets chunk to missing" {
         .atlas = undefined,
         .gen_queue = undefined,
         .mesh_queue = undefined,
-        .upload_queue = try RingBuffer(ChunkKey).init(testing.allocator, 16),
+        .upload_queue = .{ .ready = try RingBuffer(UploadRef).init(testing.allocator, 16) },
         .vertex_allocator = undefined,
         .gpu = &gpu,
         .max_uploads_per_frame = 8,
@@ -1364,15 +1426,123 @@ test "CPU upload completion requeues a mesh invalidated by a saved arrival" {
         try testing.expect((try lighting.reconcileChunkArrivalLocked(arriving, arriving.job_token)) != null);
     }
     try testing.expect(uploading.chunk.getLight(0, 4, 4).getBlockLightB() > 0);
-    coordinator.finishCpuUpload(.{ .x = 1, .z = 0 }, uploading, token -% 1, .{});
+    const key = ChunkKey{ .x = 1, .z = 0 };
+    try testing.expect(coordinator.tryFinishCpuUpload(.{ .ref = .{ .key = key, .job_token = token -% 1 }, .expected = uploading, .staged = .{} }));
     try testing.expectEqual(Chunk.State.uploading, uploading.chunk.state);
-    coordinator.finishCpuUpload(.{ .x = 1, .z = 0 }, uploading, token, staged);
+    try testing.expect(coordinator.tryFinishCpuUpload(.{ .ref = .{ .key = key, .job_token = token }, .expected = uploading, .staged = staged }));
     try testing.expectEqual(Chunk.State.generated, uploading.chunk.state);
     try testing.expectEqual(@as(usize, 1), coordinator.pending_mesh_incoming.items.len);
     try testing.expectEqual(token, coordinator.pending_mesh_incoming.items[0].job_token);
     try testing.expectEqual(@as(u64, 0), coordinator.chunks_uploaded_total.load(.acquire));
     try testing.expectEqual(previous_mesh, uploading.render.mesh.solid_allocation.?);
     try testing.expect(uploading.render.mesh.ready);
+}
+
+test "CPU upload contention retains one transfer until publication, invalidation, pause or shutdown" {
+    const testing = std.testing;
+    const rhi = @import("engine-rhi").rhi;
+    const Device = struct {
+        writes: usize = 0,
+
+        fn createBuffer(_: *anyopaque, _: usize, _: rhi.BufferUsage) rhi.RhiError!rhi.BufferHandle {
+            return 1;
+        }
+        fn updateBuffer(ctx: *anyopaque, _: rhi.BufferHandle, _: usize, _: []const u8) rhi.RhiError!void {
+            const device: *@This() = @ptrCast(@alignCast(ctx));
+            device.writes += 1;
+        }
+        fn destroyBuffer(_: *anyopaque, _: rhi.BufferHandle) void {}
+        fn getFrameIndex(_: *anyopaque) usize {
+            return 0;
+        }
+    };
+    var factory: rhi.IResourceFactory.VTable = undefined;
+    factory.createBuffer = Device.createBuffer;
+    factory.updateBuffer = Device.updateBuffer;
+    factory.destroyBuffer = Device.destroyBuffer;
+    var query: rhi.IDeviceQuery.VTable = undefined;
+    query.getFrameIndex = Device.getFrameIndex;
+
+    const Outcome = enum { publish, stale, pause, shutdown };
+    for ([_]Outcome{ .publish, .stale, .pause, .shutdown }) |outcome| {
+        var device = Device{};
+        var vertices = try GlobalVertexAllocator.init(testing.allocator, .{ .factory = .{ .ptr = &device, .vtable = &factory } }, .{ .ptr = &device, .vtable = &query }, 1);
+        defer vertices.deinit();
+        var storage = ChunkStorage.init(testing.allocator);
+        defer storage.deinit(&vertices);
+        var gpu = GpuAccelerationCoordinator.init(null, null);
+        var coordinator = try ChunkQueueCoordinator.init(testing.allocator, &storage, undefined, undefined, undefined, undefined, &vertices, 2, &gpu);
+        var running = true;
+        defer if (running) coordinator.deinit();
+        const first = try storage.getOrCreate(0, 0);
+        const second = try storage.getOrCreate(1, 0);
+        for ([_]*world_meshing.ChunkData{ first, second }) |data| {
+            data.chunk.state = .mesh_ready;
+            data.chunk.dirty = false;
+            data.render.mesh.pending_solid = try testing.allocator.alloc(rhi.Vertex, 3);
+            @memset(data.render.mesh.pending_solid.?, std.mem.zeroes(rhi.Vertex));
+            coordinator.enqueuePendingUpload(data.chunk.chunk_x, data.chunk.chunk_z);
+        }
+        const previous = try vertices.reserve(6);
+        first.render.mesh.solid_allocation = previous;
+        first.render.mesh.ready = true;
+        coordinator.processChunkStates(0, 0, 2, 1);
+        {
+            storage.lighting_mutex.lock();
+            defer storage.lighting_mutex.unlock();
+            coordinator.processUploads();
+            // A recovery frame during the same write must neither rebuild
+            // the retained transfer nor consume the other chunk's vertices.
+            coordinator.processChunkStates(0, 0, 2, RECOVERY_SCAN_PERIOD);
+            coordinator.processUploads();
+            try testing.expectEqual(@as(usize, 1), device.writes);
+            try testing.expectEqual(@as(usize, 2), coordinator.upload_queue.count());
+            try testing.expect(first.render.mesh.pending_solid == null);
+            try testing.expect(second.render.mesh.pending_solid != null);
+            try testing.expectEqual(previous, first.render.mesh.solid_allocation.?);
+            try testing.expectEqual(@as(usize, 0), vertices.deferred_frees[1].items.len);
+            if (outcome == .stale) {
+                storage.chunks_mutex.lock();
+                defer storage.chunks_mutex.unlock();
+                storage.renewJobTokenLocked(&first.chunk);
+            }
+        }
+        {
+            storage.chunks_mutex.lock();
+            defer storage.chunks_mutex.unlock();
+            coordinator.processUploads();
+            try testing.expectEqual(@as(usize, 2), coordinator.upload_queue.count());
+        }
+        const staged = coordinator.upload_queue.pending_cpu.?.staged.?.solid.?;
+        switch (outcome) {
+            .publish, .stale => {
+                coordinator.processUploads();
+                try testing.expectEqual(Chunk.State.renderable, second.chunk.state);
+                try testing.expectEqual(@as(usize, 2), device.writes);
+                try testing.expectEqual(@as(usize, 0), coordinator.upload_queue.count());
+                if (outcome == .publish) {
+                    try testing.expectEqual(Chunk.State.renderable, first.chunk.state);
+                    try testing.expectEqual(staged, first.render.mesh.solid_allocation.?);
+                } else {
+                    try testing.expectEqual(Chunk.State.uploading, first.chunk.state);
+                }
+            },
+            .pause => {
+                coordinator.resetPausedChunks();
+                try testing.expectEqual(Chunk.State.generated, first.chunk.state);
+                try testing.expectEqual(Chunk.State.generated, second.chunk.state);
+                try testing.expectEqual(@as(usize, 0), coordinator.upload_queue.count());
+            },
+            .shutdown => {
+                coordinator.deinit();
+                running = false;
+            },
+        }
+        if (outcome != .publish) try testing.expectEqual(previous, first.render.mesh.solid_allocation.?);
+        // Publication retires the old live mesh. Every cancellation retires
+        // exactly the staged ranges and preserves the old live mesh.
+        try testing.expectEqualSlices(world_meshing.VertexAllocation, &.{if (outcome == .publish) previous else staged}, vertices.deferred_frees[1].items);
+    }
 }
 
 test "deferred GPU upload preserves a newer remesh transition" {
@@ -1448,7 +1618,7 @@ test "stale mesh job resets chunk to generated" {
         .atlas = undefined,
         .gen_queue = undefined,
         .mesh_queue = undefined,
-        .upload_queue = try RingBuffer(ChunkKey).init(testing.allocator, 16),
+        .upload_queue = .{ .ready = try RingBuffer(UploadRef).init(testing.allocator, 16) },
         .vertex_allocator = undefined,
         .gpu = &gpu,
         .max_uploads_per_frame = 8,
@@ -1485,7 +1655,7 @@ test "runtime edits enqueue dirty renderable chunks immediately" {
         .atlas = undefined,
         .gen_queue = undefined,
         .mesh_queue = undefined,
-        .upload_queue = try RingBuffer(ChunkKey).init(testing.allocator, 16),
+        .upload_queue = .{ .ready = try RingBuffer(UploadRef).init(testing.allocator, 16) },
         .vertex_allocator = undefined,
         .gpu = &gpu,
         .max_uploads_per_frame = 8,
