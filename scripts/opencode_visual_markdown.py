@@ -4,7 +4,6 @@ import argparse
 import re
 import sys
 from pathlib import Path
-from textwrap import indent
 
 from opencode_discussion_markdown import ReplyHTML, github_preview
 
@@ -24,7 +23,9 @@ def literal_block(text):
         text += "\n"
     # Exceptionally long fence lines can push the body over GitHub's size limit.
     if len(text) + 2 * len(fence) > 60_000:
-        return indent(text, "    ")
+        # Indent even Unicode whitespace lines, which Markdown may treat as prose.
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+        return re.sub(r"(?m)^(?!\Z)", "    ", text)
     return f"{fence}\n{text}{fence}\n"
 
 

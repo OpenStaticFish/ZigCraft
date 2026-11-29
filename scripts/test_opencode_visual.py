@@ -177,6 +177,23 @@ class PublisherTests(VisualTests):
                 self.assertTrue(body.endswith(expected))
                 self.assertIn("[Workflow run](", body)
 
+    def test_oversized_fence_keeps_unicode_whitespace_and_links_in_code(self):
+        lines = ["~" * 15_100, "`" * 15_100, "\u00a0", "<https://example.org>"]
+        options = dict(
+            model_answer="\n".join(lines),
+            rendered_markdown='<p><a href="https://example.org">Link</a></p>',
+        )
+        expected = "\n\n" + "".join(f"    {line}\n" for line in lines)
+
+        action, body = self.publish(10, "first-sha", **options).split("\n", 1)
+        self.assertEqual(action, "create")
+        self.assertTrue(body.endswith(expected))
+        self.issues.append({"number": 42, "state": "open", "comments": 0, "body": body})
+
+        action, body = self.publish(11, "second-sha", **options).split("\n", 1)
+        self.assertEqual(action, "comment on 42")
+        self.assertTrue(body.endswith(expected))
+
     def test_replay_preflight_does_not_need_the_artifact(self):
         _, body = self.publish(10, "first-sha").split("\n", 1)
         self.issues.append({"number": 42, "state": "closed", "comments": 0, "body": body})
