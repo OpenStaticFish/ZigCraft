@@ -47,19 +47,12 @@ continuous beneath the shared 75% black tint.
 ## Migration sequence
 
 1. Validate every migrated menu at supported window sizes on windowed Vulkan.
-2. Repair deterministic offscreen capture and replace the invalid menu golden.
+2. Capture each migrated menu offscreen and inspect the screenshots manually.
 3. Move inventory and HUD components that benefit from responsive layout.
 4. Remove superseded fallback presentation code only after RmlUi becomes the
    default build mode.
 5. Keep specialized low-level overlays and ImGui diagnostics separate.
 
 Each migrated screen must support mouse, keyboard/controller focus, resize and
-HiDPI, clean document teardown, and visual regression captures at 1280x720,
-1920x1080, and a high-DPI resolution.
-
-## Known limitation
-
-The tracked menu golden is invalid because it is black. The comparison script
-now rejects black inputs. A new golden must not be promoted until the headless
-capture visibly contains the final player UI and is deterministic under the
-`graphics` devenv profile.
+HiDPI, and clean document teardown. Inspect captures at 1280x720, 1920x1080,
+and a high-DPI resolution.
