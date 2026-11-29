@@ -59,6 +59,8 @@ pub const Chunk = struct {
     modified: bool = false,
     /// Persisted with chunk format v3; v2 chunks are treated as stale lighting.
     lighting_valid: bool = false,
+    /// A failed runtime edit needs a full relight before its light is current.
+    relight_pending: bool = false,
     pin_count: std.atomic.Value(u32),
 
     /// Creates a new chunk at chunk coordinates `(chunk_x, chunk_z)` with default air, plains biome, and zero light.

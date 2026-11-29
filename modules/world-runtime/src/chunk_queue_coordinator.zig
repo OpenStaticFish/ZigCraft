@@ -114,6 +114,7 @@ pub const ChunkQueueCoordinator = struct {
     missing_scan_ring: i64 = 0,
     missing_scan_ring_index: i64 = 0,
     missing_rescan_requested: std.atomic.Value(bool) = .init(false),
+    relight_retry_requested: std.atomic.Value(bool) = .init(false),
 
     // Pending transition queues. Workers append under the respective mutex
     // when they flip a chunk into `.generated` or `.mesh_ready`; the main
@@ -158,6 +159,36 @@ pub const ChunkQueueCoordinator = struct {
 
     pub fn takeMissingRescanRequest(self: *ChunkQueueCoordinator) bool {
         return self.missing_rescan_requested.swap(false, .acq_rel);
+    }
+
+    pub fn requestRelightRetry(self: *ChunkQueueCoordinator, key: ChunkKey) void {
+        self.storage.chunks_mutex.lock();
+        defer self.storage.chunks_mutex.unlock();
+        const data = self.storage.chunks.get(key) orelse return;
+        if (!data.chunk.state.isPublished()) return;
+        data.chunk.relight_pending = true;
+        data.chunk.lighting_valid = false;
+        data.chunk.modified = true;
+        self.relight_retry_requested.store(true, .release);
+    }
+
+    pub fn takeRelightRetry(self: *ChunkQueueCoordinator) ?ChunkKey {
+        if (!self.relight_retry_requested.swap(false, .acq_rel)) return null;
+        self.storage.chunks_mutex.lock();
+        defer self.storage.chunks_mutex.unlock();
+        var retry: ?ChunkKey = null;
+        var chunks = self.storage.iteratorUnsafe();
+        while (chunks.next()) |entry| {
+            const chunk = &entry.value_ptr.*.chunk;
+            if (!chunk.state.isPublished() or !chunk.relight_pending) continue;
+            if (retry != null) {
+                self.relight_retry_requested.store(true, .release);
+                break;
+            }
+            chunk.relight_pending = false;
+            retry = entry.key_ptr.*;
+        }
+        return retry;
     }
 
     pub fn hasInFlightWork(self: *const ChunkQueueCoordinator) bool {
@@ -649,7 +680,7 @@ pub const ChunkQueueCoordinator = struct {
 
             self.storage.chunks_mutex.lock();
             if (self.storage.chunks.get(ChunkKey{ .x = cx, .z = cz })) |data| {
-                if ((data.chunk.state == .queued_for_generation or data.chunk.state == .generating) and data.chunk.job_token == job.data.chunk.job_token) {
+                if (data.chunk.state == .queued_for_generation and data.chunk.job_token == job.data.chunk.job_token) {
                     data.chunk.state = .missing;
                 }
             }
@@ -1001,7 +1032,7 @@ test "stale generation job resets chunk to missing" {
     defer storage.deinitWithoutRHI();
 
     const data = try storage.getOrCreate(64, 0);
-    data.chunk.state = .generating;
+    data.chunk.state = .queued_for_generation;
     data.chunk.job_token = 7;
 
     var gpu = GpuAccelerationCoordinator.init(null, null);
@@ -1029,6 +1060,20 @@ test "stale generation job resets chunk to missing" {
     });
 
     try testing.expectEqual(Chunk.State.missing, data.chunk.state);
+
+    data.chunk.state = .generating;
+    data.chunk.pin();
+    defer data.chunk.unpin();
+    const duplicate = Job{
+        .type = .chunk_generation,
+        .dist_sq = 0,
+        .data = .{ .chunk = .{ .x = 64, .z = 0, .job_token = 7 } },
+    };
+    ChunkQueueCoordinator.processGenJob(&coordinator, duplicate);
+    coordinator.setView(64, 0, 8);
+    ChunkQueueCoordinator.processGenJob(&coordinator, duplicate);
+    try testing.expectEqual(Chunk.State.generating, data.chunk.state);
+    try testing.expectEqual(@as(u32, 1), data.chunk.pin_count.load(.acquire));
 }
 
 test "saved arrival relight failure keeps the chunk unpublished until a rescan retries it" {

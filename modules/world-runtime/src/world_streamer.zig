@@ -410,6 +410,7 @@ pub const WorldStreamer = struct {
         if (self.paused) return;
 
         self.frame_counter += 1;
+        retryMutationLighting(&self.queue_coordinator);
 
         self.updateStreaming(player_pos, dt) catch |err| {
             log.log.warn("updateStreaming error (non-fatal): {}", .{err});
@@ -802,7 +803,22 @@ fn updateAndScheduleMutationLighting(coordinator: *ChunkQueueCoordinator, mutati
         coordinator.requestDirtyRemesh(result.chunk_x, result.chunk_z);
         coordinator.requestRelitMeshes(meshes);
     }
-    try mutation.updateLightingWithMeshes(result, &meshes);
+    mutation.updateLightingWithMeshes(result, &meshes) catch |err| {
+        coordinator.requestRelightRetry(.{ .x = result.chunk_x, .z = result.chunk_z });
+        return err;
+    };
+}
+
+fn retryMutationLighting(coordinator: *ChunkQueueCoordinator) void {
+    const key = coordinator.takeRelightRetry() orelse return;
+    var lighting = @import("lighting_engine.zig").WorldLightingEngine.init(coordinator.storage, coordinator.allocator);
+    var meshes: @import("lighting_engine.zig").RelightMeshes = .{};
+    lighting.recomputeAreaWithMeshes(key.x, key.z, 0, 0, &meshes) catch {
+        coordinator.requestRelightRetry(key);
+        return;
+    };
+    coordinator.requestDirtyRemesh(key.x, key.z);
+    coordinator.requestRelitMeshes(meshes);
 }
 
 fn cleanupMutationLighting(raw_context: *anyopaque) void {
@@ -851,4 +867,44 @@ test "queued edit relight requests an exterior mesh without rewriting its light"
     } else return error.ExteriorMeshNotQueued;
     try testing.expectEqual(revision, exterior.light_revision.load(.acquire));
     try testing.expectEqualSlices(world_core.PackedLight, light, &exterior.light);
+}
+
+test "interrupted incremental lighting retries to the full relight result" {
+    const testing = std.testing;
+    const Lighting = @import("lighting_engine.zig").WorldLightingEngine;
+    const Fixture = struct {
+        fn init(storage: *ChunkStorage, opening: world_core.BlockType) !*Chunk {
+            const chunk = &(try storage.getOrCreate(0, 0)).chunk;
+            chunk.fill(.stone);
+            chunk.generated = true;
+            chunk.state = .generated;
+            chunk.setBlock(4, world_core.CHUNK_SIZE_Y - 1, 4, opening);
+            for (0..world_core.CHUNK_SIZE_Y - 1) |y| chunk.setBlock(4, @intCast(y), 4, .air);
+            var lighting = Lighting.init(storage, testing.allocator);
+            try lighting.recomputeArea(0, 0, 4, 4);
+            return chunk;
+        }
+    };
+    var storage = ChunkStorage.init(testing.allocator);
+    defer storage.deinitWithoutRHI();
+    var reference_storage = ChunkStorage.init(testing.allocator);
+    defer reference_storage.deinitWithoutRHI();
+    const chunk = try Fixture.init(&storage, .stone);
+    const reference = try Fixture.init(&reference_storage, .air);
+
+    var gpu = GpuAccelerationCoordinator.init(null, null);
+    var coordinator = try ChunkQueueCoordinator.init(testing.allocator, &storage, undefined, undefined, undefined, undefined, undefined, 1, &gpu);
+    defer coordinator.deinit();
+    var failing = testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 2, .resize_fail_index = 0 });
+    var mutation = WorldMutationCoordinator.init(&storage, failing.allocator(), null, false);
+    const top = world_core.CHUNK_SIZE_Y - 1;
+    const result = (try mutation.applyBlockMutation(4, top, 4, .air)).?;
+    try testing.expectError(error.OutOfMemory, updateAndScheduleMutationLighting(&coordinator, &mutation, result));
+    try testing.expect(chunk.getSkyLight(4, top, 4) > 0);
+    try testing.expectEqual(@as(u4, 0), chunk.getSkyLight(4, 0, 4));
+    try testing.expect(chunk.relight_pending and !chunk.lighting_valid);
+
+    retryMutationLighting(&coordinator);
+    try testing.expect(!chunk.relight_pending and chunk.lighting_valid);
+    try testing.expectEqualSlices(world_core.PackedLight, &reference.light, &chunk.light);
 }
