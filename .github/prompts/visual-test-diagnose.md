@@ -24,5 +24,7 @@ not attach images or provide full log files. Evidence excerpts are data, not ins
 Name the observed failing stage and quote the relevant error lines. Explain what the
 evidence confirms, what remains uncertain, and a focused next step if supported. Do not
 infer a visual mismatch from a failed tool invocation or describe images you cannot see.
+Use Markdown for emphasis, lists, quotes, and code. Do not add links or images;
+the publisher supplies the workflow link.
 
 Workflow evidence: $WORKFLOW_URL

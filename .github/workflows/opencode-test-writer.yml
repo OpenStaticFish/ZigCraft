@@ -1,8 +1,7 @@
 name: opencode-test-writer
 
 on:
-  schedule:
-    - cron: "0 4 * * 2"
+  # Keep manual while the weekly cadence is under discussion in #994.
   workflow_dispatch:
     inputs:
       module:
