@@ -42,6 +42,7 @@ jobs:
       tests-artifact: ${{ steps.tests.outputs.artifact-id && format('opencode-tests-{0}-{1}', github.run_id, github.run_attempt) }}
     steps:
       - name: Verify task and trusted revision before joining
+        id: trusted
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -51,10 +52,16 @@ jobs:
             visual:schedule|visual:workflow_dispatch|smoke:workflow_dispatch) ;;
             *) exit 1 ;;
           esac
-          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/dev" --jq .object.sha)" == "$GITHUB_SHA" ]]
+          dev_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/dev" --jq .object.sha)
+          [[ "$dev_sha" =~ ^[0-9a-f]{40}$ ]]
+          if [[ "$dev_sha" != "$GITHUB_SHA" ]]; then
+            # Only read-only visual replay detection may use a newer trusted checkout.
+            [[ "$TASK" == visual && "$GITHUB_RUN_ATTEMPT" -gt 1 ]] || exit 1
+          fi
+          printf 'sha=%s\n' "$dev_sha" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ steps.trusted.outputs.sha }}
           persist-credentials: false
           fetch-depth: 0
       - if: inputs.task == 'visual'
@@ -69,7 +76,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/opencode_visual.sh --preflight
       - name: Install pinned OpenCode CLI
-        if: inputs.task != 'visual' || steps.visual-preflight.outputs.published == 'false'
+        if: steps.trusted.outputs.sha == github.sha && (inputs.task != 'visual' || steps.visual-preflight.outputs.published == 'false')
         run: |
           mkdir -p "$RUNNER_TEMP/opencode-bin"
           archive="$RUNNER_TEMP/opencode.tar.gz"
@@ -81,7 +88,7 @@ jobs:
           echo "$RUNNER_TEMP/opencode-bin" >> "$GITHUB_PATH"
       - name: Join the private proxy network
         id: join
-        if: inputs.task != 'visual' || steps.visual-preflight.outputs.published == 'false'
+        if: steps.trusted.outputs.sha == github.sha && (inputs.task != 'visual' || steps.visual-preflight.outputs.published == 'false')
         uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4
         with:
           oauth-client-id: ${{ vars.TS_OIDC_CLIENT_ID }}
@@ -93,7 +100,7 @@ jobs:
           use-cache: "false"
           log-mode: quiet
       - name: Run OpenCode task
-        if: inputs.task != 'visual' || steps.visual-preflight.outputs.published == 'false'
+        if: steps.trusted.outputs.sha == github.sha && (inputs.task != 'visual' || steps.visual-preflight.outputs.published == 'false')
         env:
           OPENCODE_PROXY_BASE_URL: ${{ secrets.OPENCODE_PROXY_BASE_URL }}
           OPENCODE_PROXY_KEY: ${{ secrets.OPENCODE_PROXY_KEY }}

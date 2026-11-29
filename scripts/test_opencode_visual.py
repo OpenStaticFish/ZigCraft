@@ -39,18 +39,22 @@ class PublisherTests(VisualTests):
         self.evidence = self.temp / "visual-evidence"
         self.evidence.mkdir()
         (self.evidence / "comparison.log").write_text("comparison log excerpt\n")
+        self.stub("git", """
+            [[ "$*" == 'rev-parse HEAD' ]]
+            echo "$CHECKOUT_SHA"
+        """)
         self.stub("opencode-ci", """
             [[ "$MODEL_AVAILABLE" == true ]] || exit 1
             cat > "$RUNNER_TEMP/model-input"
             if [[ -f "$RUNNER_TEMP/issues-after-inference" ]]; then
                 cp "$RUNNER_TEMP/issues-after-inference" "$RUNNER_TEMP/issues"
             fi
-            printf '%s\\n' '@someone diagnosis'
+            printf '%s\\n' "$MODEL_ANSWER"
         """)
         self.stub("gh", """
             case "$2 $3" in
                 'repos/{owner}/{repo} --jq') echo dev ;;
-                'repos/{owner}/{repo}/git/ref/heads/dev --jq') echo "$GITHUB_SHA" ;;
+                'repos/{owner}/{repo}/git/ref/heads/dev --jq') echo "$CHECKOUT_SHA" ;;
                 'repos/{owner}/{repo}/collaborators/tester/permission --jq') echo write ;;
                 '--method GET') cat "$RUNNER_TEMP/issues" ;;
                 '--paginate repos/OpenStaticFish/ZigCraft/issues/'*'/comments?per_page=100')
@@ -64,7 +68,8 @@ class PublisherTests(VisualTests):
         self.comments = []
 
     def publish(self, run, sha, failure_class="black-golden", artifact_attempt=1,
-                publisher_attempt=1, model_available=True, preflight=False):
+                publisher_attempt=1, model_available=True, preflight=False,
+                checkout_sha=None, model_answer="@someone diagnosis", expected_status=0):
         (self.evidence / "failure-class.txt").write_text(f"{failure_class}\n")
         for name, records in (("issues", self.issues), ("comments", self.comments)):
             # Emit successive REST pages to exercise the same pagination as gh.
@@ -80,9 +85,10 @@ class PublisherTests(VisualTests):
             GITHUB_RUN_ID=str(run), GITHUB_RUN_ATTEMPT=str(publisher_attempt),
             VISUAL_ARTIFACT=f"visual-evidence-{run}-{artifact_attempt}",
             MODEL_AVAILABLE=str(model_available).lower(),
+            MODEL_ANSWER=model_answer, CHECKOUT_SHA=checkout_sha or sha,
             GITHUB_OUTPUT=str(output),
         )
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.returncode, expected_status, result.stderr)
         if preflight:
             self.assertEqual(result.stdout, "")
             return output.read_text()
@@ -101,6 +107,24 @@ class PublisherTests(VisualTests):
                          model_available=False, preflight=True),
             "published=true\n",
         )
+
+    def test_stale_retry_can_only_check_for_already_published_evidence(self):
+        _, body = self.publish(10, "old-sha").split("\n", 1)
+        self.issues.append({"number": 42, "state": "closed", "comments": 0, "body": body})
+        stale = dict(checkout_sha="current-sha", publisher_attempt=2, model_available=False)
+        self.assertEqual(self.publish(10, "old-sha", preflight=True, **stale), "published=true\n")
+        self.assertEqual(self.publish(11, "old-sha", preflight=True, expected_status=1, **stale), "")
+        self.assertEqual(self.publish(10, "old-sha", expected_status=1, **stale), "")
+
+    def test_model_pass_cannot_hide_deterministic_failure(self):
+        (self.evidence / "outcomes.txt").write_text("Golden comparison: failure\n")
+        action, body = self.publish(
+            10, "first-sha", model_answer="VISUAL TEST PASSED: Menu screenshot looks correct"
+        ).split("\n", 1)
+        self.assertEqual(action, "create")
+        self.assertIn("Deterministic visual check failed: black-golden.", body)
+        self.assertIn("Golden comparison: failure", body)
+        self.assertIn("/runs/10/attempts/1", body)
 
     def test_fresh_run_replaces_tracker_closed_during_inference(self):
         _, body = self.publish(10, "first-sha").split("\n", 1)

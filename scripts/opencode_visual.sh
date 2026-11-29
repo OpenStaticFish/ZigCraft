@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
-bash scripts/authorize_source_task.sh
+if [[ "${1:-}" == --preflight ]]; then
+    # Read-only replay detection uses the current trusted checkout on stale retries.
+    bash scripts/authorize_source_task.sh --read-only-replay
+else
+    bash scripts/authorize_source_task.sh
+fi
 
 evidence="$RUNNER_TEMP/visual-evidence"
 # Rerunning only the publisher can reuse an artifact from an earlier attempt.
@@ -68,6 +73,10 @@ find_tracker() {
 
 find_tracker
 if [[ "${1:-}" == --preflight ]]; then
+    if [[ "$published" == false && "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]]; then
+        echo "Stale run has no previously published evidence for this failure class." >&2
+        exit 1
+    fi
     printf 'published=%s\n' "$published" >> "$GITHUB_OUTPUT"
     exit 0
 fi
@@ -105,9 +114,17 @@ if ! grep -q '[^[:space:]]' "$answer" || (( $(wc -c < "$answer") > 32768 )); the
     exit 1
 fi
 if [[ $(cat "$answer") == "$pass" ]]; then
-    [[ "$CAPTURE_RESULT" == success ]] || { echo "Failure diagnosis returned a pass marker." >&2; exit 1; }
-    echo "$pass"
-    exit 0
+    if [[ "$CAPTURE_RESULT" == success ]]; then
+        echo "$pass"
+        exit 0
+    fi
+    {
+        printf 'Deterministic visual check failed: %s.\n' "$failure_class"
+        printf 'The model returned a pass marker instead of a diagnosis.\n'
+        if [[ -f "$evidence/outcomes.txt" ]]; then
+            tail -c 16384 "$evidence/outcomes.txt"
+        fi
+    } > "$answer"
 fi
 
 # A maintainer may close a tracker while the model is running.
