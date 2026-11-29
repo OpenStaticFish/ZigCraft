@@ -340,10 +340,7 @@ pub const ChunkQueueCoordinator = struct {
 
             switch (data.chunk.state) {
                 .missing => {
-                    if (data.chunk.isPinned()) {
-                        self.missing_rescan_requested.store(true, .release);
-                        continue;
-                    }
+                    if (data.chunk.isPinned()) continue;
                     const priority_dist_sq = weightedDistanceSq(dist_sq, movement, @intCast(dx), @intCast(dz));
                     self.gen_queue.push(.{
                         .type = .chunk_generation,
@@ -709,7 +706,13 @@ pub const ChunkQueueCoordinator = struct {
         chunk_data.chunk.pin();
         self.storage.chunks_mutex.unlockShared();
 
-        defer chunk_data.chunk.unpin();
+        defer {
+            self.storage.chunks_mutex.lockShared();
+            const needs_retry = chunk_data.chunk.state == .missing;
+            chunk_data.chunk.unpin();
+            self.storage.chunks_mutex.unlockShared();
+            if (needs_retry) self.missing_rescan_requested.store(true, .release);
+        }
 
         self.storage.chunks_mutex.lock();
         if (self.storage.chunks.get(ChunkKey{ .x = cx, .z = cz })) |data| {
@@ -1309,9 +1312,12 @@ test "paused generation remains excluded from relights and rescan until its work
             return 1;
         }
     }{};
-    _ = try coordinator.scanForMissingChunks(0, 0, 0, movement);
-    try testing.expectEqual(@as(usize, 0), gen_queue.count());
-    try testing.expect(coordinator.takeMissingRescanRequest());
+    _ = try coordinator.scanForMissingChunks(0, 0, 1, movement);
+    // The east neighbor is already generated; discovery still queues the
+    // other three cardinal chunks after skipping the pinned center.
+    try testing.expectEqual(@as(usize, 3), gen_queue.count());
+    try testing.expect(!coordinator.takeMissingRescanRequest());
+    gen_queue.clear();
     arriving.unpin();
     worker_pinned = false;
     coordinator.restartMissingScan();

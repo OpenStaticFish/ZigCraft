@@ -614,13 +614,12 @@ pub const World = struct {
         self.pauseGeneration();
 
         self.rhi.query().waitIdle();
+        self.streamer.deinit();
 
         if (self.save_manager) |sm| {
             self.saveAllModifiedChunks();
             sm.deinit();
         }
-
-        self.streamer.deinit();
 
         // Storage must be deinitialized before renderer because it uses the renderer's vertex_allocator
         // to free mesh buffers.
