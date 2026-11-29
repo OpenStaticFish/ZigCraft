@@ -76,9 +76,17 @@ pub const WorldLightingEngine = struct {
         _ = try self.relightArea(center_cx, center_cz, null, meshes);
     }
 
-    pub fn afterBlockRemoval(self: *WorldLightingEngine, center_cx: i32, center_cz: i32, local_x: u32, local_y: u32, local_z: u32, meshes: *RelightMeshes) !void {
+    pub fn afterBlockRemoval(self: *WorldLightingEngine, center_cx: i32, center_cz: i32, local_x: u32, local_y: u32, local_z: u32, edit_epoch: u64, meshes: *RelightMeshes) !void {
         self.storage.lighting_mutex.lock();
         defer self.storage.lighting_mutex.unlock();
+
+        // Another job may already have lit the opening without reaching
+        // this edit's whole window. An additive pass would stop at that light.
+        if (edit_epoch != self.storage.lighting_epoch) {
+            _ = try self.relightArea(center_cx, center_cz, null, meshes);
+            return;
+        }
+        self.storage.lighting_epoch +%= 1;
 
         const reach = MAX_LIGHT - 1;
         const x: i32 = @intCast(local_x);
@@ -155,6 +163,7 @@ pub const WorldLightingEngine = struct {
         }
 
         if (!try self.pinLoadedArea(&component, center_cx, center_cz, -1, 1, -1, 1, arriving)) return false;
+        self.storage.lighting_epoch +%= 1;
 
         // Propagation can allocate. Keep the completed lighting (and its
         // revision) intact until both passes have succeeded.

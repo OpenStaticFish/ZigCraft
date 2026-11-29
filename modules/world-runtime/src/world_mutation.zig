@@ -49,6 +49,7 @@ pub const WorldMutationCoordinator = struct {
         local_y: u32,
         local_z: u32,
         lighting_update: LightingUpdate,
+        lighting_epoch: u64,
     };
 
     pub fn applyBlockMutation(self: *WorldMutationCoordinator, world_x: i32, world_y: i32, world_z: i32, block: BlockType) !?MutationResult {
@@ -90,6 +91,7 @@ pub const WorldMutationCoordinator = struct {
             .recompute
         else
             .none;
+        if (lighting_update != .none) self.storage.lighting_epoch +%= 1;
 
         return .{
             .chunk_data = data,
@@ -99,6 +101,7 @@ pub const WorldMutationCoordinator = struct {
             .local_y = local_y,
             .local_z = local.z,
             .lighting_update = lighting_update,
+            .lighting_epoch = self.storage.lighting_epoch,
         };
     }
 
@@ -111,7 +114,7 @@ pub const WorldMutationCoordinator = struct {
         var lighting = WorldLightingEngine.init(self.storage, self.allocator);
         switch (result.lighting_update) {
             .none => {},
-            .removal => try lighting.afterBlockRemoval(result.chunk_x, result.chunk_z, result.local_x, result.local_y, result.local_z, meshes),
+            .removal => try lighting.afterBlockRemoval(result.chunk_x, result.chunk_z, result.local_x, result.local_y, result.local_z, result.lighting_epoch, meshes),
             .recompute => try lighting.recomputeAreaWithMeshes(result.chunk_x, result.chunk_z, result.local_x, result.local_z, meshes),
         }
     }
@@ -416,6 +419,37 @@ test "WorldMutationCoordinator interior removal skips unloading and generating n
         try testing.expectEqual(revision, east.light_revision.load(.acquire));
         try testing.expect(!east.dirty and !east.isPinned());
     }
+}
+
+test "WorldMutationCoordinator overlapping rebuild cannot swallow a queued tunnel opening" {
+    const testing = std.testing;
+    var storage = ChunkStorage.init(testing.allocator);
+    defer storage.deinitWithoutRHI();
+    var reference = ChunkStorage.init(testing.allocator);
+    defer reference.deinitWithoutRHI();
+    const obstruction = CHUNK_SIZE_X - 2;
+    for ([_]*ChunkStorage{ &storage, &reference }) |world| {
+        const center = try addSolidLightingChunk(world, 0);
+        const east = try addSolidLightingChunk(world, 1);
+        const far = try addSolidLightingChunk(world, 2);
+        east.setBlock(obstruction - 1, 4, 4, .torch);
+        east.setBlock(CHUNK_SIZE_X - 1, 4, 4, .air);
+        far.setBlock(0, 4, 4, .air);
+        if (world == &reference) {
+            center.setBlock(4, 4, 4, .torch);
+            east.setBlock(obstruction, 4, 4, .air);
+        }
+        var lighting = WorldLightingEngine.init(world, testing.allocator);
+        try lighting.recomputeArea(1, 0, 0, 0);
+    }
+    var mutation = WorldMutationCoordinator.init(&storage, testing.allocator, null, false);
+    const rebuild = (try mutation.applyBlockMutation(4, 4, 4, .torch)).?;
+    const removal = (try mutation.applyBlockMutation(CHUNK_SIZE_X + obstruction, 4, 4, .air)).?;
+    try mutation.updateLighting(rebuild);
+    try testing.expect(storage.get(1, 0).?.chunk.getBlockLight(CHUNK_SIZE_X - 1, 4, 4) > 0);
+    try testing.expectEqual(@as(u4, 0), storage.get(2, 0).?.chunk.getBlockLight(0, 4, 4));
+    try mutation.updateLighting(removal);
+    try expectLightingMatches(&reference, &storage);
 }
 
 test "WorldMutationCoordinator invalidates a mesh just beyond positive skylight reach" {

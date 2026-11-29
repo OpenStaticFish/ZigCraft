@@ -382,27 +382,9 @@ pub const WorldStreamer = struct {
             return;
         }
 
-        const context = try self.allocator.create(MutationLightingJob);
-        errdefer self.allocator.destroy(context);
-        context.* = .{
-            .allocator = self.allocator,
-            .mutation = mutation,
-            .queue_coordinator = &self.queue_coordinator,
-            .canceled = &self.canceled_lighting,
-            .result = result,
-        };
-        const queued = try self.mesh_queue.tryPush(.{
-            .type = .generic,
-            .priority = -1,
-            .data = .{ .generic = .{
-                .context = context,
-                .process_fn = processMutationLighting,
-                .cleanup_fn = cleanupMutationLighting,
-            } },
-        });
+        const queued = try queueMutationLighting(self.mesh_queue, &self.canceled_lighting, &self.queue_coordinator, mutation, result);
         if (!queued) {
             try self.finishMutationLighting(mutation, result);
-            self.allocator.destroy(context);
         }
     }
 
@@ -638,10 +620,7 @@ pub const WorldStreamer = struct {
                 const dx = @as(i128, key.x) - @as(i128, pc.chunk_x);
                 const dz = @as(i128, key.z) - @as(i128, pc.chunk_z);
                 if (dx * dx + dz * dz > unload_dist_sq) {
-                    if (data.chunk.state != .generating and data.chunk.state != .meshing and
-                        data.chunk.state != .uploading and
-                        !data.chunk.isPinned())
-                    {
+                    if (canUnloadChunk(&data.chunk)) {
                         try to_remove.append(self.allocator, key);
                     }
                 }
@@ -654,11 +633,7 @@ pub const WorldStreamer = struct {
                 defer self.storage.chunks_mutex.unlock();
 
                 const data = self.storage.chunks.get(key) orelse continue;
-                if (data.chunk.state == .generating or data.chunk.state == .meshing or
-                    data.chunk.state == .uploading or data.chunk.isPinned())
-                {
-                    continue;
-                }
+                if (!canUnloadChunk(&data.chunk)) continue;
                 const previous_state = data.chunk.state;
                 data.chunk.pin();
                 data.chunk.state = .unloading;
@@ -793,7 +768,47 @@ const MutationLightingJob = struct {
     canceled: *CanceledMutationLighting,
     result: WorldMutationCoordinator.MutationResult,
     next_canceled: ?*MutationLightingJob = null,
+
+    fn release(self: *MutationLightingJob) void {
+        self.result.chunk_data.chunk.unpin();
+        self.allocator.destroy(self);
+    }
 };
+
+/// Caller holds chunks_mutex. Queued edits pin the chunk; failed and canceled
+/// edits keep it resident until the main thread finishes the full retry.
+fn canUnloadChunk(chunk: *const Chunk) bool {
+    return switch (chunk.state) {
+        .generating, .meshing, .uploading, .unloading => false,
+        else => !chunk.isPinned() and !chunk.relight_pending,
+    };
+}
+
+fn queueMutationLighting(queue: *JobQueue, canceled: *CanceledMutationLighting, coordinator: *ChunkQueueCoordinator, mutation: *WorldMutationCoordinator, result: WorldMutationCoordinator.MutationResult) !bool {
+    const context = try coordinator.allocator.create(MutationLightingJob);
+    // The main thread owns eviction and still holds the edit's borrowed
+    // chunk pointer. Keep it resident through processing or cancellation.
+    result.chunk_data.chunk.pin();
+    context.* = .{
+        .allocator = coordinator.allocator,
+        .mutation = mutation,
+        .queue_coordinator = coordinator,
+        .canceled = canceled,
+        .result = result,
+    };
+    errdefer context.release();
+    const queued = try queue.tryPush(.{
+        .type = .generic,
+        .priority = -1,
+        .data = .{ .generic = .{
+            .context = context,
+            .process_fn = processMutationLighting,
+            .cleanup_fn = cleanupMutationLighting,
+        } },
+    });
+    if (!queued) context.release();
+    return queued;
+}
 
 const CanceledMutationLighting = struct {
     mutex: engine_core.sync.Mutex = .{},
@@ -807,7 +822,7 @@ const CanceledMutationLighting = struct {
         while (next) |job| {
             next = job.next_canceled;
             if (retry) job.queue_coordinator.requestRelightRetry(.{ .x = job.result.chunk_x, .z = job.result.chunk_z });
-            job.allocator.destroy(job);
+            job.release();
         }
     }
 };
@@ -817,8 +832,7 @@ fn processMutationLighting(raw_context: *anyopaque) void {
     updateAndScheduleMutationLighting(context.queue_coordinator, context.mutation, context.result) catch |err| {
         log.log.warn("BLOCK_LIGHTING_ERROR: ({},{}) update failed: {}", .{ context.result.chunk_x, context.result.chunk_z, err });
     };
-    const allocator = context.allocator;
-    allocator.destroy(context);
+    context.release();
 }
 
 fn updateAndScheduleMutationLighting(coordinator: *ChunkQueueCoordinator, mutation: *WorldMutationCoordinator, result: WorldMutationCoordinator.MutationResult) !void {
@@ -882,10 +896,13 @@ test "queued edit relight requests an exterior mesh without rewriting its light"
     defer coordinator.deinit();
     var mutation = WorldMutationCoordinator.init(&storage, testing.allocator, null, false);
     const result = (try mutation.applyBlockMutation(4, 4, 4, .torch)).?;
-    const job = try testing.allocator.create(MutationLightingJob);
+    var queue = JobQueue.init(testing.allocator);
+    defer queue.deinit();
     var canceled: CanceledMutationLighting = .{};
-    job.* = .{ .allocator = testing.allocator, .mutation = &mutation, .queue_coordinator = &coordinator, .canceled = &canceled, .result = result };
-    processMutationLighting(job);
+    defer canceled.drain(false);
+    try testing.expect(try queueMutationLighting(&queue, &canceled, &coordinator, &mutation, result));
+    const job = queue.pop().?.data.generic;
+    job.process_fn(job.context);
 
     try testing.expect(rim.getBlockLight(world_core.CHUNK_SIZE_X - 1, 4, 4) > 0);
     try testing.expectEqual(Chunk.State.generated, exterior.state);
@@ -972,26 +989,7 @@ test "pausing the mesh queue preserves pending seam lighting edits" {
     defer coordinator.deinit();
     var mutation = WorldMutationCoordinator.init(&storage, testing.allocator, null, false);
     const result = (try mutation.applyBlockMutation(seam_x, 4, 4, .air)).?;
-    const job = try testing.allocator.create(MutationLightingJob);
-    job.* = .{
-        .allocator = testing.allocator,
-        .mutation = &mutation,
-        .queue_coordinator = &coordinator,
-        .canceled = &canceled,
-        .result = result,
-    };
-    const queued = mesh_queue.tryPush(.{ .type = .generic, .data = .{ .generic = .{
-        .context = job,
-        .process_fn = processMutationLighting,
-        .cleanup_fn = cleanupMutationLighting,
-    } } }) catch |err| {
-        testing.allocator.destroy(job);
-        return err;
-    };
-    if (!queued) {
-        testing.allocator.destroy(job);
-        return error.MutationJobNotQueued;
-    }
+    try testing.expect(try queueMutationLighting(&mesh_queue, &canceled, &coordinator, &mutation, result));
     mesh_queue.setPaused(true);
     try testing.expectEqual(@as(usize, 0), mesh_queue.count());
     try testing.expectEqual(@as(u4, 0), storage.get(1, 0).?.chunk.getBlockLight(0, 4, 4));
@@ -1003,4 +1001,58 @@ test "pausing the mesh queue preserves pending seam lighting edits" {
         try testing.expectEqualSlices(world_core.PackedLight, &reference.get(cx, 0).?.chunk.light, &storage.get(cx, 0).?.chunk.light);
     }
     try testing.expect(storage.get(1, 0).?.chunk.getBlockLight(0, 4, 4) > 0);
+}
+
+test "two canceled edits stay resident until each seam relight finishes" {
+    const testing = std.testing;
+    const Lighting = @import("lighting_engine.zig").WorldLightingEngine;
+    var storage = ChunkStorage.init(testing.allocator);
+    defer storage.deinitWithoutRHI();
+    const left = &(try storage.getOrCreate(-1, 0)).chunk;
+    const center = &(try storage.getOrCreate(0, 0)).chunk;
+    const right = &(try storage.getOrCreate(1, 0)).chunk;
+    for ([_]*Chunk{ left, center, right }) |chunk| {
+        chunk.fill(.stone);
+        chunk.generated = true;
+        chunk.state = .generated;
+    }
+    const seam_x = world_core.CHUNK_SIZE_X - 1;
+    left.setBlock(seam_x, 4, 4, .torch);
+    center.setBlock(0, 4, 4, .air);
+    center.setBlock(seam_x, 4, 4, .air);
+    right.setBlock(0, 4, 4, .torch);
+    var lighting = Lighting.init(&storage, testing.allocator);
+    try lighting.recomputeArea(0, 0, 0, 0);
+    try testing.expect(center.getBlockLight(0, 4, 4) > 0);
+    try testing.expect(center.getBlockLight(seam_x, 4, 4) > 0);
+
+    var queue = JobQueue.init(testing.allocator);
+    defer queue.deinit();
+    var canceled: CanceledMutationLighting = .{};
+    defer canceled.drain(false);
+    defer queue.stop();
+    var gpu = GpuAccelerationCoordinator.init(null, null);
+    var coordinator = try ChunkQueueCoordinator.init(testing.allocator, &storage, undefined, undefined, undefined, &queue, undefined, 1, &gpu);
+    defer coordinator.deinit();
+    var mutation = WorldMutationCoordinator.init(&storage, testing.allocator, null, false);
+    for ([_]i32{ -1, world_core.CHUNK_SIZE_X }) |x| {
+        const result = (try mutation.applyBlockMutation(x, 4, 4, .stone)).?;
+        try testing.expect(try queueMutationLighting(&queue, &canceled, &coordinator, &mutation, result));
+    }
+    queue.setPaused(true);
+    try testing.expect(!canUnloadChunk(left) and !canUnloadChunk(right));
+    queue.setPaused(false);
+    canceled.drain(true);
+    try testing.expect(!left.isPinned() and !right.isPinned());
+    retryMutationLighting(&coordinator);
+
+    // An unload boundary can now separate either edited chunk from the
+    // center. The one whose retry is still pending must remain resident.
+    try testing.expect(canUnloadChunk(left) != canUnloadChunk(right));
+    if (!left.relight_pending) try testing.expectEqual(@as(u4, 0), center.getBlockLight(0, 4, 4));
+    if (!right.relight_pending) try testing.expectEqual(@as(u4, 0), center.getBlockLight(seam_x, 4, 4));
+    retryMutationLighting(&coordinator);
+    try testing.expect(canUnloadChunk(left) and canUnloadChunk(right));
+    try testing.expectEqual(@as(u4, 0), center.getBlockLight(0, 4, 4));
+    try testing.expectEqual(@as(u4, 0), center.getBlockLight(seam_x, 4, 4));
 }
