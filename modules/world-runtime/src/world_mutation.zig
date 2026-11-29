@@ -288,7 +288,7 @@ test "WorldMutationCoordinator opens and seals a lit tunnel one voxel inside a c
         east.setBlock(1, 4, 4, .air);
 
         var lighting = WorldLightingEngine.init(world, testing.allocator);
-        try testing.expect(try lighting.reconcileLegacyArea(1, 0));
+        try lighting.recomputeArea(1, 0, 0, 0);
     }
     const exterior = &storage.get(2, 0).?.chunk;
     exterior.dirty = false;
@@ -303,7 +303,7 @@ test "WorldMutationCoordinator opens and seals a lit tunnel one voxel inside a c
         try mutation.updateLighting(result);
 
         reference.get(0, 0).?.chunk.setBlock(obstruction_x, 4, 4, block);
-        try testing.expect(try clean.reconcileLegacyArea(1, 0));
+        try clean.recomputeArea(1, 0, 0, 0);
         try expectLightingMatches(&reference, &storage);
         const across_seam = storage.get(1, 0).?.chunk.getLight(1, 4, 4);
         try testing.expectEqual(block == .air, across_seam.getSkyLight() > 0);
@@ -338,7 +338,7 @@ test "WorldMutationCoordinator local recompute keeps exterior skylight and RGB t
         }
         east.setBlock(CHUNK_SIZE_X - 1, 4, 8, .water);
         var lighting = WorldLightingEngine.init(world, testing.allocator);
-        try testing.expect(try lighting.reconcileLegacyArea(1, 0));
+        try lighting.recomputeArea(1, 0, 0, 0);
     }
     const exterior = &storage.get(2, 0).?.chunk;
     exterior.dirty = false;
@@ -358,7 +358,7 @@ test "WorldMutationCoordinator local recompute keeps exterior skylight and RGB t
         try mutation.updateLighting(result);
 
         reference.get(0, 0).?.chunk.setBlock(emitter_x, 4, 1, block);
-        try testing.expect(try clean.reconcileLegacyArea(1, 0));
+        try clean.recomputeArea(1, 0, 0, 0);
         try expectLightingMatches(&reference, &storage);
         try testing.expectEqual(block == .torch, east.getLight(1, 4, 1).getBlockLightB() > 0);
         try testing.expectEqual(rgb_before, east.getLight(CHUNK_SIZE_X - 2, 4, 4));
@@ -366,6 +366,77 @@ test "WorldMutationCoordinator local recompute keeps exterior skylight and RGB t
         try testing.expectEqual(exterior_revision, exterior.light_revision.load(.acquire));
         try testing.expect(exterior.lighting_valid and !exterior.dirty and !exterior.modified);
     }
+}
+
+test "WorldMutationCoordinator interior removal skips unloading and generating neighbors" {
+    const testing = std.testing;
+    for ([_]world_core.Chunk.State{ .unloading, .generating }) |state| {
+        var storage = ChunkStorage.init(testing.allocator);
+        defer storage.deinitWithoutRHI();
+        const center = try addSolidLightingChunk(&storage, 0);
+        const east = try addSolidLightingChunk(&storage, 1);
+        const obstruction_x = CHUNK_SIZE_X - 2;
+        center.setBlock(obstruction_x - 1, 4, 4, .torch);
+        center.setBlock(CHUNK_SIZE_X - 1, 4, 4, .air);
+        east.setBlock(0, 4, 4, .air);
+        var lighting = WorldLightingEngine.init(&storage, testing.allocator);
+        try lighting.recomputeArea(0, 0, obstruction_x, 4);
+        east.state = state;
+        east.dirty = false;
+        const revision = east.light_revision.load(.acquire);
+
+        var mutation = WorldMutationCoordinator.init(&storage, testing.allocator, null, false);
+        try mutation.updateLighting((try mutation.applyBlockMutation(obstruction_x, 4, 4, .air)).?);
+        try testing.expect(center.getBlockLight(CHUNK_SIZE_X - 1, 4, 4) > 0);
+        try testing.expectEqual(@as(u4, 0), east.getBlockLight(0, 4, 4));
+        try testing.expectEqual(revision, east.light_revision.load(.acquire));
+        try testing.expect(!east.dirty and !east.isPinned());
+    }
+}
+
+test "WorldMutationCoordinator reloaded exterior sheds stale light and keeps its live source" {
+    const testing = std.testing;
+    const serializer = @import("world-persistence").chunk_serializer;
+    var storage = ChunkStorage.init(testing.allocator);
+    defer storage.deinitWithoutRHI();
+    _ = try addSolidLightingChunk(&storage, 0);
+    const east = try addSolidLightingChunk(&storage, 1);
+    const exterior = try addSolidLightingChunk(&storage, 2);
+    const seam_x = CHUNK_SIZE_X - 1;
+    east.setBlock(seam_x, 4, 4, .torch);
+    east.setBlock(seam_x, 4, 8, .air);
+    exterior.setBlock(0, 4, 4, .air);
+    exterior.setBlock(0, 4, 8, .torch);
+    var lighting = WorldLightingEngine.init(&storage, testing.allocator);
+    try lighting.recomputeArea(1, 0, seam_x, 4);
+    try testing.expect(exterior.getBlockLight(0, 4, 4) > 0);
+    const saved = try serializer.serializeChunk(exterior, testing.allocator);
+    defer testing.allocator.free(saved);
+    // The fixture never creates a mesh or allocates GPU vertices.
+    var vertex_allocator: @import("world-meshing").GlobalVertexAllocator = undefined;
+    try testing.expect(storage.remove(2, 0, &vertex_allocator));
+
+    var mutation = WorldMutationCoordinator.init(&storage, testing.allocator, null, false);
+    try mutation.updateLighting((try mutation.applyBlockMutation(2 * CHUNK_SIZE_X - 1, 4, 4, .air)).?);
+    const reloaded = &(try storage.getOrCreate(2, 0)).chunk;
+    try serializer.deserializeChunk(saved, reloaded);
+    reloaded.generated = true;
+    reloaded.state = .generating;
+    try testing.expect(reloaded.lighting_valid and reloaded.getBlockLight(0, 4, 4) > 0);
+    {
+        storage.lighting_mutex.lock();
+        defer storage.lighting_mutex.unlock();
+        try lighting.reconcileChunkArrivalLocked(reloaded);
+        reloaded.state = .generated;
+    }
+    try testing.expect(reloaded.lighting_valid);
+    try testing.expectEqual(@as(u4, 0), reloaded.getBlockLight(0, 4, 4));
+
+    const revision = reloaded.light_revision.load(.acquire);
+    try mutation.updateLighting((try mutation.applyBlockMutation(4, 4, 4, .torch)).?);
+    try testing.expectEqual(@as(u4, 0), east.getBlockLight(seam_x, 4, 4));
+    try testing.expect(east.getLight(seam_x, 4, 8).getBlockLightB() > 0);
+    try testing.expectEqual(revision, reloaded.light_revision.load(.acquire));
 }
 
 const MutationResultKind = WorldMutationCoordinator.MutationResult.LightingUpdate;

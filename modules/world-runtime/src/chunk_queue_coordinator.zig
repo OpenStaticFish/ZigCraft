@@ -670,29 +670,6 @@ pub const ChunkQueueCoordinator = struct {
                 chunk_data.chunk.lighting_valid = true;
             }
 
-            if (load_result == .success_relight_required) {
-                // Legacy saved chunks have no trustworthy lighting, so rebuild
-                // the local loaded area once.
-                var lighting = WorldLightingEngine.init(self.storage, self.allocator);
-                _ = lighting.reconcileLegacyArea(cx, cz) catch |err| blk: {
-                    log.log.warn("CHUNK_LIGHTING_ERROR: ({},{}) legacy relight failed: {}", .{ cx, cz, err });
-                    break :blk false;
-                };
-            } else if (load_result == .success) {
-                // Loaded chunks need only interface reconciliation with their
-                // resident neighbors; fresh generation already lit itself.
-                var lighting = WorldLightingEngine.init(self.storage, self.allocator);
-                _ = lighting.reconcileChunkArrival(cx, cz) catch |err| blk: {
-                    log.log.warn("CHUNK_LIGHTING_ERROR: ({},{}) boundary reconciliation failed: {}", .{ cx, cz, err });
-                    break :blk false;
-                };
-            } else {
-                // Generation has completed its own lighting pass, so persist it
-                // as current instead of forcing a full resident-world relight on
-                // every newly generated chunk.
-                chunk_data.chunk.lighting_valid = true;
-            }
-
             // Validate worker-owned block data before taking the global storage
             // writer lock. Scanning all 65,536 blocks under that lock serialized
             // otherwise independent generation completions and render access.
@@ -701,6 +678,15 @@ pub const ChunkQueueCoordinator = struct {
             else
                 0;
 
+            // Publish under the same lock as reconciliation, so another
+            // arrival or edit sees either a worker-owned chunk or current light.
+            self.storage.lighting_mutex.lock();
+            if (!generated_new and non_air_count != 0) {
+                var lighting = WorldLightingEngine.init(self.storage, self.allocator);
+                lighting.reconcileChunkArrivalLocked(&chunk_data.chunk) catch |err| {
+                    log.log.warn("CHUNK_LIGHTING_ERROR: ({},{}) saved chunk relight failed: {}", .{ cx, cz, err });
+                };
+            }
             self.storage.chunks_mutex.lock();
             const publishable = if (self.storage.chunks.get(ChunkKey{ .x = cx, .z = cz })) |data|
                 data == chunk_data and data.chunk.state == .generating and data.chunk.job_token == job.data.chunk.job_token
@@ -708,6 +694,7 @@ pub const ChunkQueueCoordinator = struct {
                 false;
             if (!publishable) {
                 self.storage.chunks_mutex.unlock();
+                self.storage.lighting_mutex.unlock();
                 return;
             }
             if (!chunk_data.chunk.generated) {
@@ -725,6 +712,7 @@ pub const ChunkQueueCoordinator = struct {
                 }
             }
             self.storage.chunks_mutex.unlock();
+            self.storage.lighting_mutex.unlock();
             if (chunk_data.chunk.state == .generated and chunk_data.chunk.job_token == job.data.chunk.job_token) {
                 self.markNeighborsForRemesh(cx, cz);
                 self.enqueueReadyNeighborhood(cx, cz);
