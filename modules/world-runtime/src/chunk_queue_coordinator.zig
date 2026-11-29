@@ -537,26 +537,15 @@ pub const ChunkQueueCoordinator = struct {
                 defer self.storage.chunks_mutex.unlockShared();
                 const data = self.storage.chunks.get(key) orelse break :candidate null;
                 if (data.chunk.state != .uploading) break :candidate null;
-                break :candidate .{ data, data.chunk.job_token };
+                break :candidate .{ data, data.chunk.job_token, data.chunk.force_cpu_mesh };
             };
             if (candidate) |upload| {
-                const data, const job_token = upload;
+                const data, const job_token, const force_cpu_mesh = upload;
                 // Upload and eviction run on the main thread. Lighting workers
                 // can still invalidate the mesh while the GPU transfer runs.
-                switch (self.gpu.queueGpuMesh(data)) {
+                switch (self.gpu.queueGpuMesh(data, job_token, force_cpu_mesh)) {
                     .queued => {},
-                    .deferred => {
-                        data.chunk.mesh_attempts +|= 1;
-                        if (data.chunk.mesh_attempts >= 8) {
-                            // Persistent GPU queue or block-buffer pressure must
-                            // not leave the chunk invisible forever.
-                            data.chunk.force_cpu_mesh = true;
-                            data.chunk.state = .generated;
-                            self.enqueuePendingMesh(key.x, key.z, data.chunk.job_token);
-                        } else {
-                            self.enqueuePendingUpload(key.x, key.z);
-                        }
-                    },
+                    .deferred => self.deferGpuUpload(key, data, job_token),
                     .unavailable => {
                         data.render.mesh.upload(self.vertex_allocator);
 
@@ -580,6 +569,23 @@ pub const ChunkQueueCoordinator = struct {
                 uploads += 1;
             }
         }
+    }
+
+    fn deferGpuUpload(self: *ChunkQueueCoordinator, key: ChunkKey, expected: *world_meshing.ChunkData, job_token: u32) void {
+        const retry_mesh = retry: {
+            self.storage.chunks_mutex.lock();
+            defer self.storage.chunks_mutex.unlock();
+            const data = self.storage.chunks.get(key) orelse return;
+            const chunk = &data.chunk;
+            if (data != expected or chunk.state != .uploading or chunk.job_token != job_token) return;
+            chunk.mesh_attempts +|= 1;
+            // Persistent GPU queue or block-buffer pressure falls back to CPU.
+            if (chunk.mesh_attempts >= 8) chunk.force_cpu_mesh = true;
+            const retry_mesh = chunk.force_cpu_mesh;
+            chunk.state = if (retry_mesh) .generated else .mesh_ready;
+            break :retry retry_mesh;
+        };
+        if (retry_mesh) self.enqueuePendingMesh(key.x, key.z, job_token) else self.enqueuePendingUpload(key.x, key.z);
     }
 
     fn finishCpuUpload(self: *ChunkQueueCoordinator, key: ChunkKey, expected: *world_meshing.ChunkData, job_token: u32) void {
@@ -1074,6 +1080,29 @@ test "CPU upload completion requeues a mesh invalidated by a saved arrival" {
     try testing.expectEqual(@as(usize, 1), coordinator.pending_mesh_incoming.items.len);
     try testing.expectEqual(token, coordinator.pending_mesh_incoming.items[0].job_token);
     try testing.expectEqual(@as(u64, 0), coordinator.chunks_uploaded_total.load(.acquire));
+}
+
+test "deferred GPU upload preserves a newer remesh transition" {
+    const testing = std.testing;
+    var storage = ChunkStorage.init(testing.allocator);
+    defer storage.deinitWithoutRHI();
+    const data = try storage.getOrCreate(0, 0);
+    data.chunk.generated = true;
+    data.chunk.state = .uploading;
+    data.chunk.dirty = true;
+    const captured_token = data.chunk.job_token;
+
+    var gpu = GpuAccelerationCoordinator.init(null, null);
+    var coordinator = try ChunkQueueCoordinator.init(testing.allocator, &storage, undefined, undefined, undefined, undefined, undefined, 1, &gpu);
+    defer coordinator.deinit();
+    coordinator.requestDirtyRemesh(0, 0);
+    coordinator.deferGpuUpload(.{ .x = 0, .z = 0 }, data, captured_token);
+
+    try testing.expectEqual(Chunk.State.generated, data.chunk.state);
+    try testing.expectEqual(@as(u8, 0), data.chunk.mesh_attempts);
+    try testing.expectEqual(@as(usize, 1), coordinator.pending_mesh_incoming.items.len);
+    try testing.expectEqual(data.chunk.job_token, coordinator.pending_mesh_incoming.items[0].job_token);
+    try testing.expectEqual(@as(usize, 0), coordinator.pending_upload_incoming.items.len);
 }
 
 test "stale mesh job resets chunk to generated" {

@@ -72,12 +72,45 @@ pub const WorldLightingEngine = struct {
         defer sky_queue.deinit(self.allocator);
         var rgb_queue = std.ArrayListUnmanaged(RgbNode).empty;
         defer rgb_queue.deinit(self.allocator);
+        defer self.publishIncrementalLighting(center_cx, center_cz, sky_queue.items, rgb_queue.items);
 
         try seedSunlightColumn(&component, self.allocator, &sky_queue, center_cx, center_cz, local_x, local_z);
         try seedLightFromNeighbors(&component, self.allocator, &sky_queue, &rgb_queue, center_cx, center_cz, local_x, local_y, local_z);
         try spreadSkylight(&component, self.allocator, &sky_queue);
         try spreadBlockLight(&component, self.allocator, &rgb_queue);
-        markLightingChanged(&component);
+    }
+
+    fn publishIncrementalLighting(self: *WorldLightingEngine, center_cx: i32, center_cz: i32, sky: []const SkyNode, rgb: []const RgbNode) void {
+        // Chunk dimensions exceed the propagation reach, so writes are
+        // limited to the 3x3 window even when its mesh dependencies are not.
+        var changes = [_]IncrementalChange{.{}} ** 9;
+        inline for (.{ sky, rgb }) |nodes| {
+            for (nodes) |node| {
+                const dx: usize = @intCast(node.chunk.chunk_x - center_cx + 1);
+                const dz: usize = @intCast(node.chunk.chunk_z - center_cz + 1);
+                const change = &changes[dz * 3 + dx];
+                change.chunk = node.chunk;
+                change.faces.west = change.faces.west or node.x == 0;
+                change.faces.east = change.faces.east or node.x == CHUNK_SIZE_X - 1;
+                change.faces.north = change.faces.north or node.z == 0;
+                change.faces.south = change.faces.south or node.z == CHUNK_SIZE_Z - 1;
+            }
+        }
+        self.storage.chunks_mutex.lock();
+        defer self.storage.chunks_mutex.unlock();
+        for (changes) |change| {
+            const chunk = change.chunk orelse continue;
+            chunk.dirty = true;
+            chunk.markLightChanged();
+            inline for (CHUNK_INTERFACES) |edge| {
+                if (@field(change.faces, @tagName(edge.face))) {
+                    const key = ChunkKey{ .x = chunk.chunk_x + edge.dx, .z = chunk.chunk_z + edge.dz };
+                    if (self.storage.chunks.get(key)) |neighbor| {
+                        if (canPinForLighting(&neighbor.chunk, null)) neighbor.chunk.dirty = true;
+                    }
+                }
+            }
+        }
     }
 
     fn relightArea(self: *WorldLightingEngine, center_cx: i32, center_cz: i32, arriving: ?*Chunk) !bool {
@@ -202,6 +235,15 @@ const SkyNode = struct { chunk: *Chunk, x: u8, y: u16, z: u8, light: u4 };
 const RgbNode = struct { chunk: *Chunk, x: u8, y: u16, z: u8, light: PackedLight };
 const LoadedStep = struct { cx: i32, cz: i32, x: u32, y: u32, z: u32, chunk: *Chunk };
 const ChunkInterface = enum { west, east, north, south };
+const IncrementalChange = struct {
+    chunk: ?*Chunk = null,
+    faces: packed struct {
+        west: bool = false,
+        east: bool = false,
+        north: bool = false,
+        south: bool = false,
+    } = .{},
+};
 const CHUNK_INTERFACES = [_]struct { dx: i32, dz: i32, face: ChunkInterface }{
     .{ .dx = -1, .dz = 0, .face = .west },
     .{ .dx = 1, .dz = 0, .face = .east },
@@ -305,9 +347,8 @@ fn seedSunlightColumn(component: *const ComponentChunks, allocator: std.mem.Allo
         if (sunlit and block_registry.getBlockDefinition(block).isOpaque()) sunlit = false;
         if (!sunlit) continue;
         if (chunk.getSkyLight(x, uy, z) < sky_light) {
-            chunk.setSkyLight(x, uy, z, sky_light);
-            chunk.dirty = true;
             try queue.append(allocator, skyNode(chunk, x, uy, z, sky_light));
+            chunk.setSkyLight(x, uy, z, sky_light);
         }
         sky_light = block_registry.attenuateVerticalSkylight(sky_light, block);
     }
@@ -332,23 +373,16 @@ fn seedLightFromNeighbors(component: *const ComponentChunks, allocator: std.mem.
     }
 
     if (best_sky > chunk.getSkyLight(x, y, z)) {
-        chunk.setSkyLight(x, y, z, best_sky);
-        chunk.dirty = true;
         try sky_queue.append(allocator, skyNode(chunk, x, y, z, best_sky));
+        chunk.setSkyLight(x, y, z, best_sky);
     }
 
     const current = chunk.getLight(x, y, z);
     if (best_r > current.getBlockLightR() or best_g > current.getBlockLightG() or best_b > current.getBlockLightB()) {
-        chunk.setBlockLightRGB(x, y, z, best_r, best_g, best_b);
-        chunk.dirty = true;
-        try block_queue.append(allocator, rgbNode(chunk, x, y, z, chunk.getLight(x, y, z)));
-    }
-}
-
-fn markLightingChanged(component: *ComponentChunks) void {
-    var chunks = component.valueIterator();
-    while (chunks.next()) |chunk| {
-        if (chunk.*.dirty) chunk.*.markLightChanged();
+        var next = current;
+        next.setBlockLightRGB(best_r, best_g, best_b);
+        try block_queue.append(allocator, rgbNode(chunk, x, y, z, next));
+        chunk.setLight(x, y, z, next);
     }
 }
 
@@ -371,7 +405,6 @@ fn propagateSkyInto(chunk: *Chunk, x: u32, y: u32, z: u32, incoming: u4, allocat
     if (sky <= chunk.getSkyLight(x, y, z)) return;
     try queue.append(allocator, skyNode(chunk, x, y, z, sky));
     chunk.setSkyLight(x, y, z, sky);
-    chunk.dirty = true;
 }
 
 fn spreadBlockLight(component: *const ComponentChunks, allocator: std.mem.Allocator, queue: *std.ArrayListUnmanaged(RgbNode)) !void {
@@ -396,7 +429,6 @@ fn propagateRgbInto(chunk: *Chunk, x: u32, y: u32, z: u32, incoming: PackedLight
     next.setBlockLightRGB(r, g, b);
     try queue.append(allocator, rgbNode(chunk, x, y, z, next));
     chunk.setLight(x, y, z, next);
-    chunk.dirty = true;
 }
 
 fn stepLoadedPos(component: *const ComponentChunks, current_chunk: *Chunk, x: u8, y: u16, z: u8, offset: [3]i32) ?LoadedStep {

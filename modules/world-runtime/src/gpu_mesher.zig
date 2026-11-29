@@ -183,7 +183,7 @@ pub const GpuMesher = struct {
             const result = results[idx];
 
             if (storage.chunks.get(.{ .x = req.cx, .z = req.cz })) |data| {
-                if (data.chunk.job_token != req.job_token) continue;
+                if (data.chunk.state != .uploading or data.chunk.job_token != req.job_token) continue;
 
                 if (result.overflow_mask != 0) {
                     log.log.warn("GpuMesher overflow for chunk ({}, {}), falling back to CPU meshing", .{ req.cx, req.cz });

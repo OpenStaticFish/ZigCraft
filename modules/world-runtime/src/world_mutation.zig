@@ -397,6 +397,32 @@ test "WorldMutationCoordinator interior removal skips unloading and generating n
     }
 }
 
+test "WorldMutationCoordinator invalidates a mesh just beyond positive skylight reach" {
+    const testing = std.testing;
+    var storage = ChunkStorage.init(testing.allocator);
+    defer storage.deinitWithoutRHI();
+    const west = try addSolidLightingChunk(&storage, -1);
+    const center = try addSolidLightingChunk(&storage, 0);
+    const shaft_x = world_core.MAX_LIGHT - 1;
+    for (0..shaft_x) |x| center.setBlock(@intCast(x), 4, 8, .air);
+    for (5..world_core.CHUNK_SIZE_Y) |y| center.setBlock(shaft_x, @intCast(y), 8, .air);
+    var lighting = WorldLightingEngine.init(&storage, testing.allocator);
+    try lighting.recomputeArea(0, 0, shaft_x, 8);
+    try testing.expectEqual(@as(u4, 0), center.getSkyLight(0, 4, 8));
+    west.state = .renderable;
+    west.dirty = false;
+    const before = try testing.allocator.dupe(world_core.PackedLight, &west.light);
+    defer testing.allocator.free(before);
+    const revision = west.light_revision.load(.acquire);
+
+    var mutation = WorldMutationCoordinator.init(&storage, testing.allocator, null, false);
+    try mutation.updateLighting((try mutation.applyBlockMutation(shaft_x, 4, 8, .air)).?);
+    try testing.expectEqual(@as(u4, 1), center.getSkyLight(0, 4, 8));
+    try testing.expect(west.dirty);
+    try testing.expectEqual(revision, west.light_revision.load(.acquire));
+    try testing.expectEqualSlices(world_core.PackedLight, before, &west.light);
+}
+
 test "WorldMutationCoordinator reloaded exterior sheds stale light and keeps its live source" {
     const testing = std.testing;
     const serializer = @import("world-persistence").chunk_serializer;
