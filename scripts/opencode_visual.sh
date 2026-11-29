@@ -52,7 +52,8 @@ esac
 issues="repos/$GITHUB_REPOSITORY/issues"
 bot='github-actions[bot]'
 class_marker="<!-- visual-test-class: $failure_class -->"
-run_marker="<!-- visual-test-evidence: $VISUAL_ARTIFACT -->"
+# A retry can capture a new artifact, but it still belongs to the same workflow run.
+run_marker="<!-- visual-test-evidence: $GITHUB_RUN_ID -->"
 trackers=$(gh api --method GET --paginate "$issues" -f "creator=$bot" -f state=all -F per_page=100 |
     jq -r --arg class "$class_marker" --arg run "$run_marker" '
         .[] | select(.pull_request == null)

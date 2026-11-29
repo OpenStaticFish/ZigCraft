@@ -83,7 +83,7 @@ class PublisherTests(VisualTests):
         action, body = first.split("\n", 1)
         self.assertEqual(action, "create")
         self.assertIn("<!-- visual-test-class: black-golden -->", body)
-        self.assertIn("<!-- visual-test-evidence: visual-evidence-10-1 -->", body)
+        self.assertIn("<!-- visual-test-evidence: 10 -->", body)
         self.assertIn("    ＠someone diagnosis", body)
         self.assertIn("comparison log excerpt", (self.temp / "model-input").read_text())
         tracker = {"number": 42, "state": "open", "comments": 0, "body": body}
@@ -98,10 +98,13 @@ class PublisherTests(VisualTests):
         tracker["comments"] = 1
         self.comments.append({"id": 99, "user": {"login": BOT}, "body": comment})
 
-        other_class = self.publish(12, "second-sha", "rmse-mismatch")
+        other_class = self.publish(11, "second-sha", "rmse-mismatch", artifact_attempt=3, publisher_attempt=3)
         self.assertTrue(other_class.startswith("create\n<!-- visual-test-class: rmse-mismatch -->"))
         self.assertEqual(self.publish(
             11, "second-sha", artifact_attempt=2, publisher_attempt=3, model_available=False
+        ), "")
+        self.assertEqual(self.publish(
+            11, "second-sha", artifact_attempt=4, publisher_attempt=4, model_available=False
         ), "")
         self.assertEqual(self.publish(10, "first-sha", model_available=False), "")
 
@@ -109,9 +112,11 @@ class PublisherTests(VisualTests):
         self.assertEqual(self.publish(
             11, "second-sha", artifact_attempt=2, publisher_attempt=3, model_available=False
         ), "")
+        self.assertEqual(self.publish(
+            11, "second-sha", artifact_attempt=4, publisher_attempt=4, model_available=False
+        ), "")
         self.assertEqual(self.publish(10, "first-sha", model_available=False), "")
         self.assertTrue(self.publish(13, "second-sha").startswith("create\n"))
-        self.assertTrue(self.publish(11, "second-sha", artifact_attempt=4, publisher_attempt=4).startswith("create\n"))
 
 
 class ComparisonTests(VisualTests):
