@@ -172,11 +172,11 @@ pub const ChunkQueueCoordinator = struct {
         self.relight_retry_requested.store(true, .release);
     }
 
-    pub fn takeRelightRetry(self: *ChunkQueueCoordinator) ?ChunkKey {
+    pub fn takeRelightRetry(self: *ChunkQueueCoordinator) ?*Chunk {
         if (!self.relight_retry_requested.swap(false, .acq_rel)) return null;
         self.storage.chunks_mutex.lock();
         defer self.storage.chunks_mutex.unlock();
-        var retry: ?ChunkKey = null;
+        var retry: ?*Chunk = null;
         var chunks = self.storage.iteratorUnsafe();
         while (chunks.next()) |entry| {
             const chunk = &entry.value_ptr.*.chunk;
@@ -186,7 +186,8 @@ pub const ChunkQueueCoordinator = struct {
                 break;
             }
             chunk.relight_pending = false;
-            retry = entry.key_ptr.*;
+            chunk.pin();
+            retry = chunk;
         }
         return retry;
     }

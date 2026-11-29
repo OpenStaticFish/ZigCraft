@@ -109,12 +109,26 @@ pub const WorldLightingEngine = struct {
         defer sky_queue.deinit(self.allocator);
         var rgb_queue = std.ArrayListUnmanaged(RgbNode).empty;
         defer rgb_queue.deinit(self.allocator);
-        defer self.publishIncrementalLighting(center_cx, center_cz, sky_queue.items, rgb_queue.items, meshes);
+        errdefer {
+            var rgb = rgb_queue.items.len;
+            while (rgb > 0) {
+                rgb -= 1;
+                const node = rgb_queue.items[rgb];
+                node.chunk.setLight(node.x, node.y, node.z, node.previous);
+            }
+            var sky = sky_queue.items.len;
+            while (sky > 0) {
+                sky -= 1;
+                const node = sky_queue.items[sky];
+                node.chunk.setSkyLight(node.x, node.y, node.z, node.previous);
+            }
+        }
 
         try seedSunlightColumn(&component, self.allocator, &sky_queue, center_cx, center_cz, local_x, local_z);
         try seedLightFromNeighbors(&component, self.allocator, &sky_queue, &rgb_queue, center_cx, center_cz, local_x, local_y, local_z);
         try spreadSkylight(&component, self.allocator, &sky_queue);
         try spreadBlockLight(&component, self.allocator, &rgb_queue);
+        self.publishIncrementalLighting(center_cx, center_cz, sky_queue.items, rgb_queue.items, meshes);
     }
 
     fn publishIncrementalLighting(self: *WorldLightingEngine, center_cx: i32, center_cz: i32, sky: []const SkyNode, rgb: []const RgbNode, meshes: *RelightMeshes) void {
@@ -286,8 +300,8 @@ fn canPinForLighting(chunk: *const Chunk, arriving: ?Arrival) bool {
 }
 
 const ComponentChunks = std.AutoHashMap(ChunkKey, *Chunk);
-const SkyNode = struct { chunk: *Chunk, x: u8, y: u16, z: u8, light: u4 };
-const RgbNode = struct { chunk: *Chunk, x: u8, y: u16, z: u8, light: PackedLight };
+const SkyNode = struct { chunk: *Chunk, x: u8, y: u16, z: u8, light: u4, previous: u4 };
+const RgbNode = struct { chunk: *Chunk, x: u8, y: u16, z: u8, light: PackedLight, previous: PackedLight };
 const LoadedStep = struct { cx: i32, cz: i32, x: u32, y: u32, z: u32, chunk: *Chunk };
 const ChunkInterface = enum { west, east, north, south };
 const IncrementalChange = struct {
@@ -409,11 +423,11 @@ fn seedIncomingFace(center: *Chunk, neighbor: *const Chunk, interface: ChunkInte
 }
 
 fn skyNode(chunk: *Chunk, x: u32, y: u32, z: u32, light: u4) SkyNode {
-    return .{ .chunk = chunk, .x = @intCast(x), .y = @intCast(y), .z = @intCast(z), .light = light };
+    return .{ .chunk = chunk, .x = @intCast(x), .y = @intCast(y), .z = @intCast(z), .light = light, .previous = chunk.getSkyLight(x, y, z) };
 }
 
 fn rgbNode(chunk: *Chunk, x: u32, y: u32, z: u32, light: PackedLight) RgbNode {
-    return .{ .chunk = chunk, .x = @intCast(x), .y = @intCast(y), .z = @intCast(z), .light = light };
+    return .{ .chunk = chunk, .x = @intCast(x), .y = @intCast(y), .z = @intCast(z), .light = light, .previous = chunk.getLight(x, y, z) };
 }
 
 fn seedSunlightColumn(component: *const ComponentChunks, allocator: std.mem.Allocator, queue: *std.ArrayListUnmanaged(SkyNode), cx: i32, cz: i32, x: u32, z: u32) !void {
