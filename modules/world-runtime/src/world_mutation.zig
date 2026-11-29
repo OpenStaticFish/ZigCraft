@@ -22,6 +22,7 @@ const ChunkStorage = @import("world-meshing").ChunkStorage;
 const ChunkData = @import("world-meshing").ChunkData;
 const GpuBlockBuffer = @import("world-meshing").GpuBlockBuffer;
 const WorldLightingEngine = @import("lighting_engine.zig").WorldLightingEngine;
+const RelightMeshes = @import("lighting_engine.zig").RelightMeshes;
 
 pub const WorldMutationCoordinator = struct {
     storage: *ChunkStorage,
@@ -102,11 +103,16 @@ pub const WorldMutationCoordinator = struct {
     }
 
     pub fn updateLighting(self: *WorldMutationCoordinator, result: MutationResult) !void {
+        var meshes: RelightMeshes = .{};
+        try self.updateLightingWithMeshes(result, &meshes);
+    }
+
+    pub fn updateLightingWithMeshes(self: *WorldMutationCoordinator, result: MutationResult, meshes: *RelightMeshes) !void {
         var lighting = WorldLightingEngine.init(self.storage, self.allocator);
         switch (result.lighting_update) {
             .none => {},
-            .removal => try lighting.afterBlockRemoval(result.chunk_x, result.chunk_z, result.local_x, result.local_y, result.local_z),
-            .recompute => try lighting.recomputeArea(result.chunk_x, result.chunk_z, result.local_x, result.local_z),
+            .removal => try lighting.afterBlockRemoval(result.chunk_x, result.chunk_z, result.local_x, result.local_y, result.local_z, meshes),
+            .recompute => try lighting.recomputeAreaWithMeshes(result.chunk_x, result.chunk_z, result.local_x, result.local_z, meshes),
         }
     }
 

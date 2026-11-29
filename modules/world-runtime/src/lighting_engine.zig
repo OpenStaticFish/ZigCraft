@@ -33,7 +33,6 @@ pub const RelightMeshes = struct {
 const Arrival = struct {
     chunk: *Chunk,
     token: u32,
-    meshes: *RelightMeshes,
 
     fn owns(self: Arrival, chunk: *const Chunk) bool {
         return self.chunk == chunk and chunk.state == .generating and chunk.job_token == self.token;
@@ -54,11 +53,16 @@ pub const WorldLightingEngine = struct {
     /// it and its neighbors from blocks before exposing it as boundary input.
     pub fn reconcileChunkArrivalLocked(self: *WorldLightingEngine, arriving: *Chunk, token: u32) !?RelightMeshes {
         var meshes: RelightMeshes = .{};
-        if (!try self.relightArea(arriving.chunk_x, arriving.chunk_z, .{ .chunk = arriving, .token = token, .meshes = &meshes })) return null;
+        if (!try self.relightArea(arriving.chunk_x, arriving.chunk_z, .{ .chunk = arriving, .token = token }, &meshes)) return null;
         return meshes;
     }
 
     pub fn recomputeArea(self: *WorldLightingEngine, center_cx: i32, center_cz: i32, local_x: u32, local_z: u32) !void {
+        var meshes: RelightMeshes = .{};
+        try self.recomputeAreaWithMeshes(center_cx, center_cz, local_x, local_z, &meshes);
+    }
+
+    pub fn recomputeAreaWithMeshes(self: *WorldLightingEngine, center_cx: i32, center_cz: i32, local_x: u32, local_z: u32, meshes: *RelightMeshes) !void {
         self.storage.lighting_mutex.lock();
         defer self.storage.lighting_mutex.unlock();
 
@@ -69,10 +73,10 @@ pub const WorldLightingEngine = struct {
         // chunks are a full chunk wide, so exterior light cannot depend on
         // this edit and is safe to seed back into the reset window.
         comptime std.debug.assert(MAX_LIGHT <= @min(CHUNK_SIZE_X, CHUNK_SIZE_Z));
-        _ = try self.relightArea(center_cx, center_cz, null);
+        _ = try self.relightArea(center_cx, center_cz, null, meshes);
     }
 
-    pub fn afterBlockRemoval(self: *WorldLightingEngine, center_cx: i32, center_cz: i32, local_x: u32, local_y: u32, local_z: u32) !void {
+    pub fn afterBlockRemoval(self: *WorldLightingEngine, center_cx: i32, center_cz: i32, local_x: u32, local_y: u32, local_z: u32, meshes: *RelightMeshes) !void {
         self.storage.lighting_mutex.lock();
         defer self.storage.lighting_mutex.unlock();
 
@@ -97,7 +101,7 @@ pub const WorldLightingEngine = struct {
         defer sky_queue.deinit(self.allocator);
         var rgb_queue = std.ArrayListUnmanaged(RgbNode).empty;
         defer rgb_queue.deinit(self.allocator);
-        defer self.publishIncrementalLighting(center_cx, center_cz, sky_queue.items, rgb_queue.items);
+        defer self.publishIncrementalLighting(center_cx, center_cz, sky_queue.items, rgb_queue.items, meshes);
 
         try seedSunlightColumn(&component, self.allocator, &sky_queue, center_cx, center_cz, local_x, local_z);
         try seedLightFromNeighbors(&component, self.allocator, &sky_queue, &rgb_queue, center_cx, center_cz, local_x, local_y, local_z);
@@ -105,7 +109,7 @@ pub const WorldLightingEngine = struct {
         try spreadBlockLight(&component, self.allocator, &rgb_queue);
     }
 
-    fn publishIncrementalLighting(self: *WorldLightingEngine, center_cx: i32, center_cz: i32, sky: []const SkyNode, rgb: []const RgbNode) void {
+    fn publishIncrementalLighting(self: *WorldLightingEngine, center_cx: i32, center_cz: i32, sky: []const SkyNode, rgb: []const RgbNode, meshes: *RelightMeshes) void {
         // Chunk dimensions exceed the propagation reach, so writes are
         // limited to the 3x3 window even when its mesh dependencies are not.
         var changes = [_]IncrementalChange{.{}} ** 9;
@@ -127,18 +131,22 @@ pub const WorldLightingEngine = struct {
             const chunk = change.chunk orelse continue;
             chunk.dirty = true;
             chunk.markLightChanged();
+            meshes.add(.{ .x = chunk.chunk_x, .z = chunk.chunk_z });
             inline for (CHUNK_INTERFACES) |edge| {
                 if (@field(change.faces, @tagName(edge.face))) {
                     const key = ChunkKey{ .x = chunk.chunk_x + edge.dx, .z = chunk.chunk_z + edge.dz };
                     if (self.storage.chunks.get(key)) |neighbor| {
-                        if (canPinForLighting(&neighbor.chunk, null)) neighbor.chunk.dirty = true;
+                        if (canPinForLighting(&neighbor.chunk, null)) {
+                            neighbor.chunk.dirty = true;
+                            meshes.add(key);
+                        }
                     }
                 }
             }
         }
     }
 
-    fn relightArea(self: *WorldLightingEngine, center_cx: i32, center_cz: i32, arriving: ?Arrival) !bool {
+    fn relightArea(self: *WorldLightingEngine, center_cx: i32, center_cz: i32, arriving: ?Arrival, meshes: *RelightMeshes) !bool {
         var component = ComponentChunks.init(self.allocator);
         defer component.deinit();
         defer {
@@ -171,10 +179,11 @@ pub const WorldLightingEngine = struct {
         defer rgb_queue.deinit(self.allocator);
 
         for (scratch) |*chunk| {
-            try seedChunkSunlight(chunk, self.allocator, &sky_queue);
+            seedChunkSunlight(chunk);
             try seedChunkBlockLight(chunk, self.allocator, &rgb_queue);
         }
 
+        try seedDiffuseSkylight(&staged, self.allocator, &sky_queue);
         try self.seedRelightBoundary(&staged, &sky_queue, &rgb_queue);
         try spreadSkylight(&staged, self.allocator, &sky_queue);
         try spreadBlockLight(&staged, self.allocator, &rgb_queue);
@@ -203,14 +212,14 @@ pub const WorldLightingEngine = struct {
                 if (!canPinForLighting(&neighbor.chunk, null)) continue;
                 if (faceLightChanged(chunk, updated, edge.face)) {
                     neighbor.chunk.dirty = true;
-                    if (arriving) |arrival| arrival.meshes.add(key);
+                    meshes.add(key);
                 }
             }
             @memcpy(&chunk.light, &updated.light);
             chunk.dirty = true;
             if (arriving == null) chunk.modified = true;
             chunk.markLightChanged();
-            if (arriving) |arrival| arrival.meshes.add(entry.key_ptr.*);
+            meshes.add(entry.key_ptr.*);
         }
         return true;
     }
@@ -289,22 +298,47 @@ const CHUNK_INTERFACES = [_]struct { dx: i32, dz: i32, face: ChunkInterface }{
 };
 const VOXEL_NEIGHBOR_OFFSETS = [_][3]i32{ .{ 1, 0, 0 }, .{ -1, 0, 0 }, .{ 0, 1, 0 }, .{ 0, -1, 0 }, .{ 0, 0, 1 }, .{ 0, 0, -1 } };
 
-fn seedChunkSunlight(chunk: *Chunk, allocator: std.mem.Allocator, queue: *std.ArrayListUnmanaged(SkyNode)) !void {
+fn seedChunkSunlight(chunk: *Chunk) void {
     for (0..CHUNK_SIZE_Z) |z| {
         for (0..CHUNK_SIZE_X) |x| {
-            var sunlit = true;
             var sky_light: u4 = MAX_LIGHT;
             var y: i32 = CHUNK_SIZE_Y - 1;
             while (y >= 0) : (y -= 1) {
                 const uy: u32 = @intCast(y);
                 const block = chunk.getBlock(@intCast(x), uy, @intCast(z));
-                if (sunlit and block_registry.getBlockDefinition(block).isOpaque()) sunlit = false;
-                if (!sunlit) continue;
+                if (block_registry.getBlockDefinition(block).isOpaque()) break;
                 chunk.setSkyLight(@intCast(x), uy, @intCast(z), sky_light);
-                try queue.append(allocator, skyNode(chunk, @intCast(x), uy, @intCast(z), sky_light));
                 sky_light = block_registry.attenuateVerticalSkylight(sky_light, block);
             }
         }
+    }
+}
+
+// Seed only improvements over the direct-sunlight field. Uniform open sky
+// never enters the propagation queue.
+fn seedDiffuseSkylight(component: *const ComponentChunks, allocator: std.mem.Allocator, queue: *std.ArrayListUnmanaged(SkyNode)) !void {
+    var chunks = component.valueIterator();
+    while (chunks.next()) |entry| {
+        const chunk = entry.*;
+        for (0..CHUNK_SIZE_Y) |height| for (0..CHUNK_SIZE_Z) |depth| for (0..CHUNK_SIZE_X) |width| {
+            const x: u8 = @intCast(width);
+            const y: u16 = @intCast(height);
+            const z: u8 = @intCast(depth);
+            const current = chunk.getSkyLight(x, y, z);
+            if (current >= MAX_LIGHT - 1) continue;
+            const block = chunk.getBlock(x, y, z);
+            if (block_registry.getBlockDefinition(block).isOpaque()) continue;
+            var incoming = current;
+            for (VOXEL_NEIGHBOR_OFFSETS) |offset| {
+                const pos = stepLoadedPos(component, chunk, x, y, z, offset) orelse continue;
+                incoming = @max(incoming, pos.chunk.getSkyLight(pos.x, pos.y, pos.z));
+                if (incoming == MAX_LIGHT) break;
+            }
+            const next = incoming -| block_registry.lightAttenuation(block);
+            if (next <= current) continue;
+            try queue.append(allocator, skyNode(chunk, x, y, z, next));
+            chunk.setSkyLight(x, y, z, next);
+        };
     }
 }
 
@@ -542,6 +576,28 @@ test "WorldLightingEngine unchanged saved arrival preserves resident mesh revisi
     try testing.expectEqual(before, east.getLight(0, 4, 4));
     try testing.expectEqual(revision, east.light_revision.load(.acquire));
     try testing.expect(!east.dirty and !east.modified and east.lighting_valid);
+}
+
+test "WorldLightingEngine does not queue direct sunlight across uniform open sky" {
+    const testing = std.testing;
+    var storage = ChunkStorage.init(testing.allocator);
+    defer storage.deinitWithoutRHI();
+    var component = ComponentChunks.init(testing.allocator);
+    defer component.deinit();
+    for (0..3) |z| for (0..3) |x| {
+        const key = ChunkKey{ .x = @intCast(x), .z = @intCast(z) };
+        const data = try storage.getOrCreate(key.x, key.z);
+        seedChunkSunlight(&data.chunk);
+        try component.put(key, &data.chunk);
+    };
+    var queue: std.ArrayListUnmanaged(SkyNode) = .empty;
+    defer queue.deinit(testing.allocator);
+    try seedDiffuseSkylight(&component, testing.allocator, &queue);
+    try testing.expectEqual(@as(usize, 0), queue.items.len);
+    var chunks = component.valueIterator();
+    while (chunks.next()) |chunk| {
+        for (chunk.*.light) |light| try testing.expectEqual(@as(u4, MAX_LIGHT), light.getSkyLight());
+    }
 }
 
 test "WorldLightingEngine saved arrival preserves resident light at every allocation failure" {

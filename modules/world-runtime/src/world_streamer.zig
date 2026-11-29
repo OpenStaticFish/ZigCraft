@@ -397,10 +397,13 @@ pub const WorldStreamer = struct {
             } },
         });
         if (!queued) {
+            try self.finishMutationLighting(mutation, result);
             self.allocator.destroy(context);
-            try mutation.updateLighting(result);
-            self.requestDirtyRemesh(result.chunk_x, result.chunk_z);
         }
+    }
+
+    pub fn finishMutationLighting(self: *WorldStreamer, mutation: *WorldMutationCoordinator, result: WorldMutationCoordinator.MutationResult) !void {
+        try updateAndScheduleMutationLighting(&self.queue_coordinator, mutation, result);
     }
 
     pub fn updateFrame(self: *WorldStreamer, player_pos: Vec3, dt: f32) !void {
@@ -786,16 +789,66 @@ const MutationLightingJob = struct {
 
 fn processMutationLighting(raw_context: *anyopaque) void {
     const context: *MutationLightingJob = @ptrCast(@alignCast(raw_context));
-    context.mutation.updateLighting(context.result) catch |err| {
+    updateAndScheduleMutationLighting(context.queue_coordinator, context.mutation, context.result) catch |err| {
         log.log.warn("BLOCK_LIGHTING_ERROR: ({},{}) update failed: {}", .{ context.result.chunk_x, context.result.chunk_z, err });
     };
-    context.queue_coordinator.requestDirtyRemesh(context.result.chunk_x, context.result.chunk_z);
     const allocator = context.allocator;
     allocator.destroy(context);
+}
+
+fn updateAndScheduleMutationLighting(coordinator: *ChunkQueueCoordinator, mutation: *WorldMutationCoordinator, result: WorldMutationCoordinator.MutationResult) !void {
+    var meshes: @import("lighting_engine.zig").RelightMeshes = .{};
+    defer {
+        coordinator.requestDirtyRemesh(result.chunk_x, result.chunk_z);
+        coordinator.requestRelitMeshes(meshes);
+    }
+    try mutation.updateLightingWithMeshes(result, &meshes);
 }
 
 fn cleanupMutationLighting(raw_context: *anyopaque) void {
     const context: *MutationLightingJob = @ptrCast(@alignCast(raw_context));
     const allocator = context.allocator;
     allocator.destroy(context);
+}
+
+test "queued edit relight requests an exterior mesh without rewriting its light" {
+    const testing = std.testing;
+    var storage = ChunkStorage.init(testing.allocator);
+    defer storage.deinitWithoutRHI();
+    const center = &(try storage.getOrCreate(0, 0)).chunk;
+    const rim = &(try storage.getOrCreate(1, 0)).chunk;
+    const exterior = &(try storage.getOrCreate(2, 0)).chunk;
+    for ([_]*Chunk{ center, rim, exterior }) |chunk| {
+        chunk.fill(.stone);
+        chunk.generated = true;
+        chunk.state = .renderable;
+        chunk.lighting_valid = true;
+    }
+    rim.setBlock(world_core.CHUNK_SIZE_X - 1, 4, 4, .air);
+    exterior.setBlock(0, 4, 4, .torch);
+    exterior.setBlockLightRGB(0, 4, 4, 15, 11, 6);
+    exterior.dirty = false;
+    const light = try testing.allocator.dupe(world_core.PackedLight, &exterior.light);
+    defer testing.allocator.free(light);
+    const revision = exterior.light_revision.load(.acquire);
+
+    var gpu = GpuAccelerationCoordinator.init(null, null);
+    var coordinator = try ChunkQueueCoordinator.init(testing.allocator, &storage, undefined, undefined, undefined, undefined, undefined, 1, &gpu);
+    defer coordinator.deinit();
+    var mutation = WorldMutationCoordinator.init(&storage, testing.allocator, null, false);
+    const result = (try mutation.applyBlockMutation(4, 4, 4, .torch)).?;
+    const job = try testing.allocator.create(MutationLightingJob);
+    job.* = .{ .allocator = testing.allocator, .mutation = &mutation, .queue_coordinator = &coordinator, .result = result };
+    processMutationLighting(job);
+
+    try testing.expect(rim.getBlockLight(world_core.CHUNK_SIZE_X - 1, 4, 4) > 0);
+    try testing.expectEqual(Chunk.State.generated, exterior.state);
+    for (coordinator.pending_mesh_incoming.items) |ref| {
+        if (ref.x == 2 and ref.z == 0) {
+            try testing.expectEqual(exterior.job_token, ref.job_token);
+            break;
+        }
+    } else return error.ExteriorMeshNotQueued;
+    try testing.expectEqual(revision, exterior.light_revision.load(.acquire));
+    try testing.expectEqualSlices(world_core.PackedLight, light, &exterior.light);
 }

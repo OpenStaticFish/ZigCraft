@@ -778,7 +778,7 @@ pub const ChunkQueueCoordinator = struct {
         }
     }
 
-    fn requestRelitMeshes(self: *ChunkQueueCoordinator, meshes: RelightMeshes) void {
+    pub fn requestRelitMeshes(self: *ChunkQueueCoordinator, meshes: RelightMeshes) void {
         var pending: [21]PendingMeshRef = undefined;
         var count: usize = 0;
         self.storage.chunks_mutex.lock();

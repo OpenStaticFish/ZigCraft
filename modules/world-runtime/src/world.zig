@@ -815,8 +815,7 @@ pub const World = struct {
         _ = self.map_mutation_revision.fetchAdd(1, .release);
         self.streamer.enqueueMutationLighting(&self.mutation, result) catch |err| {
             log.log.warn("Failed to enqueue block lighting update, applying synchronously: {}", .{err});
-            try self.mutation.updateLighting(result);
-            self.streamer.requestDirtyRemesh(result.chunk_x, result.chunk_z);
+            try self.streamer.finishMutationLighting(&self.mutation, result);
         };
     }
 
