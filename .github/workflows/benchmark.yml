@@ -96,7 +96,7 @@ jobs:
       - name: Assemble validated benchmark baseline
         if: ${{ success() && steps.suite.outcome == 'success' && steps.validation.outcome == 'success' }}
         id: baseline
-        run: python3 scripts/benchmark_baseline.py assemble --output benchmark-baseline.json benchmark-results/*/*.json
+        run: python3 scripts/benchmark_baseline.py assemble --require-complete-gpu --output benchmark-baseline.json benchmark-results/*/*.json
 
       - name: Upload validated benchmark baseline
         if: ${{ steps.baseline.outcome == 'success' }}

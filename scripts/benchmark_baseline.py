@@ -103,7 +103,7 @@ def validate_baseline(value: dict[str, Any], source: str) -> None:
             validate_result(require(results, f"{preset}.{scenario}", source), f"{source}:{preset}/{scenario}")
 
 
-def assemble(paths: list[Path], output: Path, overwrite: bool) -> None:
+def assemble(paths: list[Path], output: Path, overwrite: bool, *, require_complete_gpu: bool = False) -> None:
     if output.exists() and not overwrite:
         raise ValueError(f"refusing to overwrite {output}; pass --overwrite")
     results: dict[str, dict[str, dict[str, Any]]] = {preset: {} for preset in PRESETS}
@@ -114,6 +114,15 @@ def assemble(paths: list[Path], output: Path, overwrite: bool) -> None:
         if preset in results:
             if scenario in results[preset]:
                 raise ValueError(f"duplicate benchmark result for {preset}/{scenario}: {path}")
+            if require_complete_gpu:
+                gpu = value["gpu_ms"]
+                method = gpu.get("total_method")
+                samples = gpu.get("completed_samples")
+                if method != "measured-submission-timestamps" or samples != value["frames"]:
+                    raise ValueError(
+                        f"{path}: baseline requires measured-submission-timestamps for every frame; "
+                        f"got {method!r} with {samples}/{value['frames']} samples"
+                    )
             results[preset][scenario] = value
     missing = [f"{preset}/{scenario}" for preset in PRESETS for scenario in SCENARIOS if scenario not in results[preset]]
     if missing:
@@ -164,6 +173,8 @@ def main() -> None:
     assemble_parser = subcommands.add_parser("assemble")
     assemble_parser.add_argument("--output", type=Path, required=True)
     assemble_parser.add_argument("--overwrite", action="store_true")
+    assemble_parser.add_argument("--require-complete-gpu", action="store_true",
+                                 help="require a matched GPU timestamp for every measured frame in the matrix")
     assemble_parser.add_argument("inputs", nargs="+", type=Path)
     validate_parser = subcommands.add_parser("validate")
     validate_parser.add_argument("path", type=Path)
@@ -177,7 +188,7 @@ def main() -> None:
     subcommands.add_parser("self-test")
     args = parser.parse_args()
     if args.command == "assemble":
-        assemble(args.inputs, args.output, args.overwrite)
+        assemble(args.inputs, args.output, args.overwrite, require_complete_gpu=args.require_complete_gpu)
     elif args.command == "validate":
         validate_baseline(load(args.path), str(args.path))
     elif args.command == "validate-result":

@@ -43,7 +43,9 @@ after wall-clock sampling stops. Older `frame-timestamps` results included
 warmup submissions and omitted the tail of the measured window. Draw
 calls remain comparable with older unlabeled results. The hosted workflow
 uploads the `benchmark-baseline` artifact only after the full matrix and Vulkan
-validation pass. Raw scenario results and logs are uploaded separately.
+validation pass and every scenario has matched GPU timestamps for all measured
+frames (`assemble --require-complete-gpu`). Raw scenario results and logs are
+uploaded even when timestamp coverage is incomplete.
 
 `build.sampled_scene: "world"` identifies runs that keep drawing the scene
 while chunks stream during measurement. Earlier runs could substitute the

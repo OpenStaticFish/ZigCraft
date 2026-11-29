@@ -42,6 +42,36 @@ class BenchmarkOverwriteTest(unittest.TestCase):
 
 
 class BenchmarkComparisonTest(unittest.TestCase):
+    def test_hosted_baseline_requires_complete_gpu_timestamps_in_every_scenario(self):
+        cli = ["python3", str(Path(__file__).with_name("benchmark_baseline.py"))]
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = []
+            method = "measured-submission-timestamps"
+            for preset in PRESETS:
+                for scenario in SCENARIOS:
+                    result = dict(sample_result(), preset=preset, scenario=scenario)
+                    result["gpu_ms"].update(total_method=method, completed_samples=result["frames"])
+                    path = Path(tmp) / f"{preset}-{scenario}.json"
+                    path.write_text(json.dumps(result))
+                    paths.append(path)
+
+            baseline = Path(tmp) / "baseline.json"
+            assemble = cli + ["assemble", "--require-complete-gpu", "--output", baseline, *paths]
+            subprocess.run(assemble, check=True)
+            original = baseline.read_bytes()
+            path = paths[-1]
+            result = json.loads(path.read_text())
+            for bad_method, samples in [(method, 1), (method, 0), ("frame-timestamps", result["frames"])]:
+                with self.subTest(method=bad_method, samples=samples):
+                    result["gpu_ms"].update(total_method=bad_method, completed_samples=samples)
+                    path.write_text(json.dumps(result))
+                    subprocess.run(cli + ["validate-result", path], check=True)
+                    attempt = subprocess.run(assemble + ["--overwrite"], capture_output=True, text=True)
+                    self.assertNotEqual(attempt.returncode, 0)
+                    self.assertIn(str(path), attempt.stderr)
+                    self.assertIn(method, attempt.stderr)
+                    self.assertEqual(baseline.read_bytes(), original)
+
     def test_regressions_require_comparable_measurements(self):
         with tempfile.TemporaryDirectory() as tmp:
             baseline_file = Path(tmp) / "baseline.json"
