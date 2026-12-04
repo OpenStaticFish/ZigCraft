@@ -1,4 +1,2 @@
 self-hosted-runner:
-  labels:
-    - blacksmith-2vcpu-ubuntu-2404
-    - blacksmith-16vcpu-ubuntu-2404
+  labels: []
