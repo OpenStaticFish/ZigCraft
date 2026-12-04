@@ -5,6 +5,7 @@ require "yaml"
 workflow = YAML.safe_load_file(".github/workflows/benchmark.yml")
 job = workflow.fetch("jobs").fetch("benchmark")
 runner = job.fetch("runs-on")
+abort "expected the GitHub-hosted ubuntu-24.04 runner" unless runner == "ubuntu-24.04"
 steps = job.fetch("steps")
 suite = steps.find { |s| s["id"] == "suite" }
 abort "benchmark runner metadata must match runs-on" unless suite.dig("env", "ZIGCRAFT_BENCHMARK_RUNNER") == runner
@@ -34,7 +35,7 @@ Dir.mktmpdir do |dir|
   abort "publication failed" unless system(env, "bash", "-euo", "pipefail", "-c", command, chdir: dir)
   args = File.readlines(File.join(dir, "arguments"), chomp: true)
   abort "trend alerts must not fail the hosted benchmark" if args.include?("--err") || args.include?("--error-on-alert")
-  abort "wrong testbed for #{runner}" unless args.fetch(args.index("--testbed") + 1) == "#{runner}-lavapipe-world-v2"
+  abort "wrong testbed for #{runner}" unless args.fetch(args.index("--testbed") + 1) == "ubuntu-24.04-lavapipe-world-v2"
   abort "expected Bencher JSON adapter" unless args.fetch(args.index("--adapter") + 1) == "json"
   report = JSON.parse(File.read(args.fetch(args.index("--file") + 1)))
   abort "unexpected benchmark names or measures" unless report == expected_report
