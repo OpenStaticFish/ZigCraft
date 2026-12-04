@@ -42,7 +42,7 @@ both results. Readbacks are matched by submission ID; the final slots are read
 after wall-clock sampling stops. Older `frame-timestamps` results included
 warmup submissions and omitted the tail of the measured window. Draw
 calls remain comparable with older unlabeled results. The hosted workflow
-uploads the `benchmark-baseline` artifact only after the full matrix and Vulkan
+uploads the `benchmark-baseline` artifact only after all scenarios and Vulkan
 validation pass and every scenario has matched GPU timestamps for all measured
 frames (`assemble --require-complete-gpu`). Raw scenario results and logs are
 uploaded even when timestamp coverage is incomplete.
@@ -60,7 +60,7 @@ The JSON records the policy in `build.timing_limits_enforced`.
 Draw calls, vertices, and GPU resource memory remain hard limits on every runner.
 An SLO breach exits nonzero and writes `<scenario>.json.slo-failure.json` for
 diagnosis. This artifact cannot be used as a successful result or baseline.
-The hosted matrix uses `--keep-going` to collect all scenarios and fails the
+The hosted benchmark job uses `--keep-going` to collect all scenarios and fails the
 job if any scenario fails.
 The manual workflow runs on GitHub-hosted Ubuntu 24.04 and publishes to
 `ubuntu-24.04-lavapipe-world-v2`, a separate Bencher testbed from previous
