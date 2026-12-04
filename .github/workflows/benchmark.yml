@@ -8,16 +8,9 @@ on:
         type: string
         required: false
         default: "60"
-      runner:
-        description: Lavapipe runner class (separate performance testbeds)
-        type: choice
-        default: blacksmith-2vcpu-ubuntu-2404
-        options:
-          - blacksmith-2vcpu-ubuntu-2404
-          - blacksmith-16vcpu-ubuntu-2404
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.runner }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -31,11 +24,7 @@ jobs:
   benchmark:
     permissions:
       contents: read
-    strategy:
-      matrix:
-        runner:
-          - ${{ inputs.runner == 'blacksmith-16vcpu-ubuntu-2404' && 'blacksmith-16vcpu-ubuntu-2404' || 'blacksmith-2vcpu-ubuntu-2404' }}
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -74,7 +63,7 @@ jobs:
           ZIGCRAFT_SAFE_MODE: "1"
           ZIGCRAFT_BENCHMARK_EVIDENCE: "1"
           ZIGCRAFT_BENCHMARK_REPORT_ONLY_TIMING: "1"
-          ZIGCRAFT_BENCHMARK_RUNNER: ${{ matrix.runner }}
+          ZIGCRAFT_BENCHMARK_RUNNER: ubuntu-24.04
           ZIGCRAFT_BENCHMARK_GPU_ADAPTER: Mesa Lavapipe
           BENCHMARK_DURATION: ${{ inputs.duration || '60' }}
 
@@ -116,7 +105,7 @@ jobs:
         if: env.BENCHER_API_TOKEN != '' && env.BENCHER_PROJECT != ''
         env:
           BENCHER_BRANCH: ${{ github.ref_name }}
-          BENCHER_TESTBED: ${{ matrix.runner }}-lavapipe-world-v2
+          BENCHER_TESTBED: ubuntu-24.04-lavapipe-world-v2
         run: |
           report="$RUNNER_TEMP/bencher-results.json"
           jq -e '

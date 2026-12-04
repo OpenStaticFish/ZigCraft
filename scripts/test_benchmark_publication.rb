@@ -3,15 +3,12 @@ require "tmpdir"
 require "yaml"
 
 workflow = YAML.safe_load_file(".github/workflows/benchmark.yml")
-trigger = workflow.fetch("on") { workflow.fetch(true) }
-runners = trigger.dig("workflow_dispatch", "inputs", "runner", "options")
-expected_testbeds = {
-  "blacksmith-2vcpu-ubuntu-2404" => "blacksmith-2vcpu-ubuntu-2404-lavapipe-world-v2",
-  "blacksmith-16vcpu-ubuntu-2404" => "blacksmith-16vcpu-ubuntu-2404-lavapipe-world-v2",
-}
-abort "untested benchmark runner" unless runners.sort == expected_testbeds.keys.sort
-steps = workflow.dig("jobs", "benchmark", "steps")
+job = workflow.fetch("jobs").fetch("benchmark")
+runner = job.fetch("runs-on")
+abort "expected the GitHub-hosted ubuntu-24.04 runner" unless runner == "ubuntu-24.04"
+steps = job.fetch("steps")
 suite = steps.find { |s| s["id"] == "suite" }
+abort "benchmark runner metadata must match runs-on" unless suite.dig("env", "ZIGCRAFT_BENCHMARK_RUNNER") == runner
 abort "hosted timings must be report-only" unless suite.dig("env", "ZIGCRAFT_BENCHMARK_REPORT_ONLY_TIMING") == "1"
 step = steps.find { |s| s["name"] == "Publish Bencher trends" }
 # Capture the CLI arguments from the shipped workflow step without contacting Bencher.
@@ -33,16 +30,14 @@ Dir.mktmpdir do |dir|
     [preset, scenarios]
   end
   File.write(File.join(dir, "benchmark-baseline.json"), JSON.generate(results: results))
-  expected_testbeds.each do |runner, expected|
-    env = {"BENCHER_TESTBED" => step.fetch("env").fetch("BENCHER_TESTBED").gsub('${{ matrix.runner }}', runner),
-           "BENCHER_PROJECT" => "fixture", "BENCHER_BRANCH" => "dev", "RUNNER_TEMP" => dir}
-    abort "publication failed" unless system(env, "bash", "-euo", "pipefail", "-c", command, chdir: dir)
-    args = File.readlines(File.join(dir, "arguments"), chomp: true)
-    abort "trend alerts must not fail the hosted benchmark" if args.include?("--err") || args.include?("--error-on-alert")
-    abort "wrong testbed for #{runner}" unless args.fetch(args.index("--testbed") + 1) == expected
-    abort "expected Bencher JSON adapter" unless args.fetch(args.index("--adapter") + 1) == "json"
-    report = JSON.parse(File.read(args.fetch(args.index("--file") + 1)))
-    abort "unexpected benchmark names or measures" unless report == expected_report
-  end
+  env = {"BENCHER_TESTBED" => step.fetch("env").fetch("BENCHER_TESTBED"),
+         "BENCHER_PROJECT" => "fixture", "BENCHER_BRANCH" => "dev", "RUNNER_TEMP" => dir}
+  abort "publication failed" unless system(env, "bash", "-euo", "pipefail", "-c", command, chdir: dir)
+  args = File.readlines(File.join(dir, "arguments"), chomp: true)
+  abort "trend alerts must not fail the hosted benchmark" if args.include?("--err") || args.include?("--error-on-alert")
+  abort "wrong testbed for #{runner}" unless args.fetch(args.index("--testbed") + 1) == "ubuntu-24.04-lavapipe-world-v2"
+  abort "expected Bencher JSON adapter" unless args.fetch(args.index("--adapter") + 1) == "json"
+  report = JSON.parse(File.read(args.fetch(args.index("--file") + 1)))
+  abort "unexpected benchmark names or measures" unless report == expected_report
 end
-puts "Bencher publication uses separate versioned testbeds and all 12 scenario measurements."
+puts "Bencher publication uses a runner-specific testbed and all 12 scenario measurements."
