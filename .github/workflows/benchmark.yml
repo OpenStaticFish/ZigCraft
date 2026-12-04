@@ -99,7 +99,7 @@ jobs:
 
       - name: Install Bencher CLI
         if: env.BENCHER_API_TOKEN != '' && env.BENCHER_PROJECT != ''
-        uses: bencherdev/bencher@30a740a2e4246560b1a5fd424057d84aa2b188d6
+        uses: bencherdev/bencher@7a50684efd9be8b80b92145b9ae28279304bb0a3
 
       - name: Publish Bencher trends
         if: env.BENCHER_API_TOKEN != '' && env.BENCHER_PROJECT != ''
