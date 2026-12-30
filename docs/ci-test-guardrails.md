@@ -18,6 +18,11 @@ download Build artifacts. Marking a draft ready requests a new Build.
 For a manual retry, dispatch `opencode-pr.yml` on `dev` with `pr_number`
 and `head_sha` after confirming the PR is synchronized.
 
+GitHub shares commit statuses across branches. If two eligible PRs to
+`dev` share a head commit, the gate blocks both. Give each a distinct
+head or close the duplicate, then dispatch a fresh review. If `dev`
+advances during review, synchronize and request a new review.
+
 ## Selecting work
 
 [The shared classifier](../.github/workflows/ci-changes.yml) reads the

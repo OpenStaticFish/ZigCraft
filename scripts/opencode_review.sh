@@ -36,20 +36,42 @@ status() {
     gh api "$repo/statuses/$head" -f context="$1" -f state="$2" -f description="$3" -f target_url="$run" --silent
 }
 
+require_unique_head() {
+    # Status contexts are commit-scoped. Check all branches, not just the
+    # branch that triggered Build, before claiming or publishing a verdict.
+    local owners
+    owners=$(gh api --paginate "$repo/pulls?state=open&base=dev&per_page=100" |
+        jq -cs --arg head "$head" --arg repo "$GITHUB_REPOSITORY" '
+            [.[][] | select(.head.sha == $head and .head.repo.full_name == $repo
+                and .draft == false and .user.login != "dependabot[bot]") | .number] | unique')
+    if [[ $owners != "[$number]" ]]; then
+        if jq -e --argjson n "$number" 'length > 1 and index($n) != null' <<< "$owners" >/dev/null; then
+            status ai-merge-gate failure 'Multiple eligible PRs share this commit; use distinct heads and re-review'
+        fi
+        echo "Expected only PR $number for this head; found $owners" >&2
+        exit 1
+    fi
+}
+
 report_failure() {
     # A checkout failure can precede our claim. A status for this commit
     # alone is insufficient: it may cover a different PR or older base.
-    local close
-    close=$(gh api "$repo/commits/$head/status" | jq -r --arg run "$run" --arg target "$target" '
+    local ownership
+    ownership=$(gh api "$repo/commits/$head/status" | jq -r --arg run "$run" --arg target "$target" '
         first(.statuses[] | select(.context == "ai-merge-gate")) // {} |
-        ((.target_url // "") | endswith($target) | not) or
-        (.target_url == $run and .state == "pending")')
-    if [[ $close == true ]]; then
-        check_target
-        check_base
-        status ai-review failure 'Pinned diff review failed'
-        status ai-merge-gate failure 'Pinned diff review could not be validated'
+        if .target_url == $run and .state == "pending" then "owned"
+        elif (.target_url // "") | endswith($target) then "preserve"
+        else "unclaimed" end')
+    if ! check_base; then
+        if [[ $ownership == owned ]]; then
+            status ai-merge-gate failure 'Base advanced; re-review required'
+        fi
+        return 0
     fi
+    require_unique_head
+    [[ $ownership != preserve ]] || return 0
+    status ai-review failure 'Pinned diff review failed'
+    status ai-merge-gate failure 'Pinned diff review could not be validated'
 }
 
 tmp=$(mktemp -d)
@@ -74,11 +96,15 @@ check_base() {
         { echo "PR base differs from the trusted dev revision; synchronize and retry" >&2; return 1; }
 }
 check_target
+if [[ ${1:-} == failed ]]; then
+    report_failure
+    exit 0
+fi
 check_base
+if [[ ${1:-} != bind ]]; then require_unique_head; fi
 case "${1:-}" in
     bind) echo "number=$number" >> "$GITHUB_OUTPUT"; exit 0 ;;
     pending) status ai-merge-gate pending 'Awaiting pinned diff review'; exit 0 ;;
-    failed) report_failure; exit 0 ;;
     "") ;;
     *) exit 1 ;;
 esac
@@ -156,6 +182,7 @@ decision=$(jq -ser --arg head "$head" '
 } > "$tmp/comment"
 check_target
 check_base
+require_unique_head
 id=$(jq -rs --arg marker "$marker" '[.[][] | select(.user.login == "github-actions[bot]"
     and ((.body // "") | startswith($marker + "\n")))][0].id // empty' "$tmp/comments")
 if [[ -n $id ]]; then
@@ -165,6 +192,7 @@ else
 fi
 check_target
 check_base
+require_unique_head
 status ai-review success 'Pinned diff review complete'
 status ai-merge-gate "$decision" "Pinned diff merge criteria: $decision"
 [[ $decision == success ]]

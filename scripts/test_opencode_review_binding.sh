@@ -15,8 +15,9 @@ set -eu
 echo "$*" >> "$GITHUB_OUTPUT.calls"
 case "$*" in
     *'/pulls -f state=open -f base=dev -f head=OpenStaticFish:feature/change') cat "$GITHUB_OUTPUT.list" ;;
+    *'/pulls?state=open&base=dev&per_page=100') cat "$GITHUB_OUTPUT.list" ;;
     *'/collaborators/writer/permission') echo '{"permission":"write"}' ;;
-    *'/pulls/42') cat "$GITHUB_OUTPUT.pr" ;;
+    *'/pulls/42'|*'/pulls/43') cat "$GITHUB_OUTPUT.pr" ;;
     *'/git/ref/heads/dev --jq .object.sha') echo "${LIVE_BASE:-$GITHUB_SHA}" ;;
     *'/compare/'*) exit 23 ;;
     *'/commits/'*'/status') cat "$GITHUB_OUTPUT.gate" ;;
@@ -43,7 +44,7 @@ grep -qx 'number=42' "$GITHUB_OUTPUT"
 # Stop at the mocked diff request; only the pinned base and head may be used.
 REVIEW_NUMBER=$(cut -d= -f2 "$GITHUB_OUTPUT")
 export REVIEW_NUMBER
-for mode in bind pending failed; do
+for mode in bind pending; do
     if LIVE_BASE=dddddddddddddddddddddddddddddddddddddddd bash scripts/opencode_review.sh "$mode"; then
         echo "Accepted a superseded dev revision in $mode" >&2
         exit 1
@@ -72,6 +73,17 @@ jq '.[0]' "$GITHUB_OUTPUT.list" > "$GITHUB_OUTPUT.pr"
 gate="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/1/attempts"
 target="#review-42-$GITHUB_SHA-$head"
 grep -Fq "target_url=$gate/1$target" "$GITHUB_OUTPUT.status"
+for attempt in 1 2; do
+    jq -n --arg url "$gate/$attempt$target" \
+        '{statuses:[{context:"ai-merge-gate", target_url:$url, state:"pending"}]}' > "$GITHUB_OUTPUT.gate"
+    : > "$GITHUB_OUTPUT.status"
+    LIVE_BASE=dddddddddddddddddddddddddddddddddddddddd bash scripts/opencode_review.sh failed
+    if [[ $attempt == 1 ]]; then
+        grep -Fq 'state=failure -f description=Base advanced' "$GITHUB_OUTPUT.status"
+    else
+        [[ ! -s $GITHUB_OUTPUT.status ]]
+    fi
+done
 for entry in '2 success' '2 pending' '1 success' '1 failure' '1 pending'; do
     read -r attempt state <<< "$entry"
     jq -n --arg url "$gate/$attempt$target" --arg state "$state" \
@@ -98,3 +110,16 @@ echo '{"statuses":[]}' > "$GITHUB_OUTPUT.gate"
 : > "$GITHUB_OUTPUT.status"
 bash scripts/opencode_review.sh failed
 grep -Fq 'context=ai-merge-gate -f state=failure' "$GITHUB_OUTPUT.status"
+
+# A second branch on another page shares the commit. Neither review can
+# claim the shared gate or publish its own verdict while both are eligible.
+jq '[.], [(.number=43)]' "$GITHUB_OUTPUT.pr" > "$GITHUB_OUTPUT.list"
+for REVIEW_NUMBER in 42 43; do
+    jq -s --argjson n "$REVIEW_NUMBER" '.[][] | select(.number == $n)' "$GITHUB_OUTPUT.list" > "$GITHUB_OUTPUT.pr"
+    for mode in pending failed ""; do
+        : > "$GITHUB_OUTPUT.status"
+        if bash scripts/opencode_review.sh "$mode"; then exit 1; fi
+        grep -Fq 'context=ai-merge-gate -f state=failure -f description=Multiple eligible PRs' "$GITHUB_OUTPUT.status"
+        [[ $(wc -l < "$GITHUB_OUTPUT.status") == 1 ]]
+    done
+done
