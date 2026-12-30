@@ -48,44 +48,20 @@ def affected_packages(metadata, roots):
     return sorted(impacted | tests)
 
 
-def verify_test_sources(workspace, roots, artifacts):
-    """Reject orphaned Rust files, including modules below a test harness."""
-    missing = {
-        source
-        for root in roots
-        for source in (workspace / root).rglob("*.rs")
-        if source.is_file()
-    }
-    for artifact in artifacts:
-        if (artifact["reason"] != "compiler-artifact" or
-                artifact["target"]["kind"] != ["test"] or not artifact["executable"]):
+def verify_test_targets(metadata, roots):
+    """Require enabled standalone Cargo tests in the owning package."""
+    workspace = Path(metadata["workspace_root"])
+    for package in metadata["packages"]:
+        root = Path(package["manifest_path"]).parent / "tests"
+        if root.relative_to(workspace).as_posix() not in roots:
             continue
-        target = artifact["target"]
-        entry = Path(target["src_path"])
-        missing.discard(entry)
-        if not missing:
-            break
-        # rustc emits one empty Make rule per input, including data files.
-        # Only inspect dependency files for this invocation's test binaries.
-        dep_info = Path(artifact["executable"]).with_suffix(".d")
-        inputs = set()
-        for line in dep_info.read_text().splitlines():
-            if line.endswith(".rs:"):
-                inputs.add(workspace / os.path.normpath(line[:-1].replace("\\ ", " ")))
-        if missing.isdisjoint(inputs):
-            continue
-        # The pinned rustfmt follows mod declarations, not include_str! or
-        # include_bytes!. Require both kinds of evidence for the same harness.
-        listing = subprocess.check_output(
-            ["rustfmt", "--edition", target["edition"], "--check", "--verbose", entry],
-            text=True,
-        )
-        modules = {Path(line.removeprefix("Formatting ")) for line in listing.splitlines()
-                   if line.startswith("Formatting ")}
-        missing.difference_update(inputs & modules)
-    if missing:
-        paths = sorted(str(source.relative_to(workspace)) for source in missing)
-        raise ValueError(f"Expected integration test targets or Rust modules: {paths}")
+        targets = {
+            Path(target["src_path"]) for target in package["targets"]
+            if target["kind"] == ["test"] and target["test"]
+        }
+        for source in root.glob("*.rs"):
+            if source.is_file() and source not in targets:
+                raise ValueError(f"Not an enabled Cargo integration test: {source.relative_to(workspace)}")
 
 
 def main():
@@ -94,6 +70,7 @@ def main():
         ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"]
     ))
     selected = affected_packages(metadata, roots)
+    verify_test_targets(metadata, roots)
     print("Affected packages:", ", ".join(selected), flush=True)
     if summary := os.getenv("GITHUB_STEP_SUMMARY"):
         with open(summary, "a") as output:
@@ -108,14 +85,6 @@ def main():
         subprocess.run(check, check=True)
         subprocess.run([*check, "--no-default-features"], check=True)
     subprocess.run(["cargo", "clippy", *flags, "--all-targets", "--", "-D", "warnings"], check=True)
-    test_roots = TEST_ROOTS.intersection(roots)
-    if test_roots:
-        # Build once for discovery, then let Cargo run the same test binaries.
-        messages = subprocess.check_output(
-            ["cargo", "test", *flags, "--no-run", "--message-format=json-render-diagnostics"]
-        )
-        verify_test_sources(Path(metadata["workspace_root"]), test_roots,
-                            map(json.loads, messages.splitlines()))
     subprocess.run(["cargo", "test", *flags], check=True)
     if "crates/worldgen/src" in roots:
         subprocess.run(["cargo", "xtask", "fuzz", "--suite", "generation"], check=True)

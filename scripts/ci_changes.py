@@ -77,7 +77,11 @@ def plan(paths, event, full=False):
             # Only emit allowlisted directory names, never raw filenames.
             parts = path.split("/", 3)
             root = "/".join(parts[:3])
-            if len(parts) == 4 and path.endswith(".rs") and root in SOURCE_ROOTS | TEST_ROOTS:
+            # A nested file can be a conditional module or just test data.
+            # Only standalone tests can be verified directly via Cargo metadata.
+            if len(parts) == 4 and path.endswith(".rs") and (
+                root in SOURCE_ROOTS or (root in TEST_ROOTS and "/" not in parts[3])
+            ):
                 roots.add(root)
             else:
                 focused = False

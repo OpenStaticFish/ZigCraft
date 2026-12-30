@@ -40,7 +40,8 @@ checks such as lint, security and workflow validation independent.
 
 The fast path accepts Rust files under `src/` in `crates/game`,
 `crates/worldgen` and `tools/benchmark`. It also accepts Rust integration
-tests under `tests/` in those packages and in `crates/{assets,environment,meshing,voxel,world,world-store}`.
+tests directly under `tests/` in those packages and in
+`crates/{assets,environment,meshing,voxel,world,world-store}`.
 Documentation can accompany these edits. A change to a shared fixture,
 engine source, build input or replay, for example, restores broad checks.
 
@@ -52,12 +53,11 @@ job checks both the shipping defaults and the no-default-features build.
 World generation source changes run the full
 `cargo xtask fuzz --suite generation` corpus.
 
-Integration tests add only their own package. For each selected `tests/`
-directory, Rust files must be Cargo test targets or modules reachable from
-one. Nested files must appear in both the test binary's compiler inputs
-and the module tree followed by rustfmt. Use `mod` or `#[path]` for helper
-modules and a non-Rust extension for data fixtures. This checks file
-discovery, not whether individual tests are ignored or conditional.
+Standalone integration tests add only their own package. The job verifies
+that Cargo lists each `tests/*.rs` file in the selected directory as an
+enabled test target. Changes to nested files use broad checks because
+they can be conditional modules or data fixtures. Neither route guarantees
+that tests behind platform conditions run on Linux.
 
 One runner reuses the debug compiler cache, checks formatting and runs
 all-feature Clippy and debug tests for the selected packages. The `build`

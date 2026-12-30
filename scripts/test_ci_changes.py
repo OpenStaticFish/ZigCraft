@@ -128,7 +128,7 @@ class AffectedPackageTests(unittest.TestCase):
     def test_integration_tests_stay_with_their_owner(self):
         self.assertEqual(affected_packages(self.metadata, ["crates/worldgen/tests"]), ["generator"])
 
-    def test_integration_test_must_be_a_target_or_a_module_not_data(self):
+    def test_only_standalone_enabled_cargo_tests_use_the_fast_path(self):
         runner = Path(__file__).resolve().with_name("ci_affected.py")
         # Keep the fixture under the pinned Rust toolchain but outside the
         # parent Cargo workspace, with no registry or network dependencies.
@@ -138,29 +138,46 @@ class AffectedPackageTests(unittest.TestCase):
             tests = crate / "tests"
             (tests / "regressions").mkdir(parents=True)
             (workspace / "Cargo.toml").write_text('[workspace]\nmembers = ["crates/voxel"]\nresolver = "3"\n')
-            (crate / "Cargo.toml").write_text('[package]\nname = "fixture"\nversion = "0.1.0"\nedition = "2024"\n')
-            (tests / "regressions/coords.rs").write_text("#[test]\nfn coords() {}\n")
+            manifest = crate / "Cargo.toml"
+            manifest.write_text('[package]\nname = "fixture"\nversion = "0.1.0"\nedition = "2024"\n')
+            nested = tests / "regressions/coords.rs"
+            nested.write_text("#[test]\nfn coords() {}\n")
             harness = tests / "registry.rs"
-            harness.write_text("#[test]\nfn registry() {}\n")
+            harness.write_text('#[cfg(windows)]\n#[path = "regressions/coords.rs"]\nmod coords;\n'
+                               'const _: &str = include_str!("regressions/coords.rs");\n\n'
+                               '#[test]\nfn registry() {}\n')
+            paths = [str(path.relative_to(workspace)) for path in (harness, nested)]
+            checks, roots = plan(paths, "pull_request")
+            self.assertTrue(checks["game"] and checks["graphics"])
+            self.assertEqual(roots, [])
             env = dict(os.environ, CARGO_NET_OFFLINE="true", CARGO_TARGET_DIR=str(workspace / "target"),
                        AFFECTED_ROOTS='["crates/voxel/tests"]')
             env.pop("GITHUB_STEP_SUMMARY", None)
             subprocess.run(["cargo", "generate-lockfile"], cwd=workspace, env=env, check=True)
+            listing = subprocess.check_output(["cargo", "test", "--locked", "--", "--list"],
+                                              cwd=workspace, env=env, text=True, timeout=60)
+            self.assertIn("registry: test", listing)
+            if sys.platform == "linux":
+                self.assertNotIn("coords: test", listing)
 
-            def run(source):
-                harness.write_text(source)
+            standalone = tests / "coords.rs"
+            nested.rename(standalone)
+            harness.write_text("#[test]\nfn registry() {}\n")
+            self.assertEqual(plan(["crates/voxel/tests/coords.rs"], "pull_request")[1],
+                             ["crates/voxel/tests"])
+
+            def run():
                 return subprocess.run([sys.executable, runner], cwd=workspace, env=env,
                                       text=True, capture_output=True, timeout=60)
 
-            passed = run('#[path = "regressions/coords.rs"]\nmod coords;\n')
+            passed = run()
             self.assertEqual(passed.returncode, 0, passed.stderr)
-            self.assertIn("coords::coords ... ok", passed.stdout)
-            for source in ('const _: &str = include_str!("regressions/coords.rs");\n',
-                           '#[test]\nfn registry() {}\n'):
-                failed = run(source)
-                self.assertNotEqual(failed.returncode, 0)
-                self.assertIn("Expected integration test targets or Rust modules", failed.stderr)
-                self.assertIn("regressions/coords.rs", failed.stderr)
+            self.assertIn("test coords ... ok", passed.stdout)
+            with manifest.open("a") as output:
+                output.write('\n[[test]]\nname = "coords"\ntest = false\n')
+            failed = run()
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertIn("Not an enabled Cargo integration test: crates/voxel/tests/coords.rs", failed.stderr)
 
     def test_transitive_consumers_even_when_intermediate_tests_changed(self):
         roots = ["crates/worldgen/src", "crates/world/tests", "crates/voxel/tests"]
