@@ -92,7 +92,7 @@ pub(super) fn create_window(video: &VideoSubsystem, options: &WindowOptions) -> 
         });
     let placement = selected.map(|area| center(area, w, h));
     let [w, h] = placement.map_or([w, h], |p| p.size);
-    let mut builder = video.window("ZigCraft", w, h);
+    let mut builder = video.window("Craftination", w, h);
     builder.vulkan().resizable().high_pixel_density();
     if options.hidden {
         builder.hidden();

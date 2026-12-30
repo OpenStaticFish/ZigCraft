@@ -1,12 +1,12 @@
 <rml>
   <head>
-    <title>ZigCraft Home</title>
+    <title>Craftination Home</title>
     <link type="text/rcss" href="home.rcss" />
   </head>
   <body>
     <div id="page">
       <div id="hero">
-        <div id="brand">ZIGCRAFT <span>0.1</span></div>
+        <div id="brand">CRAFTINATION <span>0.1</span></div>
         <div class="eyebrow">PROCEDURAL VOXEL SANDBOX</div>
         <h1>
           <span class="hero-full">Build your next world.</span>

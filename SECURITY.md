@@ -2,7 +2,7 @@
 
 ## Supported Versions
 
-ZigCraft is pre-1.0 software. Security fixes are provided for the current `dev` branch and the latest `main` release branch when one exists.
+Craftination is pre-1.0 software. Security fixes are provided for the current `dev` branch and the latest `main` release branch when one exists.
 
 | Version | Supported |
 | ------- | --------- |
@@ -34,7 +34,7 @@ In scope:
 
 Out of scope:
 - Vulnerabilities requiring local administrative access before exploitation.
-- Issues in third-party tools unless ZigCraft pins or packages them insecurely.
+- Issues in third-party tools unless Craftination pins or packages them insecurely.
 - Denial-of-service reports without a practical security impact beyond normal development instability.
 
 Coordinated disclosure is expected. Please allow maintainers time to investigate and prepare fixes before public disclosure.

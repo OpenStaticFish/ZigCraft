@@ -1,34 +1,26 @@
-<div align="center">
+# Craftination
 
-```
- /$$$$$$$$ /$$$$$$  /$$$$$$   /$$$$$$  /$$$$$$$   /$$$$$$  /$$$$$$$$ /$$$$$$$$
-|_____ $$ |_  $$_/ /$$__  $$ /$$__  $$| $$__  $$ /$$__  $$| $$_____/|__  $$__/
-     /$$/   | $$  | $$  \__/| $$  \__/| $$  \ $$| $$  \ $$| $$         | $$
-    /$$/    | $$  | $$ /$$$$| $$      | $$$$$$$/| $$$$$$$$| $$$$$      | $$
-   /$$/     | $$  | $$|_  $$| $$      | $$__  $$| $$__  $$| $$__/      | $$
-  /$$/      | $$  | $$  \ $$| $$    $$| $$  \ $$| $$  | $$| $$         | $$
- /$$$$$$$$ /$$$$$$|  $$$$$$/|  $$$$$$/| $$  | $$| $$  | $$| $$         | $$
-|________/|______/ \______/  \______/ |__/  |__/|__/  |__/|__/         |__/
-```
+Craftination is a voxel sandbox built in Rust with a custom Vulkan renderer.
+Explore a world from a seed, carve a tunnel through a hillside and watch the
+light change as you open it to the sky. Save your edits and pick up where you
+left off.
 
-  <img src="assets/screenshots/distant-lod-landscape.png" alt="Historical ZigCraft terrain landscape screenshot" width="100%" />
+[![Rust](https://img.shields.io/badge/Rust-2024-orange.svg?logo=rust)](rust-toolchain.toml)
+[![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-  # ⚡ ZigCraft ⚡
+![Terrain from an earlier build](assets/screenshots/distant-lod-landscape.png)
 
-  [![Rust](https://img.shields.io/badge/Rust-2024-orange.svg?logo=rust)](rust-toolchain.toml)
-  [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-
-  A voxel sandbox with a custom Rust engine, SDL3 and Vulkan.
-</div>
-
-ZigCraft is an AI-assisted solo project by
-[OpenStaticFish](https://github.com/OpenStaticFish). Explore a seeded world,
-edit blocks across chunk boundaries, inspect live lighting, change the weather
-and return to saved worlds. The landscape above is a historical project
-screenshot. The [migration log](docs/rust-migration.md) records the transition
-to Rust and the compatibility checks.
+This is an AI-assisted solo project by [OpenStaticFish](https://github.com/OpenStaticFish).
+The screenshot shows the earlier ZigCraft build. The [migration log](docs/rust-migration.md)
+records the port from Zig to Rust. Existing worlds, settings and `ZIGCRAFT_*`
+environment variables still work under their original names.
 
 ## Play on Linux
+
+```sh
+git clone https://github.com/OpenStaticFish/Craftination.git
+cd Craftination
+```
 
 Install [devenv](https://devenv.sh/) and a Vulkan driver for your GPU.
 The renderer selects Vulkan 1.3 dynamic rendering when available and
@@ -97,7 +89,7 @@ steps per second. Rendering and streaming progress independently.
 
 | System | Where to start |
 | --- | --- |
-| Startup, command line and shutdown | [Game executable](apps/zigcraft/src/main.rs) |
+| Startup, command line and shutdown | [Game executable](apps/craftination/src/main.rs) |
 | Input, windows, controllers, diagnostics and sound | [Platform](crates/platform/src/lib.rs) |
 | Movement, interactions, inventory and actors | [Game rules](crates/game/README.md) |
 | Time of day, wind, climate, atmosphere and cloud geometry | [Environment](crates/environment/README.md) |
@@ -135,8 +127,8 @@ cargo xtask capture --output screenshots/terrain.png -- --auto-world normal --se
 For a new machine, use `cargo xtask doctor --rmlui`. For GPU problems,
 check `vulkaninfo --summary` and retry with `--safe-mode`. Use
 `--auto-preset low` or a shorter render distance on constrained devices.
-The default log is `logs/zigcraft.log`. Crash reports contain local
-metadata under `zigcraft-minidumps/`. On GNU/Linux and Apple targets a panic
+The default log is `logs/craftination.log`. Crash reports contain local
+metadata under `craftination-minidumps/`. On GNU/Linux and Apple targets a panic
 report can include the first native return address from the panic hook.
 This marks where stack capture began. Signal reports leave the field empty.
 The reports omit source paths, panic messages, and stack contents.
@@ -147,8 +139,8 @@ The reports omit source paths, panic messages, and stack contents.
 - [Contributing and testing](CONTRIBUTING.md)
 - [Lighting fixtures and image comparison](docs/lighting-phase0-baselines.md)
 - [Benchmarks](docs/benchmarks/README.md) and [frame profiles](docs/profiling.md)
-- [Issues](https://github.com/OpenStaticFish/ZigCraft/issues),
-  [discussions](https://github.com/OpenStaticFish/ZigCraft/discussions) and
+- [Issues](https://github.com/OpenStaticFish/Craftination/issues),
+  [discussions](https://github.com/OpenStaticFish/Craftination/discussions) and
   [security policy](SECURITY.md)
 
 ## Assets and licensing
@@ -158,7 +150,7 @@ notices, including the terrain generator attribution in
 [zc-worldgen](crates/worldgen/README.md) and the font license in the assets.
 
 **The supplied textures are development placeholders.** Some come from
-external packs, including Classic Faithful 64x Jappa. ZigCraft does not claim
+external packs, including Classic Faithful 64x Jappa. Craftination does not claim
 ownership of these assets. Read the [texture notice](assets/textures/README.md)
 and replace placeholders with original or clearly licensed assets before any
 public release or redistribution. Use `cargo xtask assets process pbr-test 512

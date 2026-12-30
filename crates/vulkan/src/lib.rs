@@ -1,4 +1,4 @@
-//! Vulkan backend for ZigCraft.
+//! Vulkan backend for Craftination.
 use ash::vk;
 use std::{cell::Cell, rc::Rc};
 use zc_render_api::{RenderError, Result};

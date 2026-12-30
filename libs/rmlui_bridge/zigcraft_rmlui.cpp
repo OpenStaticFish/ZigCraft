@@ -346,7 +346,7 @@ ZigCraftRmlUiDocument *zigcraft_rmlui_context_load_document_memory(
     ZigCraftRmlUiContext *context, const char *rml, const char *source_url) {
     if (!context || !rml) return nullptr;
     return reinterpret_cast<ZigCraftRmlUiDocument *>(
-        as_context(context)->LoadDocumentFromMemory(rml, source_url ? source_url : "[ZigCraft RML document]"));
+        as_context(context)->LoadDocumentFromMemory(rml, source_url ? source_url : "[Craftination RML document]"));
 }
 
 void zigcraft_rmlui_document_show(ZigCraftRmlUiDocument *document) {

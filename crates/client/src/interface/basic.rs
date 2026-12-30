@@ -86,7 +86,7 @@ impl Overlays {
         wireframe: bool,
     ) {
         let mut open = self.interactive;
-        egui::Window::new("ZigCraft inspector")
+        egui::Window::new("Craftination inspector")
             .anchor(Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .order(egui::Order::Foreground)
             .fade_in(false)

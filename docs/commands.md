@@ -2,8 +2,8 @@
 
 Run commands from the repository root in `devenv shell`. Use
 `devenv shell --profile graphics -- cargo xtask graphics smoke` for a
-one-shot check. Cargo puts the game in `target/debug/zigcraft` or
-`target/release/zigcraft` by default. For interactive play use `cargo run
+one-shot check. Cargo puts the game in `target/debug/craftination` or
+`target/release/craftination` by default. For interactive play use `cargo run
 --locked --release`. For automated runs use the bounded helpers below
 or wrap the process in `timeout`.
 
@@ -40,7 +40,7 @@ or wrap the process in `timeout`.
 | Verify a timeline and summarize slow frames | [`cargo xtask trace <result.json> <trace.csv>`](profiling.md#check-a-trace) |
 | Codebase report | `cargo xtask report --output target/codebase.md` |
 | Native dependency checks | `cargo xtask doctor --rmlui` |
-| Stage a local Linux installation | `cargo xtask package --output dist/zigcraft-linux` |
+| Stage a local Linux installation | `cargo xtask package --output dist/craftination-linux` |
 
 Every subcommand accepts `--help`. The alias is defined in
 [.cargo/config.toml](../.cargo/config.toml). `cargo xtask check --release`

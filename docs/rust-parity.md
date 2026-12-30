@@ -26,9 +26,9 @@ Direct launches show loading feedback until the initial terrain and mesh
 uploads finish.
 
 The release executable under Cargo’s `target` directory can also start
-from another working directory. It recognizes the ZigCraft checkout by its
+from another working directory. It recognizes the Craftination checkout by its
 workspace and application manifests. A moved installation uses its own
-`share/zigcraft/assets` first. The explicit `--assets` override still wins.
+`share/craftination/assets` first. The explicit `--assets` override still wins.
 
 F2 reports player position, queues, time, sunlight and region role. F4
 reports GPU pass times, terrain visibility, draws and live resources.
@@ -119,7 +119,7 @@ the archived reference images.
 
 ```sh
 devenv shell -- cargo build --locked --release
-devenv shell -- cargo xtask doctor --binary target/release/zigcraft
+devenv shell -- cargo xtask doctor --binary target/release/craftination
 devenv shell --profile unit -- cargo xtask check --all-features -j 2
 devenv shell --profile unit -- cargo test --locked -p zc-client --no-default-features
 devenv shell --profile unit -- cargo test --locked --release -p zc-worldgen --test diagnostics all_default_reports_are_byte_compatible

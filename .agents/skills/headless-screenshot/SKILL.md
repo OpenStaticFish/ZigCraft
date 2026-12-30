@@ -1,6 +1,6 @@
 ---
 name: headless-screenshot
-description: Capture offscreen PNG screenshots, inspect menus or terrain and compare lighting channels in ZigCraft.
+description: Capture offscreen PNG screenshots, inspect menus or terrain and compare lighting channels in Craftination.
 ---
 
 ## Capture

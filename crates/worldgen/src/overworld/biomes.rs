@@ -1,4 +1,4 @@
-//! Biome rules for ZigCraft's original overworld generator.
+//! Biome rules for Craftination's original overworld generator.
 //! Preserve declaration order since climate scores can tie.
 use super::{B, Biome, BiomeColors, BiomeDefinition, Decoration, Surface, TerrainModifier, Tree};
 

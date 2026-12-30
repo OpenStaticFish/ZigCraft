@@ -1,6 +1,6 @@
 ---
 name: headless-crash-test
-description: Validate ZigCraft startup, world loading, crashes, hangs and logs using bounded offscreen tests.
+description: Validate Craftination startup, world loading, crashes, hangs and logs using bounded offscreen tests.
 ---
 
 ## Startup checks
@@ -11,10 +11,10 @@ Use the graphics devenv shell and an outer timeout for every game or graphics pr
 timeout 600s devenv shell --profile graphics -- cargo xtask graphics smoke
 devenv shell --profile graphics -- cargo build --locked
 data="$(mktemp -d)"
-timeout 90s devenv shell --profile graphics -- target/debug/zigcraft --skip-present --defaults --auto-world normal --startup-diagnostic-seconds 30 --data-dir "$data" --validation
+timeout 90s devenv shell --profile graphics -- target/debug/craftination --skip-present --defaults --auto-world normal --startup-diagnostic-seconds 30 --data-dir "$data" --validation
 ```
 
-For a fixed frame count use `--frames 120`. For a generator isolation test use `--chunk-debug-mode` and optionally `--chunk-debug-enable water,caves,decorations`. Use `--safe-mode` for conservative rendering settings. Inspect the exit status, completed frame count, `$data/logs/zigcraft.log` and any reports in `$data/zigcraft-minidumps`. Check explicit environment overrides for those paths.
+For a fixed frame count use `--frames 120`. For a generator isolation test use `--chunk-debug-mode` and optionally `--chunk-debug-enable water,caves,decorations`. Use `--safe-mode` for conservative rendering settings. Inspect the exit status, completed frame count, `$data/logs/craftination.log` and any reports in `$data/craftination-minidumps`. Check explicit environment overrides for those paths.
 
 ## Failures
 

@@ -299,7 +299,7 @@ mod tests {
             (&["--window", "--skip-present"][..], true),
         ] {
             let mut args = Options::parse_from(
-                ["zigcraft", "--ui-replay", "x"]
+                ["craftination", "--ui-replay", "x"]
                     .into_iter()
                     .chain(flags.iter().copied()),
             );
@@ -313,7 +313,7 @@ mod tests {
     #[test]
     fn replay_is_always_isolated_and_only_writes_named_captures() -> Result<()> {
         let mut args = Options::parse_from([
-            "zigcraft",
+            "craftination",
             "--ui-replay",
             "x",
             "--save-dir",

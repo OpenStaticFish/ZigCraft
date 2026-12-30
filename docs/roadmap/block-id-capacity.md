@@ -1,6 +1,6 @@
 # Block ID Capacity Policy
 
-Issue: [#621](https://github.com/OpenStaticFish/ZigCraft/issues/621), part of [#616](https://github.com/OpenStaticFish/ZigCraft/issues/616).
+Issue: [#621](https://github.com/OpenStaticFish/Craftination/issues/621), part of [#616](https://github.com/OpenStaticFish/Craftination/issues/616).
 
 ## Current Capacity
 

@@ -102,7 +102,7 @@ fn home(ui: &mut Ui, actions: &mut Vec<Action>) {
     ui.painter().text(
         pos2(x + 68. * s, top + 27. * s),
         Align2::LEFT_CENTER,
-        "ZigCraft",
+        "Craftination",
         FontId::proportional(53. * s),
         TEXT,
     );
@@ -151,7 +151,7 @@ fn home(ui: &mut Ui, actions: &mut Vec<Action>) {
     ui.painter().text(
         pos2(x, screen.bottom() - 24. * s),
         Align2::LEFT_BOTTOM,
-        format!("ZigCraft   /   {}", env!("CARGO_PKG_VERSION")),
+        format!("Craftination   /   {}", env!("CARGO_PKG_VERSION")),
         FontId::proportional(13. * s),
         MUTED,
     );

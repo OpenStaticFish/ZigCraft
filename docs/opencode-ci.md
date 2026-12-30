@@ -2,7 +2,7 @@
 
 The GitHub Actions workflows use the [original Markdown prompts](../.github/prompts) with the
 pinned OpenCode CLI. The [CI provider config](../.github/opencode/provider.json)
-routes `zigcraft/gpt-6.2-sol` to the private OpenAI Responses endpoint with
+routes `craftination/gpt-6.2-sol` to the private OpenAI Responses endpoint with
 medium reasoning effort. It does not change developers' local providers.
 
 ## Proxy setup
@@ -18,7 +18,7 @@ Tailscale. Keep the `opencode-proxy` GitHub environment restricted to `dev`.
 
 The identity uses `tag:ci` and is bound to `repository_id=1100057461`,
 `ref=refs/heads/dev`, and
-`job_workflow_ref=OpenStaticFish/ZigCraft/.github/workflows/opencode-v2-infer.yml@refs/heads/dev`.
+`job_workflow_ref=OpenStaticFish/Craftination/.github/workflows/opencode-v2-infer.yml@refs/heads/dev`.
 Limit the tag's network access to the proxy's TLS port. To check the connection
 after merging a change, dispatch **OpenCode proxy smoke** on `dev`; it requires
 the expected text from the configured model.

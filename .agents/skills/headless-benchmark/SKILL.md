@@ -1,6 +1,6 @@
 ---
 name: headless-benchmark
-description: Measure and compare ZigCraft release workloads offscreen. Covers FPS, GPU timing, world queues, resource limits and schema-4 results.
+description: Measure and compare Craftination release workloads offscreen. Covers FPS, GPU timing, world queues, resource limits and schema-4 results.
 ---
 
 ## Local measurements

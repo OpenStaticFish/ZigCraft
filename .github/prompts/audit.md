@@ -1,6 +1,6 @@
 # Read-only Rust audit
 
-Inspect the following selected paths in the trusted ZigCraft checkout.
+Inspect the following selected paths in the trusted Craftination checkout.
 
 $MODULE_PATH
 

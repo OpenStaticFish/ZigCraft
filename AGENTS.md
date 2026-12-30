@@ -1,4 +1,4 @@
-# ZigCraft Agent Guide
+# Craftination Agent Guide
 
 ## Toolchain and commands
 
@@ -75,7 +75,7 @@ devenv shell -- cargo xtask worldgen climate --seed 42
 
 ## Architecture boundaries
 
-- `apps/zigcraft` constructs the native host and owns startup and shutdown.
+- `apps/craftination` constructs the native host and owns startup and shutdown.
   Gameplay rules, player physics, actors and inventory live in `zc-game`.
   The client owns menu flow, preferences, world view extraction and input
   routing. Platform code owns SDL, audio and crash diagnostics.

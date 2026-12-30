@@ -54,9 +54,9 @@ from the repository root, choose the relevant command below.
 
 ```sh
 devenv shell --profile unit -- cargo fmt --all -- --check
-devenv shell --profile unit -- cargo build --locked --release -p zigcraft
-devenv shell --profile unit -- cargo xtask doctor --binary target/release/zigcraft
-devenv shell --profile unit -- cargo check --locked -p zigcraft --no-default-features
+devenv shell --profile unit -- cargo build --locked --release -p craftination
+devenv shell --profile unit -- cargo xtask doctor --binary target/release/craftination
+devenv shell --profile unit -- cargo check --locked -p craftination --no-default-features
 devenv shell --profile unit -- cargo xtask check --all-features
 CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=true devenv shell --profile unit -- cargo xtask check --all-features --release
 ```

@@ -34,7 +34,7 @@ pub fn init(args: &Options) -> Result<()> {
     } else if args.check_assets {
         None
     } else {
-        match open(&base.join("logs/zigcraft.log")) {
+        match open(&base.join("logs/craftination.log")) {
             Ok(file) => Some(file),
             Err(err) => {
                 eprintln!("File logging unavailable ({err})");
@@ -62,7 +62,7 @@ pub fn init(args: &Options) -> Result<()> {
         let dir = args
             .minidump_dir
             .clone()
-            .unwrap_or_else(|| base.join("zigcraft-minidumps"));
+            .unwrap_or_else(|| base.join("craftination-minidumps"));
         if let Err(error) = zc_platform::diagnostics::install(&dir) {
             tracing::warn!(%error,"crash reporting unavailable");
         }

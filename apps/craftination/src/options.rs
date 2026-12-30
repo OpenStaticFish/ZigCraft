@@ -19,7 +19,7 @@ pub enum Mode {
     Benchmark(crate::benchmark::Workload),
 }
 #[derive(Debug, Parser)]
-#[command(version, about = "ZigCraft voxel game and Vulkan diagnostics")]
+#[command(version, about = "Craftination voxel game and Vulkan diagnostics")]
 pub struct Options {
     #[command(subcommand)]
     pub mode: Option<Mode>,
@@ -139,7 +139,7 @@ pub struct Options {
     /// Use stock settings, ignoring persisted user preferences.
     #[arg(long)]
     pub defaults: bool,
-    /// Override the default logs/zigcraft.log text file.
+    /// Override the default logs/craftination.log text file.
     #[arg(long, env = "ZIGCRAFT_LOG_FILE")]
     pub log_file: Option<PathBuf>,
     /// Directory for local, metadata-only crash reports.
@@ -363,7 +363,7 @@ mod tests {
     #[test]
     fn reference_capture_uses_direct_shadows_unless_explicitly_overridden() -> Result<()> {
         let args = Options::try_parse_from([
-            "zigcraft",
+            "craftination",
             "--skip-present",
             "--legacy-lighting",
             "--scene",
@@ -381,7 +381,7 @@ mod tests {
     fn requested_distance_and_cpu_budget_are_independent_of_gpu_storage() -> Result<()> {
         let paths = Paths::discover(None);
         let mut args = Options::try_parse_from([
-            "zigcraft",
+            "craftination",
             "--defaults",
             "--render-distance",
             "96",
@@ -410,7 +410,7 @@ mod tests {
             ("extreme", 512),
         ] {
             let mut args = Options::try_parse_from([
-                "zigcraft",
+                "craftination",
                 "--mesh-budget-mb",
                 "1024",
                 "benchmark",
@@ -422,14 +422,14 @@ mod tests {
             args.mesh_budget_mb = None;
             assert_eq!(args.mesh_budget(), default);
         }
-        assert!(Options::try_parse_from(["zigcraft", "--mesh-budget-mb", "0"]).is_err());
+        assert!(Options::try_parse_from(["craftination", "--mesh-budget-mb", "0"]).is_err());
         Ok(())
     }
 
     #[test]
     fn chunk_debug_switches_render_and_generate_separately() {
         let args = Options::parse_from([
-            "zigcraft",
+            "craftination",
             "--chunk-debug-mode",
             "--chunk-debug-enable=watergen,caves",
             "--defaults",

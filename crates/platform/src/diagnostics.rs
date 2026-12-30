@@ -58,7 +58,7 @@ pub fn install(dir: &Path) -> io::Result<()> {
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
             let time = timestamp();
-            let path = root.join(format!("zigcraft-{time}-{}.dmp", std::process::id()));
+            let path = root.join(format!("craftination-{time}-{}.dmp", std::process::id()));
             if let Ok(mut file) = File::create_new(path) {
                 let _ = file.write_all(dump("panic", None, time, trace_start()).as_bytes());
             }
@@ -98,7 +98,10 @@ mod signals {
 
     pub(super) fn install(dir: &Path) -> io::Result<()> {
         let time = timestamp();
-        let file = dir.join(format!("zigcraft-signal-{time}-{}.dmp", std::process::id()));
+        let file = dir.join(format!(
+            "craftination-signal-{time}-{}.dmp",
+            std::process::id()
+        ));
         let reports = Box::new(Reports {
             path: CString::new(file.as_os_str().as_bytes())?,
             records: SIGNALS.map(|n| dump("signal", Some(n), time, None)),

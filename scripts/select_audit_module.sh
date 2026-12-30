@@ -34,7 +34,7 @@ fi
 
 case "$selected" in
     engine/graphics)    path="crates/render-api/src crates/renderer/src crates/vulkan/src crates/shaders/src" ;;
-    engine/core)        path="crates/world/src/jobs.rs crates/platform/src/diagnostics.rs apps/zigcraft/src" ;;
+    engine/core)        path="crates/world/src/jobs.rs crates/platform/src/diagnostics.rs apps/craftination/src" ;;
     engine/math)        path="crates/renderer/src/camera.rs crates/voxel/src" ;;
     engine/input)       path="crates/platform/src/input.rs crates/client/src/bindings.rs" ;;
     engine/ui)          path="crates/client/src crates/rmlui/src" ;;
@@ -46,7 +46,7 @@ case "$selected" in
     world/meshing)      path="crates/meshing/src" ;;
     world/worldgen)     path="crates/worldgen/src" ;;
     world/persistence)  path="crates/world-store/src" ;;
-    game)               path="crates/game/src crates/client/src apps/zigcraft/src" ;;
+    game)               path="crates/game/src crates/client/src apps/craftination/src" ;;
     tooling)            path="tools/xtask/src tools/benchmark/src" ;;
     *) echo "Unknown audit module" >&2; exit 1 ;;
 esac

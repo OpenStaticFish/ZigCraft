@@ -1,6 +1,6 @@
 ---
 name: test-writer
-description: Write focused Rust tests for ZigCraft game rules, engine contracts, rendering preparation, persistence and local tooling.
+description: Write focused Rust tests for Craftination game rules, engine contracts, rendering preparation, persistence and local tooling.
 ---
 
 ## Choose an observable behavior

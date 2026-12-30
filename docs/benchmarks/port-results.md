@@ -97,7 +97,7 @@ counts every slow frame, including work required at a teleport.
 ### Worst frame at a cold arrival
 
 The original benchmark applies the camera pose before a regular world
-update. The Rust [camera path](../../apps/zigcraft/src/benchmark.rs)
+update. The Rust [camera path](../../apps/craftination/src/benchmark.rs)
 waits for the first strip of terrain at a missing destination before
 submitting a frame. This is specific to a cold arrival. It does not run
 on every chunk crossing during play. This choice trades a longer worst

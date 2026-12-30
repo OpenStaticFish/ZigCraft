@@ -9,7 +9,9 @@ fn link_bridge() {
         .cargo_metadata(false)
         .atleast_version("6.2")
         .probe("zigcraft-rmlui-bridge")
-        .expect("RmlUi needs the ZigCraft bridge, SDL3 and FreeType from the development shell");
+        .expect(
+            "RmlUi needs the Craftination bridge, SDL3 and FreeType from the development shell",
+        );
     for dir in &native.link_paths {
         println!("cargo::rustc-link-search=native={}", dir.display());
     }
