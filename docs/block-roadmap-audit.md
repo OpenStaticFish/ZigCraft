@@ -6,18 +6,15 @@ Replacement epic: #616
 
 ## Current Registry Baseline
 
-The current block registry lives in `modules/world-core/src/block.zig` and `modules/world-core/src/block_registry.zig`.
-
-- `BlockType` is `enum(u8)`.
-- `MAX_BLOCK_TYPES` is 256 in `modules/world-core/src/chunk_constants.zig`.
-- The registry currently defines 79 concrete enum entries including `air`, leaving 177 ID slots before the current cap.
-- `RenderShape` currently supports `.cube`, `.cross`, `.flat_quad`, `.tall_cross`, `.wall_attached`, and `.custom_mesh`.
-- Cross-billboard vegetation is already implemented by `modules/world-meshing/src/meshing/cross_mesher.zig`.
-- Flat quads, tall crosses, wall-attached quads, and custom slab/stair meshes are implemented under `modules/world-meshing/src/meshing/`.
+[BlockId and the registry](../crates/voxel/src/block.rs) preserve the 79 known
+IDs and the original 256-slot capacity. See the [capacity policy](roadmap/block-id-capacity.md)
+before adding large block families. The Rust [mesher](../crates/meshing/src/)
+supports cubes, crosses, flat and wall-mounted quads, tall crosses, slabs and
+stairs. Special geometry lives in [shapes.rs](../crates/meshing/src/shapes.rs).
 
 ## Implemented Blocks
 
-These are present in the current `BlockType` enum and registered in `BLOCK_REGISTRY`.
+These entries have concrete definitions in `BLOCK_REGISTRY`.
 
 | Family | Implemented blocks |
 | --- | --- |
@@ -45,8 +42,8 @@ These are present in the current `BlockType` enum and registered in `BLOCK_REGIS
 
 | #138 entry | #138 status | Current status | Correction |
 | --- | --- | --- | --- |
-| Paths under `src/world/*` | Current in old comments | Moved | Use `modules/world-core/src/block.zig`, `modules/world-core/src/block_registry.zig`, and `modules/world-meshing/src/meshing/*`. |
-| Cross-billboard rendering | Listed as Phase 1 prerequisite | Implemented | `.cross` exists and is meshed by `cross_mesher.zig`; future work is shape expansion, not initial cross support. |
+| Paths under `src/world/*` | Current in old comments | Moved | Use `crates/voxel/src/block.rs` and `crates/meshing/src/`. |
+| Cross-billboard rendering | Listed as Phase 1 prerequisite | Implemented | `RenderShape::Cross` is meshed by `shapes.rs`. |
 | `birch_log` | Missing | Implemented | Present as ID 40. |
 | `birch_leaves` | Missing | Implemented | Present as ID 41. |
 | `spruce_log` | Missing | Implemented | Present as ID 42. |
@@ -93,7 +90,7 @@ The unchecked #138 list is still valid as a catalogue only after removing the st
 
 ## #616 Impact
 
-No scope, ordering, or block-family name changes are required for #616. The epic already accounts for the important corrections: #138 is superseded, current paths use `modules/*`, cross rendering exists, and the 322-block catalogue exceeds the current `u8`/256-ID architecture.
+No scope, ordering, or block-family name changes are required for #616. The epic already accounts for the important corrections: #138 is superseded, current paths use `crates/*`, cross rendering exists, and the 322-block catalogue exceeds the current `u8`/256-ID architecture.
 
 ## #616 Completion Boundary
 

@@ -1,0 +1,85 @@
+use std::time::{Duration, Instant};
+use zc_voxel::{BlockId, ChunkPos, GeneratorId};
+use zc_world::{Error, MapImage, MapPass, MapView, World, WorldConfig};
+
+fn flat() -> World {
+    let mut world = World::new(WorldConfig {
+        generator: GeneratorId::Flat,
+        render_distance: 0,
+        workers: 1,
+        ..Default::default()
+    })
+    .unwrap();
+    world.settle(ChunkPos::new(-1, 0)).unwrap();
+    world
+}
+
+const VIEW: MapView = MapView {
+    center_x: -8.,
+    center_z: 8.,
+    scale: 1.,
+    width: 12,
+    height: 12,
+};
+
+fn await_image(world: &mut World, request: u64) -> MapImage {
+    let start = Instant::now();
+    loop {
+        if let Some(image) = world.poll_map().unwrap() {
+            assert_eq!(image.request, request);
+            if image.pass == MapPass::Full {
+                return image;
+            }
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "map worker timeout"
+        );
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn editing_during_render_does_not_change_the_in_flight_map() {
+    let mut world = flat();
+    let revision = world.map_revision();
+    let first = world.request_map(VIEW).unwrap();
+    world.set_block(-8, 70, 8, BlockId::SNOW_BLOCK).unwrap();
+    assert_eq!(world.request_map(VIEW).unwrap(), first);
+    let original = await_image(&mut world, first);
+    assert_eq!(original.revision, revision);
+    assert_eq!(original.rgba.len(), 12 * 12 * 4);
+    let next = world.request_map(VIEW).unwrap();
+    assert_ne!(first, next);
+    let updated = await_image(&mut world, next);
+    assert_eq!(updated.revision, world.map_revision());
+    assert_ne!(original.rgba, updated.rgba);
+    assert_eq!(world.request_map(VIEW).unwrap(), next);
+    assert!(world.poll_map().unwrap().is_none());
+}
+
+#[test]
+fn superseded_or_closed_map_never_publishes_a_stale_image() {
+    let mut world = flat();
+    for n in 1..=12 {
+        world
+            .request_map(MapView {
+                width: 512,
+                height: 512,
+                scale: n as f32,
+                ..VIEW
+            })
+            .unwrap();
+    }
+    world.cancel_map();
+    assert!(world.poll_map().unwrap().is_none());
+    let last = world.request_map(VIEW).unwrap();
+    assert_eq!(await_image(&mut world, last).view, VIEW);
+    assert!(matches!(
+        world.request_map(MapView {
+            width: u32::MAX,
+            ..VIEW
+        }),
+        Err(Error::MapView)
+    ));
+}

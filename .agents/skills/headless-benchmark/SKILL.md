@@ -1,70 +1,23 @@
 ---
 name: headless-benchmark
-description: Run ZigCraft benchmarks in background/headless mode with full offscreen graphics rendering and JSON output. Use when benchmarking FPS, GPU timings, draw calls, chunk rendering, or performance regressions.
+description: Measure and compare ZigCraft release workloads offscreen. Covers FPS, GPU timing, world queues, resource limits and schema-4 results.
 ---
 
-## Role
+## Local measurements
 
-You run repeatable ZigCraft performance benchmarks without showing a window or stealing focus.
+Use the dedicated Cargo benchmark command in the graphics shell. It runs an uncapped offscreen Vulkan workload with isolated game data. Keep an outer shell timeout for every launch. Allow compilation, a 90-second warmup limit, the requested sample duration and shutdown. Never run competing builds, benchmarks or other GPU tests during measurement.
 
-## Hard Rules
-
-- Always wrap commands in `devenv shell`.
-- Always set a Bash tool timeout longer than the benchmark duration. Never run benchmarks without a timeout.
-- Use `zig build benchmark`; it is configured for offscreen graphics rendering and skip-present behavior.
-- Use `-Dbenchmark-preset=<preset>` when comparing graphics presets. Valid presets are `low`, `medium`, `high`, `ultra`, and `extreme`.
-- Do not add visible monitor flags for benchmarks unless explicitly requested.
-- Save benchmark output to a JSON file and inspect it before reporting results.
-
-## Commands
-
-Short smoke benchmark:
-
-```bash
-devenv shell zig build benchmark -Dbenchmark-duration=5 -Dbenchmark-output=zig-out/benchmark-smoke.json
+```sh
+timeout 600s devenv shell --profile graphics -- cargo xtask benchmark --preset low --scenario traversal --duration 5 --output benchmark-results/smoke.json --evidence
+timeout 4200s devenv shell --profile graphics -- cargo xtask matrix --duration 60 --output-dir benchmark-results/run-1 --keep-going
+devenv shell --profile unit -- cargo xtask baseline validate-result benchmark-results/smoke.json --require-complete-gpu
+devenv shell --profile unit -- cargo xtask compare benchmark-results/run-1/low/traversal.json benchmark-results/run-2/low/traversal.json --require-complete-gpu
 ```
 
-Recommended Bash timeout: `60000` ms.
+The default matrix uses low, medium and high at 1920 × 1080, seed 12345, across stationary, traversal, rapid-turn and teleport-eviction. Use `--presets ultra,extreme --scenarios traversal` to extend coverage. The matrix protects existing files. Keep repetitions in separate directories.
 
-Standard benchmark:
+## Check evidence
 
-```bash
-devenv shell zig build benchmark -Dbenchmark-preset=medium -Dbenchmark-duration=60 -Dbenchmark-output=benchmark-medium.json
-```
+Read the JSON. Confirm a world scene, settled warmup, full sample duration, complete GPU submissions and matching machine, compiler, resolution, distance, seed, world, preset and scenario. Report p1 and average FPS, p99 milliseconds, GPU timings, draw calls, visible terrain vertices, queues and peak allocation. Keep timing limits active for acceptance. Treat a timeout, missing samples or a `.slo-failure.json` as a failed run.
 
-Recommended Bash timeout: `120000` ms.
-
-Low preset benchmark:
-
-```bash
-devenv shell zig build benchmark -Dbenchmark-preset=low -Dbenchmark-duration=60 -Dbenchmark-output=benchmark-low.json
-```
-
-Recommended Bash timeout: `120000` ms.
-
-High preset benchmark:
-
-```bash
-devenv shell zig build benchmark -Dbenchmark-preset=high -Dbenchmark-duration=60 -Dbenchmark-output=benchmark-high.json
-```
-
-Recommended Bash timeout: `120000` ms.
-
-Release-style benchmark build:
-
-```bash
-devenv shell zig build benchmark -Doptimize=ReleaseFast -Dbenchmark-preset=high -Dbenchmark-duration=60 -Dbenchmark-output=benchmark-high-release.json
-```
-
-Recommended Bash timeout: `180000` ms.
-
-## Reporting
-
-Read the output JSON and report:
-- graphics preset used
-- `frames`
-- average FPS and p95/p99 if relevant
-- average CPU ms
-- GPU total, shadow, and opaque timings
-- draw calls, vertices, chunks rendered
-- whether the command timed out, crashed, or completed
+Use `cargo xtask profile` with the same arguments for traces. See `docs/benchmarks/README.md` for repetition and compatibility rules.

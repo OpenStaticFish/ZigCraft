@@ -80,10 +80,13 @@ button:disabled, button.disabled { color: #667680; background-color: #00000020; 
 
 .split { display: flex; width: 100%; height: 100%; min-height: 0; }
 .pane { display: block; box-sizing: border-box; min-width: 0; background-color: #03101A70; border: 1dp #9CDDEF2B; }
+.split .pane { display: flex; flex-direction: column; min-height: 0; }
+.split .pane-header { flex: 0 0 auto; }
+.split .pane-body, .split .detail { flex: 1 1 auto; min-height: 0; overflow: auto; }
 .pane-left { width: 58%; margin-right: 14dp; }
 .pane-right { flex: 1; }
 .pane-header { display: flex; align-items: center; justify-content: space-between; padding: 16dp 18dp; border-bottom: 1dp #9CDDEF2B; }
-.pane-body { display: block; padding: 12dp 16dp; }
+.pane-body { display: block; padding: 12dp 16dp; overflow: auto; }
 
 .row {
   position: relative;
@@ -91,7 +94,7 @@ button:disabled, button.disabled { color: #667680; background-color: #00000020; 
   width: 100%;
   min-height: 66dp;
   box-sizing: border-box;
-  padding: 12dp 108dp 11dp 16dp;
+  padding: 12dp 16dp 11dp;
   color: #F3F7FA;
   background-color: transparent;
   border: 0dp transparent;
@@ -105,11 +108,13 @@ button:disabled, button.disabled { color: #667680; background-color: #00000020; 
 .row em { position: absolute; right: 16dp; top: 24dp; color: #83D9EF; font-size: 11dp; font-style: normal; pointer-events: none; }
 
 .empty { display: block; padding: 90dp 20dp; color: #B9C8D1; font-size: 14dp; text-align: center; }
-.detail { display: block; padding: 20dp; }
-.detail-label { display: block; margin-top: 18dp; color: #83D9EF; font-size: 11dp; letter-spacing: 1dp; }
+.detail { display: block; padding: 16dp 20dp; }
+.detail-label { display: block; margin-top: 12dp; color: #83D9EF; font-size: 11dp; letter-spacing: 1dp; }
 .detail-value { display: block; margin-top: 5dp; color: #F5F8FB; font-size: 16dp; }
 .detail-actions { display: block; margin-top: 28dp; }
 .detail-actions button { width: 100%; margin-top: 10dp; }
+.detail .detail-actions { margin-top: 12dp; }
+.detail .detail-actions button { margin-top: 8dp; }
 .action-pair { display: flex; }
 .action-pair button { width: 50%; }
 .action-pair button:first-child { margin-right: 10dp; }
@@ -141,7 +146,7 @@ input:focus, select:focus { border: 2dp #67C9EA; }
 .input-grow { flex: 1; min-width: 0; }
 .input-row button { margin-left: 10dp; }
 .help { display: block; margin-top: 12dp; color: #91A6B2; font-size: 12dp; }
-.cards { display: flex; flex-wrap: wrap; margin: -5dp; }
+.cards { display: flex; flex-wrap: wrap; margin: 12dp 0 0; }
 .cards .row { width: 50%; margin: 0; }
 
 .summary { display: block; padding: 20dp; background-color: #03101A70; border: 1dp #9CDDEF33; }
@@ -150,41 +155,121 @@ input:focus, select:focus { border: 2dp #67C9EA; }
 .summary-item strong { display: block; color: #83D9EF; font-size: 11dp; letter-spacing: 1dp; }
 .summary-item span { display: block; margin-top: 6dp; color: #F5F8FB; font-size: 16dp; }
 
-.tabs { display: flex; margin-bottom: 16dp; }
-.tabs button { flex: 1; min-width: 0; margin-right: 8dp; }
+.tabs { display: flex; flex: 0 0 auto; margin-top: 18dp; }
+.tabs button { flex: 1; min-width: 0; margin-right: 8dp; padding-left: 4dp; padding-right: 4dp; text-align: center; }
 .tabs button:last-child { margin-right: 0; }
 .tabs button.active { color: #FFFFFF; background-color: #087F996E; border-color: #67C9EA; }
 .settings-list { display: block; max-width: 820dp; margin: 0 auto; }
-.setting-row { display: flex; align-items: center; min-height: 74dp; padding: 10dp 0; border-bottom: 1dp #9CDDEF24; }
+.setting-row { display: flex; align-items: center; min-height: 50dp; padding: 10dp 0; border-bottom: 1dp #9CDDEF24; }
 .setting-copy { display: block; flex: 1; min-width: 0; padding-right: 18dp; }
 .setting-copy strong { display: block; font-size: 14dp; }
 .setting-copy span { display: block; margin-top: 5dp; color: #A9BBC6; font-size: 12dp; }
 .setting-control { display: flex; align-items: center; }
-.setting-control button { min-width: 44dp; padding: 8dp; }
+.setting-control button { min-width: 44dp; padding: 8dp; text-align: center; }
 .setting-value { display: block; min-width: 150dp; padding: 0 12dp; color: #F5F8FB; font-size: 13dp; text-align: center; }
 
 .status { color: #83D9EF; font-size: 12dp; }
 .modal-layer { position: absolute; display: none; left: 0; top: 0; width: 100%; height: 100%; background-color: #000000D1; }
 .modal-layer.visible { display: flex; align-items: center; justify-content: center; }
-.modal { display: block; width: 460dp; max-width: 86%; box-sizing: border-box; padding: 24dp; background-color: #07141FF5; border: 1dp #BDE5F080; border-top: 1dp #ECFBFFB8; border-radius: 9dp; }
-.modal p { color: #B9C8D1; font-size: 13dp; }
+.detail h2, .summary-item span, .row strong, #modal-copy, .modal p { word-break: break-all; }
+.modal { display: block; width: 460dp; max-width: 86%; box-sizing: border-box; padding: 24dp; background-color: #10202F; border: 1dp #BDE5F080; border-top: 1dp #ECFBFFB8; border-radius: 9dp; }
+#modal-title { display: block; font-size: 21dp; font-weight: 600; margin-bottom: 10dp; }
+#modal-copy { display: block; font-size: 14dp; line-height: 1.4; color: #C3D5DE; }
+.modal p { display: block; margin: 10dp 0 0; color: #DBF5FF; font-size: 14dp; font-weight: 600; }
+.modal-actions .hidden { display: none; }
 .modal-actions { display: flex; justify-content: flex-end; margin-top: 20dp; }
 .modal-actions button { margin-left: 10dp; }
 
-@media (max-width: 760dp) {
+@media (max-width: 900dp) {
   .page { padding: 18dp; }
-  .shell { padding: 20dp; max-height: none; }
-  .header-meta { position: relative; right: auto; top: auto; display: block; margin-top: 8dp; }
-  .split { display: block; overflow: auto; }
-  .pane-left { width: 100%; height: auto; margin: 0 0 14dp; }
-  .pane-right { width: 100%; }
-  .cards { display: block; margin: 0; }
-  .cards .row { width: 100%; }
-  .footer { display: block; }
-  .footer-right { margin-top: 10dp; }
-  .footer-right button { flex: 1; }
-  .tabs { flex-wrap: wrap; }
-  .tabs button { min-width: 46%; margin-bottom: 8dp; }
-  .setting-row { display: block; }
-  .setting-control { margin-top: 12dp; }
+  .shell { padding: 20dp; }
+  .tabs button { font-size: 11dp; margin-right: 4dp; letter-spacing: 0dp; }
+  .pane-left { width: 50%; }
+  .setting-value { min-width: 108dp; padding: 0 8dp; }
+  button { min-width: 98dp; padding-left: 10dp; padding-right: 10dp; }
 }
+
+@media (max-height: 630dp) {
+  .page { padding: 12dp; }
+  .shell { padding: 16dp; }
+  .header { padding-bottom: 10dp; }
+  .header-meta { top: 16dp; right: 16dp; }
+  h1 { font-size: 24dp; margin-top: 4dp; }
+  .content { padding: 12dp 0; }
+  .footer { padding-top: 10dp; }
+  .pane-header { padding: 10dp 12dp; }
+  .pane-body, .detail { padding: 10dp; }
+  .detail h2 { font-size: 18dp; }
+  .detail-value { font-size: 14dp; margin-top: 2dp; }
+  .detail-label { margin-top: 5dp; }
+  .detail-actions { margin-top: 6dp; }
+  .detail .detail-actions { margin-top: 4dp; }
+  .detail .detail-actions button { min-height: 33dp; margin-top: 4dp; }
+  .steps, .tabs { margin: 8dp 0; }
+  .step { padding: 8dp; }
+  button { min-height: 36dp; padding-top: 7dp; padding-bottom: 7dp; }
+  .setting-row { padding: 5dp 0; }
+  input { min-height: 40dp; padding: 8dp 10dp; }
+  label { margin-top: 10dp; }
+  .summary-item { padding: 8dp 0; }
+}
+
+@media (max-width: 610dp) {
+  .tabs { flex-wrap: wrap; }
+  .tabs button { flex: none; width: 31%; margin-bottom: 4dp; }
+  .header-meta { position: relative; right: auto; top: auto; display: block; margin-top: 6dp; }
+  .split { display: block; height: auto; }
+  .split .pane { display: block; }
+  .pane-left { width: 100%; margin: 0 0 12dp; }
+  .pane-right { width: 100%; }
+  .cards { display: block; }
+  .cards .row { width: 100%; }
+  .setting-row { display: block; }
+  .setting-control { margin-top: 8dp; }
+  .footer-right button, .modal-actions button { margin-left: 4dp; }
+  .modal { padding: 12dp; }
+}
+
+@media (max-width: 430dp) {
+  .page { padding: 6dp; }
+  .shell { padding: 10dp; }
+  button { min-width: 76dp; font-size: 11dp; padding: 6dp; letter-spacing: 0dp; }
+  .tabs button { font-size: 10dp; }
+  .copy { display: none; }
+  .step { font-size: 10dp; padding: 5dp; }
+  .footer-right button { min-width: 86dp; }
+}
+
+@media (max-height: 360dp) {
+  .page { padding: 4dp; }
+  .shell { padding: 6dp; }
+  .kicker, .header-meta, .copy { display: none; }
+  h1 { font-size: 17dp; margin: 0; }
+  .footer, .content { padding: 6dp 0; }
+  button { min-height: 24dp; font-size: 11dp; padding: 4dp; }
+  .preferences .header { display: none; }
+  .tabs, .steps { margin: 0; }
+  .tabs button { min-height: 21dp; padding: 2dp; }
+  .setting-row { display: flex; min-height: 38dp; }
+  .setting-copy { padding-right: 6dp; }
+  .setting-copy strong { font-size: 12dp; }
+  .setting-copy span { font-size: 10dp; }
+  .setting-control { margin-top: 0; }
+  .setting-control button { min-width: 30dp; padding: 4dp; }
+  .setting-value { min-width: 68dp; font-size: 11dp; padding: 0 4dp; }
+  .empty { padding: 8dp 0; }
+  input { min-height: 26dp; padding: 4dp; font-size: 12dp; }
+  label { margin: 4dp 0; }
+  .pane-header { padding: 4dp 8dp; }
+  .modal { max-height: 94%; overflow: auto; }
+}
+
+/* The native default has no intrinsic scrollbar width. Without a track
+   size a scrollable panel can reserve its entire width as soon as it fills. */
+scrollbarvertical { width: 12dp; margin-left: 6dp; }
+scrollbarhorizontal { height: 12dp; margin-top: 6dp; }
+slidertrack { background-color: #091B2670; border-radius: 6dp; }
+sliderbar { background-color: #69BED6AA; border-radius: 6dp; }
+sliderbar:hover, sliderbar:active { background-color: #96E9FF; }
+scrollbarvertical sliderbar { width: 12dp; min-height: 28dp; }
+scrollbarhorizontal sliderbar { height: 12dp; min-width: 28dp; }

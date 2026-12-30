@@ -24,8 +24,8 @@ Fixes #(issue number)
 ## ✅ Checklist
 - [ ] Code follows `AGENTS.md` conventions
 - [ ] Added regression test (if applicable)
-- [ ] Ran `zig build test` (all tests pass)
-- [ ] Ran `zig fmt src/` (formatted code)
+- [ ] Ran `devenv shell --profile unit -- cargo xtask check --all-features`
+- [ ] Checked formatting with `devenv shell -- cargo fmt --all -- --check`
 
 ## 🧪 Testing Steps
 Steps to verify the fix:

@@ -1,0 +1,37 @@
+[package]
+name = "zc-client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+zc-game.workspace = true
+zc-world.workspace = true
+zc-world-store.workspace = true
+zc-worldgen.workspace = true
+zc-voxel.workspace = true
+zc-meshing.workspace = true
+zc-assets.workspace = true
+zc-environment.workspace = true
+zc-platform.workspace = true
+zc-renderer.workspace = true
+zc-rmlui.workspace = true
+glam.workspace = true
+bytemuck.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tempfile.workspace = true
+egui = "0.33"
+imgui = { version = "0.12", optional = true }
+
+[features]
+default = ["imgui"]
+imgui = ["dep:imgui"]
+rmlui = ["zc-rmlui/native"]

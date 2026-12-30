@@ -37,8 +37,11 @@ Rml::Input::KeyIdentifier convert_key(SDL_Keycode key) {
         return static_cast<Rml::Input::KeyIdentifier>(Rml::Input::KI_0 + key - SDLK_0);
     if (key >= SDLK_A && key <= SDLK_Z)
         return static_cast<Rml::Input::KeyIdentifier>(Rml::Input::KI_A + key - SDLK_A);
-    if (key >= SDLK_F1 && key <= SDLK_F24)
+    // SDL inserts navigation and keypad keys between these two ranges.
+    if (key >= SDLK_F1 && key <= SDLK_F12)
         return static_cast<Rml::Input::KeyIdentifier>(Rml::Input::KI_F1 + key - SDLK_F1);
+    if (key >= SDLK_F13 && key <= SDLK_F24)
+        return static_cast<Rml::Input::KeyIdentifier>(Rml::Input::KI_F13 + key - SDLK_F13);
 
     switch (key) {
     case SDLK_UNKNOWN: return Rml::Input::KI_UNKNOWN;
@@ -132,7 +135,11 @@ public:
 
     void ActivateKeyboard(Rml::Vector2f caret_position, float line_height) override {
         if (!window) return;
-        const SDL_Rect rect = {int(caret_position.x), int(caret_position.y), 1, int(line_height)};
+        // RmlUi uses framebuffer pixels. SDL expects logical window units for IME placement.
+        const float density = SDL_GetWindowPixelDensity(window);
+        const float to_window = density > 0.0f ? 1.0f / density : 1.0f;
+        const SDL_Rect rect = {int(caret_position.x * to_window), int(caret_position.y * to_window),
+                               1, std::max(1, int(line_height * to_window))};
         SDL_SetTextInputArea(window, &rect, 0);
         SDL_StartTextInput(window);
     }
@@ -313,6 +320,11 @@ void zigcraft_rmlui_context_resize(ZigCraftRmlUiContext *context, int width, int
     if (context) as_context(context)->SetDimensions({width, height});
 }
 
+void zigcraft_rmlui_context_scale(ZigCraftRmlUiContext *context, float pixels_per_dp) {
+    if (context && pixels_per_dp > 0.0f)
+        as_context(context)->SetDensityIndependentPixelRatio(pixels_per_dp);
+}
+
 bool zigcraft_rmlui_context_update(ZigCraftRmlUiContext *context) {
     return context && as_context(context)->Update();
 }
@@ -429,10 +441,10 @@ bool zigcraft_rmlui_process_sdl_event(
             int(event->motion.x * pixel_density), int(event->motion.y * pixel_density), key_modifiers(SDL_GetModState()));
     }
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
-        SDL_CaptureMouse(true);
+        if (window) SDL_CaptureMouse(true);
         return native_context->ProcessMouseButtonDown(mouse_button(event->button.button), key_modifiers(SDL_GetModState()));
     case SDL_EVENT_MOUSE_BUTTON_UP:
-        SDL_CaptureMouse(false);
+        if (window) SDL_CaptureMouse(false);
         return native_context->ProcessMouseButtonUp(mouse_button(event->button.button), key_modifiers(SDL_GetModState()));
     case SDL_EVENT_MOUSE_WHEEL:
         return native_context->ProcessMouseWheel({-event->wheel.x, -event->wheel.y}, key_modifiers(SDL_GetModState()));

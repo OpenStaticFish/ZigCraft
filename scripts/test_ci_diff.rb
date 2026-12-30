@@ -30,20 +30,20 @@ Dir.mktmpdir do |dir|
     git("init", "-q", "-b", "dev")
     git("config", "user.email", "ci@example.invalid")
     git("config", "user.name", "CI fixture")
-    FileUtils.mkdir_p(["scripts", "src", ".github/workflows"])
+    FileUtils.mkdir_p(["scripts", "crates/voxel/src", ".github/workflows"])
     FileUtils.cp(%w[ci_changes.py ci_changed_paths.rb].map { |f| File.join(__dir__, f) }, "scripts")
     build = ".github/workflows/build.yml"
     coverage = ".github/workflows/coverage.yml"
-    File.write(coverage, "jobs:\n  kcov:\n    runs-on: ubuntu-latest\n    steps:\n      - run: kcov report zig build test\n")
-    File.write(build, "jobs:\n  compile:\n    runs-on: ubuntu-latest\n    env:\n      MODE: on\n    steps:\n      - run: zig build\n")
+    File.write(coverage, "jobs:\n  llvm-coverage:\n    runs-on: ubuntu-latest\n    steps:\n      - run: cargo llvm-cov --workspace --lcov\n")
+    File.write(build, "jobs:\n  compile:\n    runs-on: ubuntu-latest\n    env:\n      MODE: on\n    steps:\n      - run: cargo build --locked\n")
     classifier = ".github/workflows/ci-changes.yml"
     FileUtils.cp(File.join(workflow_dir, "ci-changes.yml"), classifier)
-    source = "src/file with\nnewline.zig"
+    source = "crates/voxel/src/file with\nnewline.rs"
     File.write(source, "fixture")
     git("add", ".")
     git("commit", "-qm", "base")
     git("branch", "topic")
-    File.write("src/base-only.zig", "base only")
+    File.write("crates/voxel/src/base-only.rs", "base only")
     git("add", ".")
     git("commit", "-qm", "advance base after branch point")
     git("switch", "-q", "topic")
@@ -62,7 +62,7 @@ Dir.mktmpdir do |dir|
     git("mv", source, "README.md")
     git("commit", "-qm", "rename game file to prose")
     check_route(step, "pull_request", "dev", %w[fmt game graphics coverage])
-    File.write(build, File.read(build).sub("zig build", "zig build test"))
+    File.write(build, File.read(build).sub("cargo build --locked", "cargo test --locked"))
     git("commit", "-qam", "change executable step")
     check_route(step, "push", "HEAD^", %w[fmt game graphics shaders coverage])
     File.write("README.md", "docs only")
@@ -80,7 +80,7 @@ Dir.mktmpdir do |dir|
     File.write(build, File.read(build).sub("group: standard", "group: dedicated"))
     git("commit", "-qam", "change runner group")
     check_route(step, "push", "HEAD^", %w[fmt game graphics shaders coverage])
-    File.write(coverage, File.read(coverage).sub("kcov report", "kcov new-report"))
+    File.write(coverage, File.read(coverage).sub("--lcov", "--json"))
     git("commit", "-qam", "change coverage command")
     check_route(step, "push", "HEAD^", %w[coverage])
     File.write(coverage, File.read(coverage).sub("ubuntu-latest", "ubuntu-24.04"))

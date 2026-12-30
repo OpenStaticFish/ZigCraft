@@ -1,0 +1,11 @@
+[
+  { "screen": "playing", "shadow_probe": false, "down": 1073742049 },
+  { "wait": 96, "up": 1073742049 },
+  { "key": 1073741886 },
+  { "screen": "playing", "wait": 3, "target": true, "capture": "block" },
+  { "key": 1073741886 },
+  { "key": 1073741887 },
+  { "screen": "playing", "wait": 3, "shadow_probe": true, "target": true, "capture": "probe" },
+  { "key": 1073741887 },
+  { "shadow_probe": false }
+]

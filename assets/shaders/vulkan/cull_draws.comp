@@ -1,0 +1,22 @@
+#version 450
+// Keep stable indirect offsets and draw order within each vertex buffer page.
+// An invisible draw has zero instances and never fetches a vertex.
+layout(local_size_x = 64) in;
+struct Bounds { vec4 min_point; vec4 max_point; };
+layout(std430, binding = 0) readonly buffer Boxes { Bounds boxes[]; };
+layout(std430, binding = 1) buffer Draws { uvec4 commands[]; };
+layout(push_constant) uniform Frustum { vec4 planes[6]; uint count; } pc;
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= pc.count) return;
+    vec3 lo = boxes[i].min_point.xyz;
+    vec3 hi = boxes[i].max_point.xyz;
+    for (int j = 0; j < 6; ++j) {
+        vec4 p = pc.planes[j];
+        vec3 support = mix(lo, hi, greaterThan(p.xyz, vec3(0.0)));
+        if (dot(p.xyz, support) + p.w < -0.0001) {
+            commands[i].y = 0;
+            return;
+        }
+    }
+}

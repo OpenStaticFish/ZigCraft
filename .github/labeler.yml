@@ -1,25 +1,44 @@
 # Configuration for actions/labeler
-# Automatically labels PRs based on file paths
-
 engine:
   - changed-files:
-      - any-glob-to-any-file: "modules/engine-*/**/*"
+      - any-glob-to-any-file:
+          - "crates/assets/**"
+          - "crates/environment/**"
+          - "crates/platform/**"
+          - "crates/render-api/**"
+          - "crates/renderer/**"
+          - "crates/rmlui/**"
+          - "crates/shaders/**"
+          - "crates/vulkan/**"
+          - "libs/rmlui_bridge/**"
 
 world:
   - changed-files:
-      - any-glob-to-any-file: "src/world/**/*"
+      - any-glob-to-any-file:
+          - "crates/voxel/**"
+          - "crates/meshing/**"
+          - "crates/world*/**"
 
 game:
   - changed-files:
-      - any-glob-to-any-file: "src/game/**/*"
+      - any-glob-to-any-file:
+          - "apps/**"
+          - "crates/game/**"
+          - "crates/client/**"
+          - "tests/replays/**"
 
 ci:
   - changed-files:
-      - any-glob-to-any-file: ".github/**/*"
+      - any-glob-to-any-file:
+          - ".github/**"
+          - "scripts/**"
 
 shaders:
   - changed-files:
-      - any-glob-to-any-file: "assets/shaders/**/*"
+      - any-glob-to-any-file:
+          - "assets/shaders/**"
+          - "crates/shaders/**"
+          - "docs/shaders/**"
 
 documentation:
   - changed-files:
@@ -32,8 +51,12 @@ documentation:
 build:
   - changed-files:
       - any-glob-to-any-file:
-          - "build.zig"
-          - "build.zig.zon"
+          - "**/Cargo.toml"
+          - "Cargo.lock"
+          - "rust-toolchain.toml"
+          - ".cargo/**"
+          - "**/build.rs"
+          - "tools/**"
           - "devenv.nix"
           - "devenv.yaml"
           - "devenv.lock"

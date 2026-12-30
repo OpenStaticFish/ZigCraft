@@ -1,0 +1,25 @@
+[
+  { "screen": "playing", "inspector": false, "down": 1073742049 },
+  { "wait": 96, "up": 1073742049 },
+  { "wait": 3, "target_id": 3, "key": 1073741884 },
+  { "inspector": true, "frozen": false, "wait": 4, "click": [443, 483] },
+  { "frozen": true, "shadow_probe": false, "click": [443, 347] },
+  { "shadow_probe": true, "lpv": false, "click": [651, 425] },
+  { "lpv": true, "lpv_slice": false, "click": [443, 399] },
+  { "lpv_slice": true, "frozen_frustum": false, "click": [443, 373] },
+  { "inspector": true, "target_id": 3, "frozen_frustum": true, "wait": 4, "capture": "controls" },
+  { "key": 27 },
+  {
+    "screen": "playing",
+    "wait": 4,
+    "inspector": false,
+    "frozen": true,
+    "shadow_probe": true,
+    "target_id": 3,
+    "capture": "readouts"
+  },
+  { "key": 1073741884 },
+  { "inspector": true, "wait": 4, "click": [827, 181] },
+  { "inspector": false, "target_id": 3, "key": 110 },
+  { "wait": 2, "frozen": false, "target_id": 3 }
+]

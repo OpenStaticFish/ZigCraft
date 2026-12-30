@@ -6,14 +6,18 @@ on:
     paths:
       - "assets/**"
       - "docs/assets/budget.json"
-      - "scripts/check_asset_budget.sh"
+      - "tools/xtask/src/assets.rs"
+      - "crates/assets/**"
+      - ".github/actions/setup-rust/**"
       - ".github/workflows/asset-budget.yml"
   push:
     branches: [dev]
     paths:
       - "assets/**"
       - "docs/assets/budget.json"
-      - "scripts/check_asset_budget.sh"
+      - "tools/xtask/src/assets.rs"
+      - "crates/assets/**"
+      - ".github/actions/setup-rust/**"
       - ".github/workflows/asset-budget.yml"
   workflow_dispatch:
 
@@ -26,17 +30,22 @@ jobs:
     permissions:
       contents: read
     runs-on: celesto-micro
-    timeout-minutes: 10
+    timeout-minutes: 35
     steps:
-      - name: Install Ruby for asset checks
-        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends ruby
-
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
 
-      - name: Fetch dev baseline
-        run: git fetch --no-tags --depth=1 origin dev
+      - uses: ./.github/actions/setup-rust
 
-      - name: Check asset budgets
-        run: bash scripts/check_asset_budget.sh --base-ref origin/dev --budget-file docs/assets/budget.json
+      - name: Compare all assets with the base tree
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before || 'origin/dev' }}
+        run: |
+          set -euo pipefail
+          if [[ "$BASE" =~ ^0+$ ]]; then
+            BASE=origin/dev
+          elif ! git cat-file -e "$BASE^{commit}"; then
+            git fetch --no-tags --depth=1 origin "$BASE"
+          fi
+          devenv shell --profile unit -- cargo xtask assets check --all --base-ref "$BASE" --budget-file docs/assets/budget.json

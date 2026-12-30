@@ -35,6 +35,7 @@ jobs:
           sparse-checkout: |
             scripts
             .github/workflows
+            .github/actions/check-vulkan-log
 
       - name: Verify required gates against representative job results
         run: ruby scripts/test_build_gates.rb

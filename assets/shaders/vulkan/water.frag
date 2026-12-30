@@ -20,7 +20,7 @@ layout(set = 0, binding = 0) uniform GlobalUniforms {
     vec4 sun_dir;
     vec4 sun_color;
     vec4 fog_color;
-    vec4 reserved0;
+    vec4 water_projection; // xy = near/far, z = standard planar projection
     vec4 params;
     vec4 lighting;
     vec4 render_flags;
@@ -143,7 +143,10 @@ void main() {
     fresnel = clamp(fresnel * 0.55, 0.01, 0.28);
 
     vec2 screenUV = vClipPos.xy / vClipPos.w * 0.5 + 0.5;
-    screenUV.y = 1.0 - screenUV.y;
+    // vClipPos already includes the Vulkan Y inversion. A planar view mirrors
+    // the geometry, so its lookup and the depth lookup share the same UV.
+    bool planar = global.water_projection.z > 0.5;
+    if (!planar) screenUV.y = 1.0 - screenUV.y;
 
     vec3 R = reflect(-V, N);
     vec2 envUV = SampleSphericalMap(R);
@@ -154,7 +157,8 @@ void main() {
     vec3 reflectionColor = texture(uReflection, reflectUV).rgb;
 
     float scene_depth_raw = texture(uSceneDepth, screenUV).r;
-    float scene_depth_linear = linearizeDepthReverseZ(scene_depth_raw, 0.5, 10000.0);
+    vec2 planes = planar ? global.water_projection.xy : vec2(0.5, 10000.0);
+    float scene_depth_linear = linearizeDepthReverseZ(scene_depth_raw, planes.x, planes.y);
     float surface_depth = -vViewDepth;
     float water_depth = scene_depth_linear - surface_depth;
     water_depth = max(water_depth, 0.0);

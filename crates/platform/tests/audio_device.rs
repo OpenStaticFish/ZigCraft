@@ -1,0 +1,31 @@
+//! This test has its own process, so its SDL driver selection cannot
+//! interfere with other tests or open a physical audio output.
+use glam::Vec3;
+use sdl3::hint::{Hint, set_with_priority};
+use zc_platform::audio::Audio;
+
+#[test]
+fn missing_device_falls_back_and_dummy_output_can_reopen() -> anyhow::Result<()> {
+    let sdl = sdl3::init()?;
+    for (driver, enabled) in [
+        ("zigcraft-unavailable", false),
+        ("dummy", true),
+        ("dummy", true),
+        ("zigcraft-unavailable", false),
+    ] {
+        assert!(set_with_priority(
+            "SDL_AUDIO_DRIVER",
+            driver,
+            &Hint::Override
+        ));
+        let mut audio = Audio::new(&sdl, true);
+        assert_eq!(audio.enabled(), enabled, "driver {driver}");
+        audio.impact(Vec3::ZERO, 1.);
+        assert_eq!(audio.mixer.active(), usize::from(enabled));
+        audio.update();
+        assert_eq!(audio.enabled(), enabled);
+        audio.stop_all();
+        assert_eq!(audio.mixer.active(), 0);
+    }
+    Ok(())
+}

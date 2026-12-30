@@ -1,68 +1,29 @@
 ---
 name: headless-graphics-verification
-description: Verify ZigCraft graphics changes without visible windows. Use after changing Vulkan, RHI, shaders, render passes, swapchain/headless code, screenshots, benchmark code, or graphics settings.
+description: Verify ZigCraft Vulkan, shaders, render passes, graphics settings, UI, screenshots, swapchain and offscreen work.
 ---
 
-## Role
+## Local checks
 
-You verify graphics-related changes safely in the background using offscreen rendering.
+Use devenv and bound every launch with a timeout. Keep all tests off the user's desktop. Offscreen tests need a Vulkan device. The presentation test launches and tears down its own private Weston compositor.
 
-## Hard Rules
-
-- Always wrap commands in `devenv shell`.
-- Always set Bash tool timeouts for every run command.
-- Use `-Dskip-present` for any command that launches the game unless the user explicitly requests a visible window.
-- Run `zig build test` for shader validation after shader or graphics code changes.
-- Prefer small, bounded runtime checks over interactive runs.
-
-## Standard Verification Sequence
-
-Format changed Zig files:
-
-```bash
-devenv shell zig fmt <changed-zig-files>
+```sh
+devenv shell --profile unit -- cargo xtask check --all-features
+devenv shell --profile unit -- cargo xtask shaders check
+devenv shell --profile graphics -- cargo build --locked --release
+timeout 1200s devenv shell --profile graphics -- cargo xtask graphics all --rmlui --output screenshots/hardware
+timeout 1200s devenv shell --profile graphics -- bash -c 'VK_DRIVER_FILES="$ZIGCRAFT_LAVAPIPE_ICD" LP_NUM_THREADS=6 cargo xtask graphics all --rmlui --output screenshots/software'
 ```
 
-Recommended Bash timeout: `120000` ms.
+The graphics shell supplies validation layers. Check the game device log and the validation summary. Pin `VK_DRIVER_FILES` to a specific hardware ICD when comparing devices or timing runs. A clean Weston exit alone does not verify its client.
 
-Build offscreen graphics mode:
+## Focused verification
 
-```bash
-devenv shell zig build -Dskip-present
-```
+- `graphics smoke` captures each generator. `graphics robustness` probes the device feature.
+- `graphics integration` includes Vulkan readback, shader and lifecycle checks, the two-process saved edit, dynamic actors and scripted wind changes. Select `graphics actors` or `graphics weather` to run one recording.
+- `graphics ui --rmlui` runs the menu, keyboard and inspector recordings. `graphics dpi --rmlui` repeats the menu recordings at 1080p and 1440p with scaled pointer positions.
+- `graphics presentation` tests the real SDL surface, swapchain, resize and a short game launch. Use `--compositor pixman` for software rasterization.
+- For edited GLSL, run `cargo xtask shaders check`. Review unexpected changes before running `cargo xtask shaders update`. Shader compilation and reflection use Cargo's build output.
+- Use the screenshot skill for channel comparisons and the benchmark skill for timing checks. Run timing comparisons sequentially without competing builds.
 
-Recommended Bash timeout: `120000` ms.
-
-Run unit tests and shader validation:
-
-```bash
-devenv shell zig build test
-```
-
-Recommended Bash timeout: `120000` ms.
-
-Run a bounded offscreen world-load check:
-
-```bash
-devenv shell zig build run -Dskip-present -Dauto-world=normal -Dstartup-diagnostic-seconds=5
-```
-
-Recommended Bash timeout: `30000` ms.
-
-Run a quick offscreen benchmark if performance may be affected:
-
-```bash
-devenv shell zig build benchmark -Dbenchmark-duration=5 -Dbenchmark-output=zig-out/benchmark-smoke.json
-```
-
-Recommended Bash timeout: `60000` ms.
-
-## When To Use More Checks
-
-- Screenshot/rendering changes: use the `headless-screenshot` skill.
-- Performance changes: use the `headless-benchmark` skill.
-- Crash/hang reports: use the `headless-crash-test` skill.
-
-## Reporting
-
-Report the exact commands, pass/fail status, timeouts, and output artifact paths.
+Report suite counts, device, validation errors, capture paths, timeouts, skips and untested paths. Check the child process status in every case.

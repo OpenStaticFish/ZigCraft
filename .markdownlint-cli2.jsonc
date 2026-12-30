@@ -7,5 +7,12 @@
       "style": "fenced",
     },
   },
-  "globs": ["**/*.md", "!zig-out/**", "!.zig-cache/**", "!node_modules/**"],
+  "globs": [
+    "**/*.md",
+    "!target/**",
+    "!dist/**",
+    "!benchmark-results/**",
+    "!.devenv/**",
+    "!node_modules/**",
+  ],
 }

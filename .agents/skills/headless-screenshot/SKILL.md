@@ -1,53 +1,26 @@
 ---
 name: headless-screenshot
-description: Capture ZigCraft screenshots or visual regression evidence using offscreen/headless rendering. Use whenever asked to take screenshots, inspect visuals, validate rendering, or capture a scene without popping up a window.
+description: Capture offscreen PNG screenshots, inspect menus or terrain and compare lighting channels in ZigCraft.
 ---
 
-## Role
+## Capture
 
-You capture visual output from ZigCraft without opening a visible game window.
+Use the graphics devenv shell with an outer timeout. The capture tool creates temporary game data and forces `--skip-present`. Keep images under `screenshots/` or the user's chosen output. Use the same seed, world, settings, driver, camera and frame for comparisons.
 
-## Hard Rules
-
-- Always wrap commands in `devenv shell`.
-- Always set a Bash tool timeout. Screenshot commands can hang if rendering or world loading stalls.
-- Always include `-Dskip-present` unless the user explicitly requests a visible capture.
-- Use deterministic launch flags where possible (`-Dauto-world=normal`, `-Dshadow-test-scene`, or other existing scenario flags).
-- Write screenshots under `screenshots/` or another explicit user-provided path.
-
-## Commands
-
-General world screenshot:
-
-```bash
-devenv shell zig build run -Dskip-present -Dauto-world=normal -Dscreenshot-path=screenshots/headless-capture.png -Dscreenshot-frame=120
+```sh
+timeout 600s devenv shell --profile graphics -- cargo xtask capture --validation --output screenshots/world.png -- --auto-world normal --seed 12345 --preset medium --settle --screenshot-frame 60
+timeout 600s devenv shell --profile graphics -- cargo xtask capture --validation --output screenshots/water.png -- --scene water --debug-shader 0 --screenshot-frame 60
+timeout 1800s devenv shell --profile graphics -- cargo xtask capture --matrix lighting --output screenshots/current --validation
 ```
 
-Recommended Bash timeout: `90000` ms.
+Arguments after the separate `--` go to the game. Omit world selection to capture the home screen. Use `--no-hud` to hide the hand and overlays. To compare a full matrix add `--reference screenshots/reference` before the game arguments.
 
-Delayed capture after world load:
+## Verify
 
-```bash
-devenv shell zig build run -Dskip-present -Dauto-world=normal -Dscreenshot-path=screenshots/headless-capture.png -Dscreenshot-frame=180 -Dscreenshot-delay-seconds=3
+Inspect the image, including dimensions, geometry, camera, textures, lighting and UI. Confirm the process exited successfully and the file came from this run. For two images, use the following display-independent command.
+
+```sh
+devenv shell --profile unit -- cargo xtask diff screenshots/before.png screenshots/after.png --image screenshots/difference.png
 ```
 
-Recommended Bash timeout: `120000` ms.
-
-Shadow test scene capture:
-
-```bash
-devenv shell zig build run -Dskip-present -Dshadow-test-scene -Dscreenshot-path=screenshots/shadow-test.png -Dscreenshot-frame=180
-```
-
-Recommended Bash timeout: `120000` ms.
-
-## Verification
-
-After capture:
-- Confirm the command exited successfully.
-- Confirm the screenshot file exists.
-- If useful, inspect image dimensions or attach/read the image with the Read tool.
-
-## Reporting
-
-Report the screenshot path and any warnings that could affect visual validity.
+The matrix emits per-channel errors and difference images when a reference is supplied. Keep standard and reference projection captures separate. Include paths, settings, driver and actual discrepancies in the result.

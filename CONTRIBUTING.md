@@ -18,72 +18,35 @@ Thank you for your interest in contributing to ZigCraft! This is primarily a sol
 
 ## Quick Start
 
-### Prerequisites
-- Nix package manager (installed via [NixOS](https://nixos.org/) or [Determinate Nix Installer](https://github.com/DeterminateSystems/nix-installer)) — required by devenv
-- [devenv](https://devenv.sh/getting-started/) (`nix profile add nixpkgs#devenv`)
-- [direnv](https://direnv.net/) (optional; auto-activates the shell on `cd`)
-- Git
+Clone the repository, install [devenv](https://devenv.sh/) and use the
+checked-in Rust toolchain. The game needs an SDL3-compatible display and
+a [compatible Vulkan driver](crates/renderer/README.md). CPU tests run
+without a display or a device.
 
-### First-Time Setup
-```bash
-# Clone repository
-git clone https://github.com/OpenStaticFish/ZigCraft.git
-cd ZigCraft
-
-# Enter dev environment
+```sh
 devenv shell
-
-# Build and run tests
-zig build test
+cargo xtask doctor --rmlui
+cargo build --locked
+cargo xtask check --all-features
 ```
 
----
+To enable the local pre-push checks, run `./scripts/setup-hooks.sh` once
+from the checkout. It configures Git to use the repository's hook directory.
 
 ## Development Environment
 
-The project uses devenv (Nix-based) for reproducible builds. All commands must be run with `devenv shell`.
+From the development shell, `cargo run --locked` launches the default game.
+Use `--release` for profiling and interactive performance checks. The optional
+RmlUi frontend uses `cargo run --locked --features rmlui -- --ui rmlui`.
+Use `cargo check --locked --workspace --all-targets` for a fast compilation
+check. The workspace lockfile is checked in. Keep dependency updates focused.
 
-### Build & Run
-```bash
-# Build
-devenv shell zig build
-
-# Run
-devenv shell zig build run
-
-# Release build (optimized)
-devenv shell zig build -Doptimize=ReleaseFast
-
-# Clean build artifacts
-rm -rf zig-out/ .zig-cache/
-```
-
-### Testing
-```bash
-# Run all unit tests (also validates Vulkan shaders)
-devenv shell zig build test
-
-# Run a specific test
-devenv shell zig build test -- --test-filter "Vec3 addition"
-
-# Integration test (window init smoke test)
-devenv shell zig build test-integration
-```
-
-### Linting & Formatting
-```bash
-# Format code
-devenv shell zig fmt src/
-
-# Fast type-check (no full compilation)
-devenv shell zig build check
-```
-
-### Asset Processing
-```bash
-# Process PBR textures (Standardize 4k sources to 512px PNGs)
-./scripts/process_textures.sh assets/textures/<pack_name> 512
-```
+`cargo xtask check --cpu-only` exercises the Rust simulation and tools.
+`cargo xtask check --all-features` includes native integrations. Both
+check formatting, dependency boundaries, tests, Clippy and deterministic
+mutations. The [command reference](docs/commands.md) explains the other
+local workflows and runtime flags. See [Rust CI and test guardrails](docs/ci-test-guardrails.md)
+for the hosted jobs and how to reproduce them.
 
 ---
 
@@ -144,10 +107,10 @@ Follow the coding conventions in [Code Style](#code-style) below. The [AGENTS.md
 
 ```bash
 # Format your code before committing
-devenv shell zig fmt src/
+devenv shell -- cargo fmt --all
 
 # Run tests
-devenv shell zig build test
+devenv shell -- cargo xtask check --all-features
 ```
 
 ### 3. Commit Changes
@@ -187,7 +150,8 @@ git push origin feature/your-feature-name
 
 ### 5. Review & Merge
 
-- Wait for CI checks to pass: `build`, `unit-test`, `integration-test`, `opencode`
+- Wait for the `build` and `unit-test` gates and required OpenCode review.
+  The `unit-test` gate includes `integration-test` when graphics checks apply.
 - Address review feedback
 - Once approved, merge using **Squash and merge**
 - Delete your branch after merging
@@ -229,106 +193,67 @@ Each template includes:
 
 ## Code Style
 
-### Naming Conventions
-- **Types/Structs/Enums**: `PascalCase` (`RenderSystem`, `BufferHandle`)
-- **Functions/Variables**: `snake_case` (`init_renderer`, `mesh_queue`)
-- **Constants/Globals**: `SCREAMING_SNAKE_CASE` (`MAX_CHUNKS`)
-- **Files**: `snake_case.zig`
-
-### Import Order
-```zig
-// 1. Standard library
-const std = @import("std");
-const Allocator = std.mem.Allocator;
-
-// 2. C imports (always via c.zig)
-const c = @import("../c.zig").c;
-
-// 3. Project modules by package name
-const Vec3 = @import("engine-math").Vec3;
-const log = @import("engine-core").log;
-```
-
-### Memory Management
-- Functions allocating heap memory MUST accept `std.mem.Allocator`
-- Use `defer`/`errdefer` for cleanup immediately after allocation
-- Prefer `std.ArrayListUnmanaged` in structs that store the allocator elsewhere
-
-### Error Handling
-- Propagate errors with `try`; define subsystem-specific error sets
-- Log errors: `log.log.err("msg: {}", .{err})`
-- Use `//!` for module-level docs, `///` for public API docs
-
-For full coding guidelines, see [AGENTS.md](AGENTS.md) (internal AI agent reference, contains detailed conventions).
-
----
+- Use Rust 2024, rustfmt, descriptive module names and focused public APIs.
+  Public types use `PascalCase`, modules, files and functions use `snake_case`,
+  and constants use `SCREAMING_SNAKE_CASE`.
+- Keep platform, UI and graphics dependencies out of the simulation.
+  Run `cargo xtask check --boundaries` after changing a dependency.
+- Represent ownership with Rust types. Pass immutable snapshots to workers,
+  cancel obsolete work, and validate revisions before publishing results.
+  Keep SDL and Vulkan on the owning thread.
+- Handle recoverable errors explicitly. Add context at application and file
+  boundaries. Keep unsafe code confined to necessary native interfaces and
+  document the safety invariant at each operation.
+- Use `//!` for module documentation and `///` for public APIs. Include
+  units and coordinate spaces where they affect correctness.
 
 ## Testing
 
-### Before Committing
-```bash
-# Format code
-devenv shell zig fmt src/
+Unit tests live next to the implementation. Integration tests under
+`crates/<name>/tests` use public interfaces. Recordings for UI interactions,
+weather and editing are in [tests/replays](tests/replays/). Include the
+smallest regression test that exercises the observed failure.
 
-# Run all tests
-devenv shell zig build test
+```sh
+cargo fmt --all
+cargo test --locked -p zc-game movement
+cargo xtask check --all-features
+cargo xtask graphics all --rmlui
+cargo xtask graphics dpi --rmlui
 ```
 
-### Test Coverage
-- Add unit tests for new utility, math, or worldgen logic
-- Use descriptive test names: `test "Vec3 normalize"`
-- Test error paths and edge cases
-
-### Graphics Testing
-For rendering changes:
-- Run the app and verify visually
-- Test multiple graphics presets (LOW, MEDIUM, HIGH, ULTRA)
-- Check for regressions in shadows, lighting, fog
-
----
+The graphics runs require a Vulkan driver and validation layers. They use
+temporary data and bounded runs. For rendering changes review the
+[lighting captures](docs/lighting-phase0-baselines.md) and relevant quality
+presets. For performance changes use a quiet machine and the
+[benchmark protocol](docs/benchmarks/README.md).
 
 ## Common Tasks
 
-### Adding a New Block Type
-1. Add entry to `BlockType` enum in `modules/world-core/src/block.zig`
-2. Register properties (`isSolid`, `isTransparent`, `getLightEmission`, `getColor`)
-3. Add textures to `modules/engine-graphics/src/texture_atlas.zig`
-4. Standardize PBR textures: `./scripts/process_textures.sh`
-5. Update `modules/world-meshing/src/chunk_mesh.zig` for special face/transparency logic
+### Adding a block
 
-Keep the block catalog under the current `u8` capacity policy documented in [`docs/roadmap/block-id-capacity.md`](docs/roadmap/block-id-capacity.md). Open or update a follow-up issue before adding large block families that would push the catalog toward the documented threshold.
+1. Append a stable ID and definition in [block.rs](crates/voxel/src/block.rs).
+   Keep the [capacity policy](docs/roadmap/block-id-capacity.md) in mind.
+2. Define collision, opacity, emission, render pass, face textures and shape.
+   Extend the [mesher](crates/meshing/src/) if a shape needs custom geometry.
+3. Add attributed textures. Preview with `cargo xtask assets process <pack>
+   512 --dry-run`, then write the maps and check budgets and notices.
+4. Test saved IDs, light, collision, mesh seams and inventory presentation.
 
-### Modifying Shaders
-1. GLSL sources in `assets/shaders/` (Vulkan shaders in `vulkan/` subdirectory)
-2. Vulkan SPIR-V validated during `zig build test` via `glslangValidator`
-3. Uniform names must match exactly between shader source and RHI backends
+### Working on shaders
 
-### Adding Unit Tests
-Add tests to `src/tests.zig` using `std.testing` assertions:
-- `expectEqual` - exact value comparison
-- `expectApproxEqAbs` - floating point comparison
-- `expect` - boolean/boolean expressions
+Edit [GLSL](assets/shaders/README.md) and update the corresponding Rust
+layouts, descriptors and pipeline state together. Check size and reflection
+with `cargo xtask shaders check`. Review any budget change explicitly.
+Use a recording test for pass order and a device test for the pixel result.
 
----
+### Adding a simulation system
 
-## Project Structure
-
-```
-modules/
-  engine-*          # Engine packages for core, graphics, RHI, math, input, UI, ECS, audio
-  world-core/       # Blocks, chunks, coordinates, and light packing
-  world-worldgen/   # Terrain generation, biomes, caves, decorations, generator registry
-  world-meshing/    # Chunk storage, chunk mesh generation, GPU block buffers
-  world-runtime/    # World facade, streamer, renderer, mutation, GPU meshing runtime
-  world-persistence/# Level data, region files, chunk serialization, save manager
-src/
-  game/             # Application logic, state, menus
-  c.zig             # Central C interop (@cImport)
-  main.zig          # Entry point
-  tests.zig         # Unit test suite
-libs/               # Local dependencies (zig-math, zig-noise)
-assets/shaders/     # GLSL shaders (vulkan/ contains SPIR-V)
-```
+Follow the [environment example](crates/environment/README.md). Advance
+game rules on fixed ticks, identify their inputs, then expose a snapshot to
+the client. Test the rules on the CPU before adding a renderer or a menu
+control. Use the [workspace map](README.md#engine-layout) to find the owner
+of a particular dependency.
 
 ---
 

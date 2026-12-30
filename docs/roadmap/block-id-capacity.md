@@ -4,9 +4,10 @@ Issue: [#621](https://github.com/OpenStaticFish/ZigCraft/issues/621), part of [#
 
 ## Current Capacity
 
-`BlockType` is currently stored as `enum(u8)` in `modules/world-core/src/block.zig`, and `MAX_BLOCK_TYPES` is `256` in `modules/world-core/src/chunk_constants.zig`.
-
-The current block catalog defines 79 concrete block IDs, `0` through `78`, leaving 177 IDs before the `u8` ceiling. The enum also has a flexible `_` tag, so new block IDs can continue to be added without changing the representation while the catalog remains under 256 entries.
+[BlockId](../../crates/voxel/src/block.rs) wraps a single `u8`. The catalog
+defines 79 concrete IDs from 0 through 78. The remaining 177 byte values
+round-trip losslessly through the storage codec and use fallback definitions
+until registered. Existing numeric IDs must stay stable.
 
 ## Policy
 

@@ -1,58 +1,113 @@
-# Player UI Architecture
+# Player interface
 
-ZigCraft uses three deliberately separate UI layers:
+Both menu frontends render a snapshot of the same Rust state machine.
+`zc_client::menu::Menu` owns the active screen, world catalog, creation
+wizard, modal state and editable preferences. The host handles transitions
+that need a session change, file writes or a platform operation. The menu
+cannot create a graphics device or mutate a live world directly.
 
-- **RmlUi** is the opt-in player-facing layout and widget system. It is enabled
-  with `-Drmlui=true` and owns the complete player menu flow.
-- **`engine-ui` / `UIRenderer`** remains the render abstraction. RmlUi submits
-  indexed geometry, generated textures, and scissors through the existing RHI;
-  it does not own a Vulkan instance, device, swapchain, or command buffer.
-- **Dear ImGui** remains developer-only UI for diagnostics and tooling.
+## Frontends
 
-## Dependency boundary
+- The default uses egui. Layout and widgets are in
+  [menu/immediate.rs](../crates/client/src/menu/immediate.rs).
+- Use `cargo run --locked --features rmlui -- --ui rmlui` for the retained
+  frontend. The [RmlUi documents](../assets/ui/rmlui/) and stylesheet
+  supply the layout. `zc-rmlui` owns the documents, listeners, generated
+  textures, geometry and input translation. The C++ bridge in
+  [libs/rmlui_bridge](../libs/rmlui_bridge/) is limited to library interop.
+  The default build leaves the native bridge out. Requesting RmlUi without
+  the feature produces a startup error with the build flag.
+- The HUD, inventory, map and save warnings are shared. The feature-gated
+  Dear ImGui inspector provides the full developer panels. Without it,
+  the [egui inspector](../crates/client/src/interface/basic.rs) provides
+  the original F3 controls. Both use the same [spatial measurements](../crates/client/src/hud/spatial.rs)
+  for the shadow probe, frozen frustum and LPV slice.
 
-RmlUi 6.2 is pinned in `devenv.nix`. `libs/rmlui_bridge` contains the only C++
-integration code and exposes a narrow C ABI to Zig. Feature-off builds do not
-link the bridge or allocate the retained-geometry Vulkan buffers and pipelines.
+The [interface](../crates/client/src/interface.rs) routes SDL input to the
+active screen, releases held game inputs on transitions and manages cursor
+capture and text input. UI libraries emit geometry, texture changes and clip
+rectangles through the renderer. UI draws use the display resolution even
+when the 3D scene is scaled.
 
-## Lifetime and input
+## World controls
 
-`UISystemManager` owns a heap-stable `RmlUi` backend. Screens own documents and
-event listeners, while the backend owns compiled geometry and generated texture
-handles until RmlUi releases them. Raw SDL events carry an explicit callback
-context; when an active Rml document consumes an event, game input does not see
-the same event.
+The passive HUD accepts no keyboard, pointer or clipboard events. It
+shows slot numbers, stack counts and active creative and flight modes.
+F2 includes position, chunk queues, time of day, sunlight and region
+role. F5 reports the selected block, neighboring face, both light samples,
+tile indices and pack. These readouts work without the ImGui feature.
 
-## Player menu flow
+F4 shows frame time, the latest completed GPU pass times, visible and
+culled terrain, streaming queues and live graphics resources. J shows the
+generator and seed, chunk states, region, radius and CPU budget. Generation
+and mesh queues include their assigned jobs. A chunk with several visible
+mesh parts counts once. F3 opens the inspector and releases the pointer.
+F3 or Escape returns to play.
 
-With `-Drmlui=true`, normal menu startup and menu screenshot startup use
-`RmlHomeScreen`. It retains the deterministic world preview and provides World
-Library, Resource Packs, Sky & Lighting, Settings, and Exit actions. World
-Library is the entry point for loading saves and opening the three-step Details,
-Terrain, and Review creation wizard. If RmlUi fails to initialize, startup falls
-back to the immediate-mode home screen with the same navigation model.
+Inventory clicks carry a slot by index. The item stays in that slot until
+the player places it, so closing the inventory or losing focus is safe.
+Placing on an occupied slot carries its previous contents. Clicking outside
+cancels and dragging performs a single swap. The time presets share the
+same clock fractions as the inspector and preserve the frozen-sun setting.
 
-World Library, Create World, Settings, Resource Packs, Sky & Lighting, Pause,
-and their modals use documents in `assets/ui/rmlui/` and the shared
-`menu.rcss` design system. `rml_page.zig` owns common document and action
-lifecycle, while `rml_markup.zig` safely builds escaped dynamic document
-fragments. The immediate-mode implementations remain as the `-Drmlui=false`
-fallback.
+Opening inventory or the map holds the player in place. Wind, actors and
+the clock keep their fixed updates. N freezes or resumes the sun and F12
+switches creative mode on either screen. Opening the map with M from the
+inventory returns to the inventory on close. The pause menu suspends play.
 
-`ScreenManager.drawBackgroundFor` finds the nearest background provider below a
-menu without redrawing intermediate pages. Home provides the deterministic
-world preview and Pause provides the active world, keeping nested pages visually
-continuous beneath the shared 75% black tint.
+The map draws the grid, coordinate labels, player and scale bar in the
+current view even during texture generation. The grid and scale use power-of-two
+block intervals, with the origin fixed at world coordinates (0, 0).
+Keyboard pan, zoom and recenter ease to a destination. The worker renders
+that destination while the UI reprojects the previous texture. Dragging
+and cursor-anchored wheel zoom update the displayed view immediately.
 
-## Migration sequence
+## Changing a menu
 
-1. Validate every migrated menu at supported window sizes on windowed Vulkan.
-2. Capture each migrated menu offscreen and inspect the screenshots manually.
-3. Move inventory and HUD components that benefit from responsive layout.
-4. Remove superseded fallback presentation code only after RmlUi becomes the
-   default build mode.
-5. Keep specialized low-level overlays and ImGui diagnostics separate.
+1. Add a typed page action and its state transition. Validate that the
+   current page and any active modal permit the action. For preferences,
+   bind the control to the draft and apply it through the host.
+2. Supply the same action in both layouts. Escape external text when
+   composing document markup. Include keyboard and controller focus order.
+3. Check the CPU transition test and add a recording under
+   [tests/replays](../tests/replays/). Assert the resulting screen, settings
+   or saved state as well as capturing the change.
+4. Run the two local suites below. Review the captured pages for clipping,
+   alignment, text contrast and hit targets at each scale.
 
-Each migrated screen must support mouse, keyboard/controller focus, resize and
-HiDPI, and clean document teardown. Inspect captures at 1280x720, 1920x1080,
-and a high-DPI resolution.
+```sh
+cargo xtask graphics ui --rmlui --output screenshots/ui
+cargo xtask graphics ui --no-default-features --output screenshots/basic-ui
+cargo xtask graphics dpi --rmlui --output screenshots/dpi
+cargo xtask graphics dpi --no-default-features --output screenshots/basic-dpi
+```
+
+The recordings use temporary game data. They cover the world library,
+creating a world, settings, opening inventory and map, pause and returning to
+the title. Both [egui](../tests/replays/menu.json) and
+[RmlUi](../tests/replays/menu-rmlui.json) rename the selected world, reopen
+it with the original seed, cancel deletion and finally confirm removal.
+The recordings check the selected name, open dialog and entry count at
+each transition. The [probe recording](../tests/replays/probe.json)
+descends until the ground is within reach, toggles F6 and checks the target
+and [shadow probe](lighting-architecture.md#shadow-diagnostics) state. The
+[egui inspector recording](../tests/replays/basic-inspector.json)
+checks both ways to close F3. It changes the clock, probe, LPV, slice and
+frustum with the mouse and confirms the targeted grass block stays intact.
+The DPI checks replay the menus and, when selected, the egui inspector at
+1920×1080 and 2560×1440.
+
+`cargo xtask graphics presentation` creates a private Weston compositor.
+It tests swapchain resizing and VSync, launches the game with SDL dummy
+sound, then presents the keyboard journey with a missing audio driver.
+Ordinary `--ui-replay` runs offscreen. Add `--window` to use the swapchain
+or `--window --skip-present` to create an SDL window and render offscreen.
+All three modes use a fresh temporary library.
+
+## Closing a world
+
+The host asks the current session to save pending edits before returning to
+the title, opening another world or closing the window. A failed close in
+interactive play leaves the world locked and shows a warning in the pause
+screen. Fix the storage problem and close again to retry. Scripted sessions
+report an error to the invoking process if their final save fails.

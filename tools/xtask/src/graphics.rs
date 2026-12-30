@@ -1,0 +1,481 @@
+//! Local graphics tests. Offscreen runs need only a Vulkan device. Presentation
+//! gets a private, short-lived compositor and separate temporary game data.
+use anyhow::{Context, Result, ensure};
+use clap::ValueEnum;
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::{Child, Command},
+    time::{Duration, Instant},
+};
+use tempfile::TempDir;
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum Suite {
+    /// Bounded startup for every world, with validation enabled.
+    Smoke,
+    /// GPU render tests plus an actual saved edit in two processes.
+    Integration,
+    /// Robust buffer-access probe. Reports unsupported drivers separately.
+    Robustness,
+    /// Input recordings for menus, inventory, the map and developer panels.
+    Ui,
+    /// Repeat pointer recordings at 1080p and 1440p with scaled controls.
+    Dpi,
+    /// Verify the day clock, cloud movement and weather-driven sky on the GPU.
+    Weather,
+    /// Restore dynamic entities and check physics, tint and visibility.
+    Actors,
+    /// Real SDL window, VSync and swapchain recreation on private Weston.
+    Presentation,
+    /// Run the complete graphics suite including private presentation.
+    All,
+}
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum Compositing {
+    Auto,
+    Gl,
+    Pixman,
+}
+
+#[derive(clap::Args)]
+pub struct Args {
+    #[arg(value_enum)]
+    suite: Suite,
+    /// Test optimized binaries.
+    #[arg(long)]
+    release: bool,
+    #[command(flatten)]
+    features: super::binary::Features,
+    /// Pick the private Weston renderer. Auto selects pixman for Lavapipe.
+    #[arg(long, value_enum, default_value = "auto")]
+    compositor: Compositing,
+    #[arg(long, default_value = "screenshots/graphics")]
+    output: PathBuf,
+}
+
+const SOCKET: &str = "zigcraft-private";
+struct Weston {
+    runtime: TempDir,
+    child: Child,
+}
+impl Weston {
+    fn launch(mode: Compositing, out: &Path) -> Result<Self> {
+        let runtime = tempfile::tempdir()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(runtime.path(), fs::Permissions::from_mode(0o700))?;
+        }
+        let driver = env::var("VK_DRIVER_FILES")
+            .or_else(|_| env::var("VK_ICD_FILENAMES"))
+            .unwrap_or_default();
+        let cpu = driver.contains("lvp") || driver.contains("lavapipe");
+        let renderer = match mode {
+            Compositing::Auto if cpu => "pixman",
+            Compositing::Gl | Compositing::Auto => "gl",
+            Compositing::Pixman => "pixman",
+        };
+        let log = out.join("weston.log");
+        let child = Command::new("timeout")
+            .args([
+                "-k",
+                "5s",
+                "600s",
+                "weston",
+                "--backend=headless",
+                "--shell=kiosk",
+                "--no-config",
+                "--idle-time=0",
+                "--width=1280",
+                "--height=720",
+            ])
+            .arg(format!("--socket={SOCKET}"))
+            .arg(format!("--renderer={renderer}"))
+            .arg(format!("--log={}", log.display()))
+            .env_remove("DISPLAY")
+            .env_remove("WAYLAND_DISPLAY")
+            .env_remove("WAYLAND_SOCKET")
+            .env("XDG_RUNTIME_DIR", runtime.path())
+            .spawn()
+            .context("start headless Weston in the graphics shell")?;
+        let mut weston = Self { runtime, child };
+        let start = Instant::now();
+        while !weston.runtime.path().join(SOCKET).exists() {
+            ensure!(
+                weston.child.try_wait()?.is_none() && start.elapsed() < Duration::from_secs(15),
+                "Weston failed to start, see {}",
+                log.display()
+            );
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        Ok(weston)
+    }
+    fn configure<'a>(&self, cmd: &'a mut Command) -> &'a mut Command {
+        // The private compositor has no keyboard seat. Statically linked
+        // libdecor ignores SDL's allow-libdecor hint and may try to start
+        // GTK anyway. The graphics shell supplies a Cairo-only plugin path.
+        if let Some(dir) = env::var_os("ZIGCRAFT_HEADLESS_DECOR") {
+            cmd.env("LIBDECOR_PLUGIN_DIR", dir);
+        }
+        cmd.env_remove("DISPLAY")
+            .env_remove("WAYLAND_SOCKET")
+            .env("WAYLAND_DISPLAY", SOCKET)
+            .env("SDL_VIDEO_DRIVER", "wayland")
+            .env("SDL_VIDEO_WAYLAND_ALLOW_LIBDECOR", "0")
+            .env("ZIGCRAFT_PRIVATE_COMPOSITOR", "1")
+            .env("XDG_RUNTIME_DIR", self.runtime.path())
+    }
+}
+impl Drop for Weston {
+    fn drop(&mut self) {
+        if self.child.try_wait().ok().flatten().is_none() {
+            // GNU timeout forwards SIGTERM to the private compositor group.
+            let _ = Command::new("kill")
+                .arg("-TERM")
+                .arg(self.child.id().to_string())
+                .status();
+        }
+        let _ = self.child.wait();
+    }
+}
+
+fn isolate(cmd: &mut Command) -> &mut Command {
+    cmd.env_remove("ZIGCRAFT_SAVE_DIR")
+        .env_remove("ZIGCRAFT_SMOKE_FRAMES")
+        .env_remove("ZIGCRAFT_UI")
+        .env_remove("ZIGCRAFT_DATA_DIR")
+        .env("SDL_AUDIO_DRIVER", "dummy")
+        .env("VK_LAYER_VALIDATE_SYNC", "1")
+}
+
+impl Args {
+    fn tests(&self, name: &str, filter: Option<&str>, weston: Option<&Weston>) -> Result<()> {
+        let mut cmd = Command::new("timeout");
+        isolate(&mut cmd)
+            .args(["-k", "10s", "450s"])
+            .arg(env!("CARGO"))
+            .args(["test", "--locked", "-p", "zc-vulkan", "--test", name]);
+        if self.release {
+            cmd.arg("--release");
+        }
+        if let Some(display) = weston {
+            display.configure(&mut cmd);
+        }
+        cmd.args(["--", "--ignored", "--nocapture", "--test-threads=1"]);
+        if let Some(test) = filter {
+            cmd.args(["--exact", test]);
+        }
+        // Check the child test itself. A clean compositor shutdown alone says
+        // nothing about whether a client initialized a swapchain successfully.
+        let result = cmd.output().with_context(|| format!("start {cmd:?}"))?;
+        let stdout = String::from_utf8_lossy(&result.stdout);
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        print!("{stdout}");
+        eprint!("{stderr}");
+        ensure!(
+            result.status.success()
+                && stdout.contains("test result: ok.")
+                && !stdout.contains("test result: ok. 0 passed"),
+            "GPU suite {name} did not pass"
+        );
+        Ok(())
+    }
+    fn smoke(&self, app: &Path, root: &Path) -> Result<()> {
+        for world in ["normal", "overworld-v2", "test", "flat"] {
+            let mut cmd = super::offscreen(app, root, true);
+            let log = root.join("flat-visibility.log");
+            if world == "flat" {
+                cmd.env("RUST_LOG", "info")
+                    .env("ZIGCRAFT_DIAGNOSE_REGION", "0,0,0,0")
+                    .arg("--log-file")
+                    .arg(&log);
+            }
+            super::run(
+                isolate(&mut cmd)
+                    .args([
+                        "--preset",
+                        "low",
+                        "--width",
+                        "960",
+                        "--height",
+                        "540",
+                        "--render-distance",
+                        "3",
+                        "--auto-world",
+                        world,
+                        "--settle",
+                        "--screenshot-frame",
+                        "12",
+                        "--screenshot-path",
+                    ])
+                    .arg(self.output.join(format!("smoke-{world}.png"))),
+            )?;
+            if world == "flat" {
+                let log = fs::read_to_string(log)?;
+                for label in ["DIAGNOSE_CHUNK (0,0)", "DIAGNOSE_VISIBILITY", "CPU_CULL"] {
+                    ensure!(log.contains(label), "flat smoke missing {label} diagnostic");
+                }
+            }
+        }
+        Ok(())
+    }
+    fn recording(
+        &self,
+        app: &Path,
+        root: &Path,
+        name: &str,
+        preset: &str,
+        checks: &[(&str, &str, bool)],
+    ) -> Result<()> {
+        let out = self.output.join(name);
+        fs::create_dir_all(&out)?;
+        super::run(
+            super::offscreen(app, root, true)
+                .args([
+                    "--preset",
+                    preset,
+                    "--auto-world",
+                    "flat",
+                    "--width",
+                    "960",
+                    "--height",
+                    "540",
+                    "--render-distance",
+                    "2",
+                    "--replay-output",
+                ])
+                .arg(&out)
+                .arg("--replay")
+                .arg(format!("tests/replays/{name}.json")),
+        )?;
+        for &(a, b, same) in checks {
+            let result = super::images::compare(
+                &out.join(format!("{a}.png")),
+                &out.join(format!("{b}.png")),
+                None,
+            )?;
+            let pixels = u64::from(result.width) * u64::from(result.height);
+            ensure!(
+                if same {
+                    result.differing_pixels == 0
+                } else {
+                    result.over_threshold > pixels / 100
+                },
+                "unexpected {name} image change {a} to {b} ({result:?})"
+            );
+        }
+        println!("Verified {} image pairs for {name}", checks.len());
+        Ok(())
+    }
+
+    fn ui(&self, app: &Path, root: &Path, scale: f32) -> Result<()> {
+        let width = (1280. * scale) as u32;
+        let height = (720. * scale) as u32;
+        for (name, options) in [
+            ("menu", &[][..]),
+            ("inspector", &["--auto-world", "normal"][..]),
+            ("basic-inspector", &["--auto-world", "flat"][..]),
+            ("probe", &["--auto-world", "flat"][..]),
+            ("menu-rmlui", &["--ui", "rmlui"][..]),
+            ("keyboard", &[][..]),
+            ("keyboard-rmlui", &["--ui", "rmlui"][..]),
+        ] {
+            if name == "basic-inspector" && !self.features.no_default_features {
+                continue;
+            }
+            if name.ends_with("-rmlui") && !self.features.rmlui {
+                continue;
+            }
+            let file = if name.starts_with("keyboard") {
+                "keyboard"
+            } else {
+                name
+            };
+            let mut recording = PathBuf::from(format!("tests/replays/{file}.json"));
+            let mut output = self.output.join(name);
+            if scale != 1. {
+                if !name.starts_with("menu") && name != "basic-inspector" {
+                    continue;
+                }
+                let mut data: Vec<serde_json::Value> =
+                    serde_json::from_slice(&fs::read(&recording)?)?;
+                for step in &mut data {
+                    for key in ["click", "pointer"] {
+                        if let Some(points) = step.get_mut(key).and_then(|p| p.as_array_mut()) {
+                            for p in points {
+                                *p = (p.as_f64().context("invalid pointer")? * f64::from(scale))
+                                    .into();
+                            }
+                        }
+                    }
+                }
+                recording = root.join(format!("{name}-{height}.json"));
+                fs::write(&recording, serde_json::to_vec(&data)?)?;
+                output = self.output.join(format!("{name}-{height}"));
+            }
+            let mut cmd = super::offscreen(app, root, true);
+            super::run(
+                isolate(&mut cmd)
+                    .args(["--preset", "medium", "--render-distance", "5"])
+                    .arg("--width")
+                    .arg(width.to_string())
+                    .arg("--height")
+                    .arg(height.to_string())
+                    .arg("--ui-scale")
+                    .arg(scale.to_string())
+                    .args(options)
+                    .arg("--ui-replay")
+                    .arg(recording)
+                    .arg("--replay-output")
+                    .arg(&output),
+            )?;
+            if name.starts_with("menu") {
+                for label in [
+                    "home",
+                    "settings",
+                    "world",
+                    "inventory",
+                    "map",
+                    "rename",
+                    "renamed",
+                    "reopened",
+                    "delete",
+                    "deleted",
+                ] {
+                    let path = output.join(format!("{label}.png"));
+                    ensure!(
+                        image::image_dimensions(&path)? == (width, height),
+                        "unexpected dimensions in {}",
+                        path.display()
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+    fn present(&self, app: &Path, root: &Path) -> Result<()> {
+        let display = Weston::launch(self.compositor, &self.output)?;
+        self.tests("presentation", None, Some(&display))?;
+        let mut cmd = Command::new("timeout");
+        display.configure(isolate(&mut cmd));
+        super::run(
+            cmd.args(["-k", "10s", "120s"])
+                .arg(app)
+                .args([
+                    "--defaults",
+                    "--auto-world",
+                    "flat",
+                    "--preset",
+                    "low",
+                    "--render-distance",
+                    "2",
+                    "--window-no-focus",
+                    "--frames",
+                    "40",
+                    "--validation",
+                    "--width",
+                    "800",
+                    "--height",
+                    "450",
+                    "--data-dir",
+                ])
+                .arg(root),
+        )?;
+        // Verify that an unavailable sound device still permits creating a
+        // world, pausing, resuming and closing the actual game. A normal
+        // offscreen replay skips SDL audio initialization entirely.
+        let log = root.join("missing-audio.log");
+        let mut cmd = Command::new("timeout");
+        display.configure(isolate(&mut cmd));
+        super::run(
+            cmd.env("SDL_AUDIO_DRIVER", "zigcraft-unavailable")
+                .env("RUST_LOG", "info")
+                .args(["-k", "10s", "150s"])
+                .arg(app)
+                .args([
+                    "--window",
+                    "--window-no-focus",
+                    "--validation",
+                    "--preset",
+                    "low",
+                    "--render-distance",
+                    "3",
+                    "--ui-replay",
+                    "tests/replays/keyboard.json",
+                    "--log-file",
+                ])
+                .arg(&log),
+        )?;
+        let log = fs::read_to_string(&log)?;
+        ensure!(
+            log.contains("audio disabled"),
+            "missing device did not exercise the audio fallback"
+        );
+        ensure!(
+            log.lines()
+                .any(|line| line.contains("session ended") && line.contains("presented=true")),
+            "keyboard recording did not finish in the presentation path"
+        );
+        Ok(())
+    }
+}
+pub fn run(args: Args) -> Result<()> {
+    fs::create_dir_all(&args.output)?;
+    let data = tempfile::tempdir()?;
+    let root = data.path();
+    if matches!(args.suite, Suite::Robustness) {
+        return args.tests("render", Some("robust_buffer_access2"), None);
+    }
+    let app = args.features.build(args.release)?;
+    if matches!(args.suite, Suite::Smoke | Suite::All) {
+        args.smoke(&app, root)?;
+    }
+    if matches!(args.suite, Suite::Integration | Suite::All) {
+        args.tests("render", None, None)?;
+        super::saved_edit(&app, &args.output.join("saved-edit"), true)?;
+    }
+    if matches!(args.suite, Suite::Ui | Suite::All) {
+        args.ui(&app, root, 1.)?;
+    }
+    if matches!(args.suite, Suite::Dpi) {
+        for scale in [1.5, 2.] {
+            args.ui(&app, root, scale)?;
+        }
+    }
+    if matches!(args.suite, Suite::Weather | Suite::Integration | Suite::All) {
+        args.recording(
+            &app,
+            root,
+            "weather",
+            "medium",
+            &[
+                ("still", "wind", false),
+                ("wind", "resumed", false),
+                ("resumed", "hidden", false),
+                ("still", "returned", true),
+                ("hidden", "clear", true),
+                ("horizon", "haze", false),
+                ("haze", "dynamic", false),
+            ],
+        )?;
+    }
+    if matches!(args.suite, Suite::Actors | Suite::Integration | Suite::All) {
+        args.recording(
+            &app,
+            root,
+            "actors",
+            "low",
+            &[
+                ("empty", "falling", false),
+                ("falling", "landed", false),
+                ("landed", "tinted", false),
+                ("empty", "hidden", true),
+            ],
+        )?;
+    }
+    if matches!(args.suite, Suite::Presentation | Suite::All) {
+        args.present(&app, root)?;
+    }
+    Ok(())
+}

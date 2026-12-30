@@ -19,65 +19,55 @@ jobs:
     permissions:
       contents: read
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-
-      - name: Setup devenv
-        uses: ./.github/actions/setup-devenv
-
-      - name: Setup Zig cache
-        uses: ./.github/actions/setup-zig-cache
         with:
-          cache-key-prefix: zig-ci-profile
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
+      - uses: ./.github/actions/setup-lavapipe
 
-      - name: Start headless Wayland compositor
-        uses: ./.github/actions/start-weston
-
-      - name: Setup Lavapipe Vulkan
-        uses: ./.github/actions/setup-lavapipe
-
-      - name: Capture fixed-world profiling run
+      - name: Capture and verify a fixed-world profile
+        id: capture
         uses: ./.github/actions/run-with-log
         with:
-          name: Profiling Capture
-          timeout: 20m
+          name: Profiling capture
+          timeout: 50m
           log-file: profiling.log
           command: |
             mkdir -p profiling-artifacts
-            devenv shell --profile graphics -- zig build benchmark -Doptimize=ReleaseFast -Dbenchmark-preset=medium -Dbenchmark-duration=10 -Dbenchmark-output=profiling-artifacts/fixed-world-profile.json
-            ruby -rjson -e '
-              profile = JSON.parse(File.read("profiling-artifacts/fixed-world-profile.json"))
-              duration_us = (profile.fetch("duration_s").to_f * 1_000_000).to_i
-              cpu_us = (profile.fetch("cpu_ms_avg").to_f * 1_000).to_i
-              gpu_us = (profile.fetch("gpu_ms").fetch("total_avg").to_f * 1_000).to_i
-              events = [
-                {"name"=>"fixed-world-profile", "cat"=>"benchmark", "ph"=>"X", "ts"=>0, "dur"=>duration_us, "pid"=>1, "tid"=>1, "args"=>profile},
-                {"name"=>"cpu-frame-avg", "cat"=>"frame", "ph"=>"X", "ts"=>0, "dur"=>cpu_us, "pid"=>1, "tid"=>2},
-                {"name"=>"gpu-frame-avg", "cat"=>"frame", "ph"=>"X", "ts"=>cpu_us, "dur"=>gpu_us, "pid"=>1, "tid"=>3}
-              ]
-              trace = {"traceEvents"=>events, "displayTimeUnit"=>"ms"}
-              File.write("profiling-artifacts/perfetto-trace.json", JSON.pretty_generate(trace))
-              File.write("profiling-artifacts/tracy-frame.json", JSON.pretty_generate({"format"=>"zigcraft-tracy-frame-v1", "source"=>"fixed-world-profile", "events"=>events}))
-            '
+            result=profiling-artifacts/fixed-world-profile.json
+            devenv shell --profile graphics -- cargo xtask profile \
+              --preset medium --scenario traversal --duration 10 --world normal \
+              --evidence --report-only-timing --output "$result"
+            # Redirect inside devenv to keep shell banners out of the JSON.
+            devenv shell --profile unit -- bash -euc '
+              cargo xtask trace "$1" profiling-artifacts/trace.csv > profiling-artifacts/slow-frames.json
+            ' _ "$result"
+            jq -e '.traceEvents | type == "array" and length > 0' profiling-artifacts/perfetto-trace.json >/dev/null
+            jq -e '.events | type == "array" and length > 0' profiling-artifacts/tracy-frame.json >/dev/null
+            jq -e '.frames > 0' profiling-artifacts/slow-frames.json >/dev/null
         env:
-          XDG_RUNTIME_DIR: /tmp/runtime-runner
-          WAYLAND_DISPLAY: headless
-          SDL_AUDIODRIVER: dummy
-          ZIGCRAFT_SAFE_MODE: "1"
+          ZIGCRAFT_BENCHMARK_RUNNER: ubuntu-24.04
 
-      - name: Write nightly summary
+      - name: Reject Vulkan validation errors in profiling log
+        id: validation
+        uses: ./.github/actions/check-vulkan-log
+        with:
+          log-file: profiling.log
+
+      - name: Write profiling summary
         if: always()
+        env:
+          OUTCOME: ${{ steps.capture.outcome }}
+          VALIDATION: ${{ steps.validation.outcome }}
         run: |
           {
-            printf "## ZigCraft nightly profiling\n\n"
-            printf 'Run: %s\n\n' "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-            printf "Artifacts: \`profiling-artifacts\` contains fixed-world benchmark JSON plus generated Tracy/Perfetto trace artifacts.\n"
+            echo '## ZigCraft profiling'
+            echo "Capture and trace verification finished with status $OUTCOME."
+            echo "Vulkan validation finished with status $VALIDATION."
+            echo 'The profiling artifact includes the benchmark report, CSV frames, slow-frame summary and Perfetto and Tracy JSON when available.'
           } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Stop headless Wayland compositor
-        if: always()
-        uses: ./.github/actions/stop-weston
 
       - name: Upload profiling artifacts
         if: always()
@@ -87,6 +77,5 @@ jobs:
           path: |
             profiling-artifacts
             profiling.log
-            weston.log
           if-no-files-found: error
           retention-days: 30

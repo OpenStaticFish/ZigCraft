@@ -17,7 +17,7 @@ Use this skill after creating a PR, or when the user explicitly asks you to moni
 - Do not use force push unless the user explicitly approves it.
 - Do not skip hooks or checks unless the user explicitly approves it.
 - Do not modify unrelated user changes in the worktree.
-- Run all Zig build/test commands through `devenv shell`.
+- Run Cargo builds and tests through `devenv shell`.
 - Continue the loop until the PR is green and merged, or until blocked by permissions, merge conflicts requiring user judgment, missing secrets, unavailable runners, or an explicitly failing external requirement you cannot fix.
 - As soon as GitHub reports the PR is merged, stop immediately and ignore any still-running runners/checks for that PR.
 - Only enable or perform auto-merge when the user requested autonomous merge behavior for this PR or workflow.
@@ -71,16 +71,16 @@ For failed checks:
 For ZigCraft, default verification includes:
 
 ```bash
-devenv shell zig fmt src/
-devenv shell zig build test
+devenv shell -- cargo fmt --all
+devenv shell -- cargo xtask check --all-features
 ```
 
 Use additional checks when relevant:
 
 ```bash
-devenv shell zig build -Doptimize=ReleaseFast
-devenv shell zig build test-integration
-devenv shell zig build test-robustness
+devenv shell -- cargo build --locked --release
+timeout 600s devenv shell --profile graphics -- cargo xtask graphics integration
+timeout 180s devenv shell --profile graphics -- cargo xtask graphics robustness
 ```
 
 For runtime, graphics, screenshot, or benchmark failures, load the matching project skill:

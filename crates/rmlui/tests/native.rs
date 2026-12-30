@@ -1,0 +1,330 @@
+#![cfg(feature = "native")]
+//! Exercise the real native parser, font, layout engine, input and renderer
+//! callbacks. The recording backend needs no window, GPU, or Vulkan loader.
+
+use std::{fs, path::Path, sync::Mutex};
+
+static GLOBAL: Mutex<()> = Mutex::new(());
+use zc_platform::{ButtonId, InputEvent, InputFrame};
+use zc_renderer::{Renderer, TextureId, Ui, recording::Recorder};
+use zc_rmlui::{Action, Modal, Page, RmlUi, Row, Setting, WorldRow};
+
+fn row() -> Row {
+    Row {
+        title: "Ocean & Forest".into(),
+        detail: "Terrain <default>".into(),
+    }
+}
+
+fn world() -> WorldRow {
+    WorldRow {
+        name: "A & B".into(),
+        terrain: "Flat".into(),
+        seed: u64::MAX,
+        last_played: "just now".into(),
+    }
+}
+
+fn create(step: usize, name: &str) -> Page {
+    Page::Create {
+        step,
+        name: name.into(),
+        seed: String::new(),
+        terrains: vec![row()],
+        selected: 0,
+    }
+}
+
+#[test]
+fn all_documents_and_native_input_survive_session_restart() {
+    let _lock = GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let mut renderer = Renderer::new(Recorder {
+        size: [1280, 720],
+        ..Default::default()
+    });
+    let mut runtime = RmlUi::new(&assets).unwrap();
+    assert!(RmlUi::new(&assets).is_err());
+    let mut ui = Ui::default();
+    let mut input = InputFrame::default();
+    let mut render = |page: &Page, input: &InputFrame| {
+        ui.clear();
+        let actions = runtime
+            .render(page, input, None, &mut renderer, &mut ui)
+            .unwrap();
+        assert!(!ui.vertices.is_empty(), "missing geometry for {page:?}");
+        assert!(
+            ui.batches.iter().any(|b| b.texture != TextureId::WHITE),
+            "missing glyphs for {page:?}"
+        );
+        assert!(ui.batches.iter().all(|b| b.count % 3 == 0));
+        actions
+    };
+    assert!(render(&Page::Home, &input).is_empty());
+    // Hit the primary World Library button using framebuffer coordinates.
+    input.pointer = [960., 286.].into();
+    input.button(ButtonId::Mouse(1), true);
+    input.button(ButtonId::Mouse(1), false);
+    assert_eq!(render(&Page::Home, &input), [Action::Play]);
+    input.begin();
+    assert!(render(&create(0, ""), &input).is_empty());
+    input.push(InputEvent::Text("Brick".into()));
+    input.button(ButtonId::Key(13), true);
+    input.button(ButtonId::Key(13), false);
+    assert_eq!(
+        render(&create(0, ""), &input),
+        [Action::Name("Brick".into()), Action::Continue]
+    );
+    input.begin();
+    // SDL left arrow. Check that echoing the model preserved the caret and
+    // that the key isn't accidentally classified as an F-key by the bridge.
+    input.button(ButtonId::Key(0x4000_0050), true);
+    input.button(ButtonId::Key(0x4000_0050), false);
+    input.push(InputEvent::Text("s".into()));
+    assert_eq!(
+        render(&create(0, "Brick"), &input),
+        [Action::Name("Bricsk".into())]
+    );
+    input.begin();
+    for page in [
+        create(1, "Brick"),
+        create(2, "Brick"),
+        Page::Library {
+            worlds: vec![world()],
+            selected: Some(0),
+            modal: None,
+        },
+        Page::Library {
+            worlds: vec![world()],
+            selected: Some(0),
+            modal: Some(Modal::Rename("Brick".into())),
+        },
+        Page::Library {
+            worlds: vec![world()],
+            selected: Some(0),
+            modal: Some(Modal::Delete),
+        },
+        Page::Library {
+            worlds: vec![world()],
+            selected: Some(0),
+            modal: Some(Modal::Clear),
+        },
+        Page::Library {
+            worlds: vec![],
+            selected: None,
+            modal: Some(Modal::Error("Try again <later>".into())),
+        },
+        Page::Environment {
+            status: "Loaded".into(),
+            rows: vec![row()],
+            selected: Some(0),
+        },
+        Page::ResourcePacks {
+            status: "Found".into(),
+            rows: vec![row()],
+            selected: None,
+        },
+    ] {
+        assert!(render(&page, &input).is_empty(), "{page:?}");
+    }
+    for tab in 0..6 {
+        let page = Page::Settings {
+            tab,
+            rows: vec![Setting {
+                title: "Luminance".into(),
+                value: "High".into(),
+                detail: "Description".into(),
+                toggle: false,
+            }],
+        };
+        assert!(render(&page, &input).is_empty());
+    }
+    input.button(ButtonId::Key(27), true);
+    assert_eq!(render(&Page::Paused, &input), [Action::Resume]);
+    runtime.shutdown(&mut renderer);
+    let mut runtime = RmlUi::new(&assets).unwrap();
+    input.begin();
+    renderer.resize(640, 480).unwrap();
+    ui.clear();
+    runtime
+        .render(&Page::Home, &input, None, &mut renderer, &mut ui)
+        .unwrap();
+    assert!(!ui.vertices.is_empty());
+    runtime.shutdown(&mut renderer);
+}
+
+#[test]
+fn native_failures_release_ownership_and_allow_document_recovery() {
+    let _lock = GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path();
+    assert!(
+        RmlUi::new(root).is_err(),
+        "a missing font should fail after native initialization"
+    );
+    fs::create_dir(root.join("fonts")).unwrap();
+    let font = "fonts/Inter-Regular.ttf";
+    fs::copy(assets.join(font), root.join(font)).unwrap();
+    let docs = root.join("ui/rmlui");
+    fs::create_dir_all(&docs).unwrap();
+    let mut renderer = Renderer::new(Recorder::default());
+    let mut runtime = RmlUi::new(root).unwrap();
+    let mut ui = Ui::default();
+    ui.rect([1., 1., 3., 3.], [1.; 4]);
+    let input = InputFrame::default();
+    // Minimized frames should skip context creation.
+    assert!(
+        runtime
+            .render(&Page::Home, &input, None, &mut renderer, &mut ui)
+            .unwrap()
+            .is_empty()
+    );
+    renderer.resize(u32::MAX, 720).unwrap();
+    assert!(
+        runtime
+            .render(&Page::Home, &input, None, &mut renderer, &mut ui)
+            .is_err()
+    );
+    renderer.resize(1280, 720).unwrap();
+    assert!(
+        runtime
+            .render(&Page::Home, &input, None, &mut renderer, &mut ui)
+            .is_err()
+    );
+    // A syntactically valid document without the named fields should fail
+    // after listener registration. Retrying must discard the partial document.
+    fs::write(
+        docs.join("create_world.rml"),
+        r#"<rml><head><title>test</title></head><body style="font-family: Inter Variable">Missing fields</body></rml>"#,
+    )
+    .unwrap();
+    assert!(
+        runtime
+            .render(&create(0, ""), &input, None, &mut renderer, &mut ui)
+            .is_err()
+    );
+    assert_eq!(ui.vertices.len(), 6);
+    for file in ["menu.rcss", "create_world.rml", "home.rml", "home.rcss"] {
+        fs::copy(assets.join("ui/rmlui").join(file), docs.join(file)).unwrap();
+    }
+    assert!(
+        runtime
+            .render(&create(0, "OK"), &input, None, &mut renderer, &mut ui)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(ui.vertices.len() > 6);
+    let mut invalid = input.clone();
+    invalid.push(InputEvent::Text("bad\0text".into()));
+    assert!(
+        runtime
+            .render(&create(0, "OK"), &invalid, None, &mut renderer, &mut ui)
+            .is_err()
+    );
+    runtime
+        .render(&Page::Home, &input, None, &mut renderer, &mut ui)
+        .unwrap();
+    drop(runtime);
+    RmlUi::new(&assets).unwrap().shutdown(&mut renderer);
+}
+
+#[test]
+fn scrollable_documents_retain_hit_targets_after_resize() {
+    let _lock = GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let mut renderer = Renderer::new(Recorder::default());
+    let mut runtime = RmlUi::new(&assets).unwrap();
+    let library = Page::Library {
+        worlds: vec![world(); 24],
+        selected: Some(0),
+        modal: None,
+    };
+    let controls = Page::Settings {
+        tab: 5,
+        rows: vec![
+            Setting {
+                title: "Move forward".into(),
+                value: "W".into(),
+                detail: "Choose a key".into(),
+                toggle: false
+            };
+            30
+        ],
+    };
+    let mut click = |size: [u32; 2], page: &Page, xy: [f32; 2]| {
+        renderer.resize(size[0], size[1]).unwrap();
+        let mut input = InputFrame::default();
+        let mut ui = Ui::default();
+        runtime
+            .render(page, &input, None, &mut renderer, &mut ui)
+            .unwrap();
+        input.pointer = xy.into();
+        input.button(ButtonId::Mouse(1), true);
+        input.button(ButtonId::Mouse(1), false);
+        runtime
+            .render(page, &input, None, &mut renderer, &mut ui)
+            .unwrap()
+    };
+    // Without a sized scrollbar RmlUi can reserve the entire pane width.
+    assert_eq!(
+        click([1280, 720], &library, [910., 463.]),
+        [Action::PlayWorld]
+    );
+    assert_eq!(click([1280, 720], &library, [850., 516.]), [Action::Rename]);
+    assert_eq!(
+        click([1280, 720], &library, [1060., 516.]),
+        [Action::Delete]
+    );
+    assert_eq!(
+        click([1280, 720], &controls, [805., 280.]),
+        [Action::Adjust(0, -1)]
+    );
+    assert_eq!(
+        click([1280, 720], &controls, [1018., 280.]),
+        [Action::Adjust(0, 1)]
+    );
+    assert_eq!(
+        click([1280, 720], &controls, [348., 200.]),
+        [Action::Tab(1)]
+    );
+    assert_eq!(
+        click([640, 480], &library, [451., 323.]),
+        [Action::PlayWorld]
+    );
+    assert_eq!(click([640, 480], &library, [395., 360.]), [Action::Rename]);
+    assert_eq!(click([640, 480], &controls, [164., 132.]), [Action::Tab(1)]);
+    assert_eq!(click([640, 480], &Page::Home, [166., 178.]), [Action::Play]);
+    assert_eq!(
+        click([320, 180], &Page::Home, [49., 119.]),
+        [Action::Settings]
+    );
+    runtime.shutdown(&mut renderer);
+}
+
+#[test]
+fn native_scale_changes_keep_hit_testing_in_physical_pixels() {
+    let _lock = GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let mut renderer = Renderer::new(Recorder::default());
+    let mut runtime = RmlUi::new(&assets).unwrap();
+    for scale in [1., 2., 1.5, 1.] {
+        runtime.set_scale(scale);
+        renderer
+            .resize((1280. * scale) as u32, (720. * scale) as u32)
+            .unwrap();
+        let mut input = InputFrame::default();
+        let mut ui = Ui::default();
+        runtime
+            .render(&Page::Home, &input, None, &mut renderer, &mut ui)
+            .unwrap();
+        input.pointer = [880. * scale, 285. * scale].into();
+        input.button(ButtonId::Mouse(1), true);
+        input.button(ButtonId::Mouse(1), false);
+        let actions = runtime
+            .render(&Page::Home, &input, None, &mut renderer, &mut ui)
+            .unwrap();
+        assert_eq!(actions, [Action::Play], "scale {scale}");
+    }
+    runtime.shutdown(&mut renderer);
+}

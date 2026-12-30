@@ -22,8 +22,12 @@ other_modules=(
     "engine/core"
     "engine/math"
     "engine/input"
+    "engine/atmosphere"
+    "engine/audio"
     "world"
     "world/meshing"
+    "world/persistence"
+    "world/lighting"
     "world/worldgen"
     "engine/ecs"
     "game"
@@ -50,61 +54,41 @@ fi
 
 branch_name="test/$(printf '%s' "$selected" | tr '/' '-')"
 
+# Each proposal belongs to one Cargo package. Keep the public dispatch names
+# stable while selecting the files and test directory from the Rust tree.
 case "$selected" in
-    graphics/vulkan-device)
-        scan_paths="modules/engine-graphics/src/vulkan_device.zig modules/engine-graphics/src/vulkan/device.zig modules/engine-graphics/src/vulkan/rhi_state_control.zig"
-        ;;
-    graphics/vulkan-resources)
-        scan_paths="modules/engine-graphics/src/vulkan/resource_manager.zig modules/engine-graphics/src/vulkan/resource_texture_ops.zig modules/engine-graphics/src/vulkan/rhi_resource_lifecycle.zig modules/engine-graphics/src/vulkan/rhi_resource_setup.zig"
-        ;;
-    graphics/vulkan-pipelines)
-        scan_paths="modules/engine-graphics/src/vulkan/pipeline_manager.zig modules/engine-graphics/src/vulkan/pipeline_specialized.zig modules/engine-graphics/src/vulkan/shader_registry.zig modules/engine-graphics/src/vulkan/descriptor_manager.zig modules/engine-graphics/src/vulkan/descriptor_bindings.zig"
-        ;;
-    graphics/vulkan-swapchain)
-        scan_paths="modules/engine-graphics/src/vulkan/swapchain.zig modules/engine-graphics/src/vulkan/swapchain_presenter.zig modules/engine-graphics/src/vulkan_swapchain.zig"
-        ;;
-    graphics/vulkan-frame)
-        scan_paths="modules/engine-graphics/src/vulkan/frame_manager.zig modules/engine-graphics/src/vulkan/rhi_frame_orchestration.zig modules/engine-graphics/src/vulkan/render_pass_manager.zig modules/engine-graphics/src/vulkan/rhi_pass_orchestration.zig"
-        ;;
-    graphics/rhi-types)
-        scan_paths="modules/engine-rhi/src/rhi.zig modules/engine-rhi/src/rhi_types.zig modules/engine-graphics/src/rhi_vulkan.zig modules/engine-graphics/src/rhi_tests.zig"
-        ;;
-    graphics/shadows)
-        scan_paths="modules/engine-graphics/src/shadow_system.zig modules/engine-graphics/src/csm.zig modules/engine-graphics/src/vulkan/shadow_system.zig modules/engine-graphics/src/vulkan/rhi_shadow_bridge.zig modules/engine-graphics/src/shadow_scene.zig"
-        ;;
-    graphics/post-process)
-        scan_paths="modules/engine-graphics/src/vulkan/bloom_system.zig modules/engine-graphics/src/vulkan/fxaa_system.zig modules/engine-graphics/src/vulkan/taa_system.zig modules/engine-graphics/src/vulkan/ssao_system.zig modules/engine-graphics/src/vulkan/post_process_system.zig"
-        ;;
-    engine/core)
-        scan_paths="modules/engine-core/src/job_system.zig modules/engine-core/src/ring_buffer.zig modules/engine-core/src/time.zig modules/engine-core/src/log.zig modules/engine-core/src/window.zig"
-        ;;
-    engine/math)
-        scan_paths="modules/engine-math/src/vec3.zig modules/engine-math/src/mat4.zig modules/engine-math/src/frustum.zig modules/engine-math/src/utils.zig"
-        ;;
-    engine/input)
-        scan_paths="modules/engine-input/src/input.zig modules/engine-input/src/interfaces.zig"
-        ;;
-    world)
-        scan_paths="modules/world-core/src/chunk.zig modules/world-core/src/block.zig modules/world-core/src/block_registry.zig modules/world-meshing/src/chunk_storage.zig modules/world-meshing/src/chunk_allocator.zig modules/world-meshing/src/chunk_mesh.zig"
-        ;;
-    world/meshing)
-        scan_paths="modules/world-meshing/src/meshing/greedy_mesher.zig modules/world-meshing/src/meshing/ao_calculator.zig modules/world-meshing/src/meshing/lighting_sampler.zig modules/world-meshing/src/meshing/biome_color_sampler.zig modules/world-meshing/src/meshing/boundary.zig"
-        ;;
-    world/worldgen)
-        scan_paths="modules/worldgen-overworld/src/overworld_generator.zig modules/worldgen-overworld/src/biome.zig modules/worldgen-overworld/src/caves.zig modules/worldgen-overworld/src/terrain_shape_generator.zig modules/worldgen-overworld/src/coastal_generator.zig modules/worldgen-overworld/src/noise_sampler.zig modules/worldgen-overworld/src/height_sampler.zig modules/worldgen-overworld/src/surface_builder.zig"
-        ;;
-    engine/ecs)
-        scan_paths="modules/engine-ecs/src/storage.zig modules/engine-ecs/src/manager.zig modules/engine-ecs/src/entity.zig modules/engine-ecs/src/components.zig"
-        ;;
-    game)
-        scan_paths="modules/game-core/src/player.zig modules/game-core/src/inventory.zig modules/game-core/src/settings modules/game-core/src/input_mapper.zig modules/game-core/src/session.zig"
-        ;;
-    *)
-        echo "Unknown test-writer module" >&2; exit 1
-        ;;
+    graphics/vulkan-device)     crate=vulkan; files="device.rs diagnostics.rs" ;;
+    graphics/vulkan-resources)  crate=vulkan; files="memory.rs resources.rs targets.rs" ;;
+    graphics/vulkan-pipelines)  crate=vulkan; files="pipeline.rs record/draws.rs" ;;
+    graphics/vulkan-swapchain)  crate=vulkan; files="swapchain.rs" ;;
+    graphics/vulkan-frame)      crate=vulkan; files="frame.rs record.rs profile.rs" ;;
+    graphics/rhi-types)         crate=render-api; files="lib.rs" ;;
+    graphics/shadows)           crate=renderer; files="camera.rs camera/probe.rs" ;;
+    graphics/post-process)      crate=renderer; files="resolution.rs lib.rs" ;;
+    engine/core)                crate=world; files="jobs.rs stream.rs" ;;
+    engine/math)                crate=renderer; files="camera.rs" ;;
+    engine/input)               crate=platform; files="input.rs" ;;
+    engine/atmosphere)          crate=environment; files="atmosphere.rs clouds.rs weather.rs clock.rs" ;;
+    engine/audio)               crate=platform; files="audio.rs" ;;
+    engine/ecs)                 crate=game; files="actors.rs actors/snapshot.rs" ;;
+    world)                      crate=voxel; files="lib.rs block.rs" ;;
+    world/meshing)              crate=meshing; files="lib.rs" ;;
+    world/worldgen)             crate=worldgen; files="lib.rs overworld/terrain.rs overworld/biome.rs" ;;
+    world/persistence)          crate=world-store; files="codec.rs region.rs catalog.rs" ;;
+    world/lighting)             crate=world; files="lighting.rs lpv.rs" ;;
+    game)                       crate=game; files="lib.rs player.rs inventory.rs" ;;
+    *) echo "Unknown test-writer module" >&2; exit 1 ;;
 esac
 
+root="crates/$crate"
+scan_paths=()
+for file in $files; do
+    [[ -f "$root/src/$file" ]]
+    scan_paths+=("$root/src/$file")
+done
+write_output crate "$crate"
+write_output test_root "$root/tests"
 write_output module "$selected"
 write_output branch "$branch_name"
 write_output base_branch "$base_branch"
-write_output scan_paths "$scan_paths"
+write_output scan_paths "${scan_paths[*]}"

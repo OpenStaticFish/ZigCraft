@@ -1,73 +1,90 @@
-# Benchmarking
+# Local benchmarks
 
-The benchmark harness records ordinary renderer performance in schema-v4 JSON.
-It runs headless with a deterministic world seed and a bounded camera scenario.
+Run these commands from the repository root in `devenv shell`. Leave other GPU
+work and large builds idle. The harness builds the release game once, starts
+each workload in a separate process with temporary game data, enforces an
+external timeout and validates the JSON it reads back. A Vulkan adapter with
+timestamp support is required. Offscreen rendering works without a display.
 
-Run a single diagnostic benchmark:
+The [manual CI matrix](../ci-test-guardrails.md#assets-measurements-and-automation)
+uses Lavapipe. Keep those measurements separate from local hardware results.
 
-```bash
-devenv shell zig build benchmark -Doptimize=ReleaseFast \
-  -Dbenchmark-preset=low -Dbenchmark-scenario=traversal \
-  -Dbenchmark-duration=60 -Dbenchmark-output=zig-out/benchmark-low.json
+## Record results
+
+```sh
+cargo xtask benchmark --preset low --scenario traversal --duration 60 \
+  --output benchmark-results/low-traversal.json --evidence
+cargo xtask matrix --duration 60 --output-dir benchmark-results/run-a --keep-going
 ```
 
-For a bounded matrix, use the wrapper. It applies an external timeout and
-validates every emitted artifact:
+The default matrix covers low, medium and high with stationary, traversal,
+rapid-turn and teleport-eviction paths. Select a subset or the two larger
+presets with `--presets ultra,extreme --scenarios traversal`. The default
+world is `normal`, seed 12345, 1920×1080. The preset supplies render distance.
+A short run exercises the harness. Use at least a minute and repeat runs in
+alternating order for performance decisions.
 
-```bash
-scripts/run_benchmark.sh --duration 5 --presets low,medium,high \
-  --scenarios stationary,traversal,rapid-turn,teleport-eviction \
-  --benchmark-world overworld --output-dir benchmark-results
+The matrix writes `<output-dir>/<preset>/<scenario>.json`. Use a new directory
+or ask explicitly for `--overwrite`. The default timeout adds 150 seconds to
+the sample duration for startup, warmup and drain. `--timeout` sets the
+per-workload deadline. With `--keep-going`, any failure still fails the
+command after the last workload.
+
+## Build and compare a baseline
+
+```sh
+cargo xtask baseline validate-result benchmark-results/low-traversal.json --require-complete-gpu
+cargo xtask baseline assemble --require-complete-gpu \
+  --output benchmark-results/run-a.json benchmark-results/run-a/*/*.json
+cargo xtask baseline validate benchmark-results/run-a.json
+cargo xtask compare benchmark-results/run-a.json benchmark-results/low-traversal.json \
+  --require-complete-gpu
 ```
 
-Results are written as `<output-dir>/<preset>/<scenario>.json`. The supported
-scenarios are `stationary`, `traversal`, `rapid-turn`, and
-`teleport-eviction`.
+The first argument to `compare` can also be a single result. Use
+`cargo xtask baseline compatibility BEFORE AFTER` to check a pair without
+reporting changes. Use `--cross-language` only with a historical Zig
+ReleaseFast result and a matching Rust release workload. Keep the same GPU,
+driver, machine identifier, scene policy, world, resolution, preset, seed,
+distance, scenario and duration. Set `ZIGCRAFT_BENCHMARK_RUNNER` to a stable
+machine name when recording results for more than one computer. The
+standalone `benchmark-compare` binary in `zc-benchmark` exposes the same
+subcommands as `cargo xtask baseline`.
 
-To assemble a matching benchmark baseline from a complete low/medium/high
-matrix:
+New Rust results include `build.runtime` with the effective preferences,
+generation options, worker count, validation mode and mesh budget. Direct
+Rust comparisons require matching runtime settings. Older Zig artifacts lack
+these fields. For historical comparisons retain both launch logs, verify
+that both runs loaded the requested scene and check for allocation failures
+even if a process reported success. Set `ZIGCRAFT_VERTEX_CAPACITY_MB` to
+override the default 96 MiB limit for low and medium or 512 MiB for other
+presets when investigating allocator pressure. Always use the same limit
+on both sides of a comparison.
 
-```bash
-python3 scripts/benchmark_baseline.py assemble --overwrite \
-  --output docs/benchmarks/baseline.json benchmark-results/*/*.json
-```
+A 5% regression warns and a 10% regression fails for p1 FPS, average total
+GPU time or average draw calls. Average FPS and p99 frame time give context.
+FPS comparisons require uncapped wall-clock measurements. GPU comparisons
+require measured submission timestamps for **every** sampled frame on both
+sides. Warmup submissions are excluded. The final slots are drained after
+wall-clock sampling stops. The comparator reports any skipped metric.
 
-`scripts/compare_benchmarks.sh` compares a result with the selected baseline
-preset and scenario. It warns at a 5% regression and fails at 10% for p1 FPS,
-average total GPU time, and average draw calls.
-The relative FPS check requires `frame_time_method: "uncapped-wall-clock"` in
-both results. The GPU check independently requires `gpu_ms.total_method:
-"measured-submission-timestamps"` and a timestamp for every measured frame in
-both results. Readbacks are matched by submission ID; the final slots are read
-after wall-clock sampling stops. Older `frame-timestamps` results included
-warmup submissions and omitted the tail of the measured window. Draw
-calls remain comparable with older unlabeled results. The hosted workflow
-uploads the `benchmark-baseline` artifact only after all scenarios and Vulkan
-validation pass and every scenario has matched GPU timestamps for all measured
-frames (`assemble --require-complete-gpu`). Raw scenario results and logs are
-uploaded even when timestamp coverage is incomplete.
+## Interpret schema 4
 
-`build.sampled_scene: "world"` identifies runs that keep drawing the scene
-while chunks stream during measurement. Earlier runs could substitute the
-loading screen, particularly during traversal and teleport. Comparisons require
-the same scene policy before applying the individual metric checks.
+- `build.sampled_scene` records the scene policy. Sampling keeps drawing the
+  world as chunks stream. A loading screen would change the work being timed.
+- `cpu_phase_ms_avg.begin_frame` includes the fence wait. `gpu_ms.total`
+  measures the enclosing GPU interval. Pass intervals can overlap.
+- `vertices_avg` counts terrain work. `submitted_vertices_avg` includes other
+  passes, such as the cascaded shadow maps. Draws, visible chunks and tracked
+  GPU allocations help explain changes.
+- A failed preset budget produces a nonzero exit and a diagnostic
+  `*.json.slo-failure.json`. Keep this evidence separate from successful
+  results. `--report-only-timing` records the timing policy in the build
+  metadata and leaves resource limits active.
+- The [phase-zero capture](lighting-phase0-high.json) is a historical data
+  point from the lighting rewrite. Create a fresh matched matrix for new
+  measurements.
 
-On the GitHub-hosted Lavapipe runner, p1 FPS and worst frame time are measurements,
-not pass/fail criteria. The manual workflow sets
-`ZIGCRAFT_BENCHMARK_REPORT_ONLY_TIMING=1` and publishes trends without failing
-on Bencher alerts. Local runs still enforce the preset timing limits by default.
-The JSON records the policy in `build.timing_limits_enforced`.
-Draw calls, vertices, and GPU resource memory remain hard limits on every runner.
-An SLO breach exits nonzero and writes `<scenario>.json.slo-failure.json` for
-diagnosis. This artifact cannot be used as a successful result or baseline.
-The hosted benchmark job uses `--keep-going` to collect all scenarios and fails the
-job if any scenario fails.
-The manual workflow runs on GitHub-hosted Ubuntu 24.04 and publishes to
-`ubuntu-24.04-lavapipe-world-v2`, a separate Bencher testbed from previous
-runner series. It measures world rendering throughout sampling, uncapped
-wall-clock FPS, and matched-submission GPU time. Benchmark names include
-the sample duration (for example, `low/traversal/5s`).
-`cpu_phase_ms_avg` breaks down host wall time (the fence wait is included in
-`begin_frame`). `gpu_ms.total` measures the enclosing GPU frame. Individual
-pass intervals can overlap or include earlier queued work, so they should not
-be added together or interpreted as exclusive shader costs.
+See [profiling](../profiling.md) to inspect the individual frames. The
+[Rust migration measurements](port-results.md) document the archived
+comparison, allocation limits and regressions found during the port.

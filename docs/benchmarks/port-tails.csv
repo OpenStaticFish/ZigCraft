@@ -1,0 +1,10 @@
+preset,scenario,frames,min_chunks,p99_ms,p99_frames,matched_pairs,update_dominated,record_dominated,fence_dominated,with_upload,gap_over_half_wait,work_over_half_wait,missing_wait_gaps,median_gpu_ms,median_gap_ms
+low,stationary,102358,37,1.14860,1024,1024,0,0,1023,0,1021,470,0,0.54776,0.68416
+low,traversal,112749,14,1.57081,1128,1128,61,10,1047,210,75,1001,0,1.57780,0.00908
+low,rapid-turn,152150,13,1.10265,1522,1522,0,0,1522,0,1009,1224,0,0.65462,0.59060
+low,teleport-eviction,181811,4,0.71526,1819,1818,46,1,1762,7,1234,673,0,0.54066,0.61036
+medium,stationary,31090,105,2.72440,311,311,0,0,311,0,0,311,0,1.92980,0.93116
+medium,traversal,26817,72,4.40649,269,269,0,0,266,166,0,266,0,3.95174,0.58922
+medium,rapid-turn,34478,71,2.95588,345,345,0,0,345,0,10,342,0,2.40336,0.74492
+medium,teleport-eviction,23493,16,17.83643,235,235,14,0,221,12,221,0,0,1.94604,17.55198
+high,stationary,10091,143,19.86945,101,101,0,0,101,0,101,0,0,2.74300,17.94104

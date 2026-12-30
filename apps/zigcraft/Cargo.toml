@@ -1,0 +1,40 @@
+[package]
+name = "zigcraft"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+default-run = "zigcraft"
+
+[dependencies]
+zc-client = { path = "../../crates/client", default-features = false }
+zc-benchmark.workspace = true
+zc-renderer.workspace = true
+zc-vulkan.workspace = true
+zc-world.workspace = true
+zc-world-store.workspace = true
+zc-worldgen.workspace = true
+zc-platform.workspace = true
+zc-assets.workspace = true
+zc-environment.workspace = true
+zc-game.workspace = true
+zc-voxel.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+glam.workspace = true
+image.workspace = true
+tempfile.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[features]
+default = ["imgui"]
+imgui = ["zc-client/imgui"]
+rmlui = ["zc-client/rmlui"]
+
+
+[lints]
+workspace = true

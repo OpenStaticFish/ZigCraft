@@ -1,50 +1,21 @@
 ---
 name: headless-crash-test
-description: Run ZigCraft crash, startup, and smoke tests without showing a game window. Use whenever testing whether the game starts, loads a world, crashes, hangs, or logs startup errors.
+description: Validate ZigCraft startup, world loading, crashes, hangs and logs using bounded offscreen tests.
 ---
 
-## Role
+## Startup checks
 
-You are validating ZigCraft runtime stability in the background without disrupting the user's desktop.
+Use the graphics devenv shell and an outer timeout for every game or graphics process. Use offscreen rendering unless the user asks for a visible window. Keep data, logs and crash reports isolated. Offscreen mode requires a Vulkan device and no compositor.
 
-## Hard Rules
-
-- Always wrap commands in `devenv shell`.
-- Always set a Bash tool timeout. Never run an open-ended game command without a timeout.
-- Prefer `-Dskip-present` for runtime checks. It keeps full offscreen graphics rendering active while hiding the SDL window and skipping presentation.
-- Do not use visible monitor-placement flags for crash testing unless the user explicitly asks for a visible window.
-- If a command times out, treat it as a possible hang and report the last captured logs.
-
-## Commands
-
-Use this for a quick startup and world-load crash check:
-
-```bash
-devenv shell zig build run -Dskip-present -Dauto-world=normal -Dstartup-diagnostic-seconds=5
+```sh
+timeout 600s devenv shell --profile graphics -- cargo xtask graphics smoke
+devenv shell --profile graphics -- cargo build --locked
+data="$(mktemp -d)"
+timeout 90s devenv shell --profile graphics -- target/debug/zigcraft --skip-present --defaults --auto-world normal --startup-diagnostic-seconds 30 --data-dir "$data" --validation
 ```
 
-Recommended Bash timeout: `30000` ms.
+For a fixed frame count use `--frames 120`. For a generator isolation test use `--chunk-debug-mode` and optionally `--chunk-debug-enable water,caves,decorations`. Use `--safe-mode` for conservative rendering settings. Inspect the exit status, completed frame count, `$data/logs/zigcraft.log` and any reports in `$data/zigcraft-minidumps`. Check explicit environment overrides for those paths.
 
-Use this for a longer stability check:
+## Failures
 
-```bash
-devenv shell zig build run -Dskip-present -Dauto-world=normal -Dstartup-diagnostic-seconds=30
-```
-
-Recommended Bash timeout: `60000` ms.
-
-Use this for the automated smoke mode:
-
-```bash
-devenv shell zig build run -Dskip-present -Dsmoke-test
-```
-
-Recommended Bash timeout: `60000` ms.
-
-## Reporting
-
-Report:
-- Command run
-- Whether it exited successfully, crashed, or timed out
-- Any relevant error lines or warnings
-- Whether graphics initialized far enough to render offscreen frames
+A timeout is a possible hang. Save the last logs, generator, seed, driver and CLI. Reproduce the smallest affected case. Run `cargo test --locked -p zc-platform diagnostics` in devenv for the crash reporter itself. For presentation, use the private compositor in `cargo xtask graphics presentation` with a hard timeout. State which path was exercised and any unavailable device features.

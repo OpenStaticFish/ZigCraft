@@ -17,6 +17,8 @@ on:
       - "devenv.nix"
       - "devenv.yaml"
       - "devenv.lock"
+      - "rust-toolchain.toml"
+      - ".cargo/**"
   pull_request:
     branches: [dev]
     paths:
@@ -33,6 +35,8 @@ on:
       - "devenv.nix"
       - "devenv.yaml"
       - "devenv.lock"
+      - "rust-toolchain.toml"
+      - ".cargo/**"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -60,9 +64,10 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends ruby jq
 
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
 
-      - name: Setup devenv
-        uses: ./.github/actions/setup-devenv
+      - uses: ./.github/actions/setup-rust
 
       - name: Parse workflow YAML
         run: |
@@ -75,11 +80,23 @@ jobs:
       - name: Check OpenCode provider config
         run: jq -e '.providers.zigcraft.models[.model | split("/")[1]] != null' .github/opencode/provider.json
 
+      - name: Require isolated caches for untrusted input
+        run: |
+          ruby -ryaml <<'RUBY'
+          {"opencode" => "slash", "opencode-pr" => "review", "opencode-triage" => "triage"}.each do |file, job|
+            data = YAML.safe_load_file(".github/workflows/#{file}.yml", aliases: true)
+            abort "Missing cache isolation in #{file}" unless data.dig("jobs", job, "cache-mode") == "none"
+          end
+          RUBY
+
       - name: Check shell script syntax
-        run: devenv shell --profile unit -- bash -n scripts/*.sh
+        run: |
+          for script in scripts/*.sh; do
+            bash -n "$script"
+          done
 
       - name: Run ShellCheck
-        run: devenv shell --profile unit -- shellcheck scripts/*.sh
+        run: devenv shell --profile unit -- shellcheck -x scripts/*.sh
 
       - name: Test OpenCode discussion formatting
         run: python3 scripts/test_opencode_discussion_markdown.py
@@ -89,9 +106,12 @@ jobs:
           python3 scripts/test_ci_changes.py
           ruby scripts/test_ci_diff.rb
 
-      - name: Test benchmark artifacts and trend publication
+      - name: Check generated Cargo integration test proposals
+        run: bash scripts/test_generated_tests.sh
+
+      - name: Test Rust benchmark tooling and trend publication
         run: |
-          python3 scripts/test_run_benchmark.py
+          devenv shell --profile unit -- cargo test --locked -p zc-benchmark -p xtask
           ruby scripts/test_benchmark_publication.rb
 
       - name: Validate devenv configuration

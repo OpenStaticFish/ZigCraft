@@ -13,37 +13,44 @@ jobs:
   unit-sanitize:
     permissions:
       contents: read
-      id-token: write
     runs-on: celesto-memory
-    timeout-minutes: 40
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
-        optimize: [Debug, ReleaseSafe]
+        profile: [debug, release]
+    env:
+      ASAN_TOOLCHAIN: nightly-2026-08-21
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-
-      - name: Setup devenv
-        uses: ./.github/actions/setup-devenv
-
-      - name: Setup Zig cache
-        uses: ./.github/actions/setup-zig-cache
         with:
-          cache-key-prefix: zig-ci-sanitize-${{ matrix.optimize }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
 
-      - name: Run sanitizer unit suite (${{ matrix.optimize }})
+      - name: Install the isolated sanitizer toolchain
+        run: devenv shell --profile unit -- rustup toolchain install "$ASAN_TOOLCHAIN" --profile minimal --component rust-src
+
+      - name: Run AddressSanitizer tests (${{ matrix.profile }})
         uses: ./.github/actions/run-with-log
         with:
-          name: Sanitizer Unit Test (${{ matrix.optimize }})
-          timeout: 35m
-          log-file: sanitize-${{ matrix.optimize }}.log
-          command: devenv shell --profile unit -- zig build -j2 -Dsanitize=address -Doptimize=${{ matrix.optimize }} test
+          name: AddressSanitizer (${{ matrix.profile }})
+          timeout: 65m
+          log-file: sanitize-${{ matrix.profile }}.log
+          command: |
+            devenv shell --profile unit -- bash -euo pipefail -c '
+              # Preserve the native library search path supplied by devenv.
+              export RUSTFLAGS="${RUSTFLAGS:-} -Zsanitizer=address -Cforce-frame-pointers=yes"
+              cargo +"$ASAN_TOOLCHAIN" test --locked --workspace --all-features --tests \
+                --target x86_64-unknown-linux-gnu -Zbuild-std ${{ matrix.profile == 'release' && '--release' || '' }}
+            '
+        env:
+          CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: "true"
 
       - name: Upload sanitizer log
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: sanitize-log-${{ matrix.optimize }}
-          path: sanitize-${{ matrix.optimize }}.log
+          name: sanitize-log-${{ matrix.profile }}
+          path: sanitize-${{ matrix.profile }}.log
           if-no-files-found: ignore
           retention-days: 14

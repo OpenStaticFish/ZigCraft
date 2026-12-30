@@ -162,6 +162,7 @@ uint encodeMeta(uint tile_id, float skylight, float ao) {
 }
 
 uint allocVertices(uint render_pass, uint count) {
+    if (render_pass > PASS_FLUID) return INVALID_VERTEX_OFFSET;
     uint local_offset = 0u;
     uint overflow_bit = OVERFLOW_SOLID;
 
@@ -273,6 +274,47 @@ void emitZQuad(uint base_idx, uint x, uint y, uint z, bool is_south, vec3 base_c
     emitQuad(base_idx, p0, p1, p2, p3, normal, base_color * 0.7, tile_id, vec2(0.0), vec2(1.0));
 }
 
+bool available(uint idx, uint bit, uint block_type) {
+    return (face_mask[idx] & bit) != 0u && (merge_mask[idx] & bit) == 0u
+        && slice_blocks[idx] == block_type;
+}
+
+// Elect one writer per slice for the two-dimensional greedy sweep. Other
+// lanes can still emit the side faces in parallel after the shared-data
+// barrier. They never touch merge_mask during the sweep.
+void emitMergedPlane(uint face, uint y) {
+    uint bit = 1u << face;
+    bool top = face == FACE_TOP;
+    for (uint z = 0u; z < CHUNK_Z; z++) {
+        for (uint x = 0u; x < CHUNK_X; x++) {
+            uint idx = x + z * CHUNK_X;
+            uint block_type = slice_blocks[idx];
+            if (!available(idx, bit, block_type)) continue;
+
+            uint width = 1u;
+            while (x + width < CHUNK_X && available(idx + width, bit, block_type)) width++;
+            uint height = 1u;
+            while (z + height < CHUNK_Z) {
+                uint row = idx + height * CHUNK_X;
+                uint dx = 0u;
+                while (dx < width && available(row + dx, bit, block_type)) dx++;
+                if (dx != width) break;
+                height++;
+            }
+            for (uint dz = 0u; dz < height; dz++)
+                for (uint dx = 0u; dx < width; dx++)
+                    merge_mask[idx + dz * CHUNK_X + dx] |= bit;
+
+            uint out_idx = allocVertices(getRenderPass(block_type), 6u);
+            if (out_idx != INVALID_VERTEX_OFFSET) {
+                emitYQuad(out_idx, x, z, width, height, top ? y + 1u : y, top,
+                          getBlockColor(block_type), getTileId(block_type, face));
+            }
+            x += width - 1u;
+        }
+    }
+}
+
 void main() {
     uint local_x = gl_LocalInvocationID.x;
     uint local_z = gl_LocalInvocationID.y;
@@ -304,80 +346,15 @@ void main() {
     merge_mask[thread_id] = 0u;
     barrier();
 
+    if (thread_id == 0u) {
+        emitMergedPlane(FACE_TOP, slice_y);
+        emitMergedPlane(FACE_BOTTOM, slice_y);
+    }
+
     if (block_type == 0u) return;
 
     uint render_pass = getRenderPass(block_type);
     vec3 base_color = getBlockColor(block_type);
-
-    if ((mask & (1u << FACE_TOP)) != 0u && (merge_mask[thread_id] & (1u << FACE_TOP)) == 0u) {
-        uint merge_width = 1u;
-        for (uint dx = local_x + 1u; dx < 16u; dx++) {
-            uint other_tid = dx + local_z * 16u;
-            if ((face_mask[other_tid] & (1u << FACE_TOP)) != 0u && (merge_mask[other_tid] & (1u << FACE_TOP)) == 0u && slice_blocks[other_tid] == block_type) {
-                merge_width++;
-                merge_mask[other_tid] |= (1u << FACE_TOP);
-            } else {
-                break;
-            }
-        }
-
-        uint merge_height = 1u;
-        for (uint dz = local_z + 1u; dz < 16u; dz++) {
-            bool can_extend = true;
-            for (uint dx = 0u; dx < merge_width; dx++) {
-                uint other_tid = (local_x + dx) + dz * 16u;
-                if ((face_mask[other_tid] & (1u << FACE_TOP)) == 0u || (merge_mask[other_tid] & (1u << FACE_TOP)) != 0u || slice_blocks[other_tid] != block_type) {
-                    can_extend = false;
-                    break;
-                }
-            }
-            if (!can_extend) break;
-            for (uint dx = 0u; dx < merge_width; dx++) {
-                uint other_tid = (local_x + dx) + dz * 16u;
-                merge_mask[other_tid] |= (1u << FACE_TOP);
-            }
-            merge_height++;
-        }
-        merge_mask[thread_id] |= (1u << FACE_TOP);
-
-        uint base_idx = allocVertices(render_pass, 6u);
-        if (base_idx != INVALID_VERTEX_OFFSET) emitYQuad(base_idx, local_x, local_z, merge_width, merge_height, slice_y + 1u, true, base_color, getTileId(block_type, FACE_TOP));
-    }
-
-    if ((mask & (1u << FACE_BOTTOM)) != 0u && (merge_mask[thread_id] & (1u << FACE_BOTTOM)) == 0u) {
-        uint merge_width = 1u;
-        for (uint dx = local_x + 1u; dx < 16u; dx++) {
-            uint other_tid = dx + local_z * 16u;
-            if ((face_mask[other_tid] & (1u << FACE_BOTTOM)) != 0u && (merge_mask[other_tid] & (1u << FACE_BOTTOM)) == 0u && slice_blocks[other_tid] == block_type) {
-                merge_width++;
-                merge_mask[other_tid] |= (1u << FACE_BOTTOM);
-            } else {
-                break;
-            }
-        }
-
-        uint merge_height = 1u;
-        for (uint dz = local_z + 1u; dz < 16u; dz++) {
-            bool can_extend = true;
-            for (uint dx = 0u; dx < merge_width; dx++) {
-                uint other_tid = (local_x + dx) + dz * 16u;
-                if ((face_mask[other_tid] & (1u << FACE_BOTTOM)) == 0u || (merge_mask[other_tid] & (1u << FACE_BOTTOM)) != 0u || slice_blocks[other_tid] != block_type) {
-                    can_extend = false;
-                    break;
-                }
-            }
-            if (!can_extend) break;
-            for (uint dx = 0u; dx < merge_width; dx++) {
-                uint other_tid = (local_x + dx) + dz * 16u;
-                merge_mask[other_tid] |= (1u << FACE_BOTTOM);
-            }
-            merge_height++;
-        }
-        merge_mask[thread_id] |= (1u << FACE_BOTTOM);
-
-        uint base_idx = allocVertices(render_pass, 6u);
-        if (base_idx != INVALID_VERTEX_OFFSET) emitYQuad(base_idx, local_x, local_z, merge_width, merge_height, slice_y, false, base_color, getTileId(block_type, FACE_BOTTOM));
-    }
 
     if ((mask & (1u << FACE_EAST)) != 0u) {
         uint base_idx = allocVertices(render_pass, 6u);

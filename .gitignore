@@ -1,9 +1,5 @@
-zig-cache/
-.zig-cache/
-.zig-cache-new/
-zig-out/
 blocks-temp/
-libs/zig-image/
+/imgui.ini
 result
 node_modules/
 __pycache__/
@@ -28,10 +24,6 @@ zigcraft-minidumps/
 *.swp
 .DS_Store
 *.spv
-!assets/shaders/vulkan/lpv_inject.comp.spv
-!assets/shaders/vulkan/lpv_propagate.comp.spv
-!assets/shaders/vulkan/water.frag.spv
-!assets/shaders/vulkan/water.vert.spv
 wiki/
 *.exr
 *.hdr
@@ -45,3 +37,9 @@ CODEBASE_REPORT.md
 !.opencode/skills/
 !.opencode/skills/*/
 !.opencode/skills/*/SKILL.md
+
+# Cargo build output and local measurements
+/target/
+/dist/
+/benchmark-results/
+/coverage/

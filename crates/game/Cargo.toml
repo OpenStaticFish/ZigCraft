@@ -1,0 +1,21 @@
+[package]
+name = "zc-game"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+zc-environment.workspace = true
+zc-voxel.workspace = true
+glam.workspace = true
+hecs.workspace = true
+serde.workspace = true
+anyhow.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

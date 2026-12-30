@@ -1,11 +1,19 @@
 #version 450
 
+layout(constant_id = 0) const int KERNEL_SAMPLES = 16;
+
 layout (location = 0) in vec2 inUV;
 layout (location = 0) out float outAO;
 
 layout (binding = 0) uniform sampler2D samplerDepth;
 layout (binding = 1) uniform sampler2D samplerNormal;
 layout (binding = 2) uniform sampler2D samplerNoise;
+
+// Geometry stores world-space normals, but positions reconstructed from depth
+// and all of the hemisphere samples below use camera coordinates.
+layout(push_constant) uniform CameraRotation {
+    mat4 worldToView;
+} camera;
 
 layout (binding = 3) uniform SSAOParams {
     mat4 projection;
@@ -38,7 +46,7 @@ void main() {
         outAO = 1.0;
         return;
     }
-    normal = normalize(normal);
+    normal = normalize(mat3(camera.worldToView) * normal);
 
     vec3 fragPos = getViewPos(inUV, depth);
 
@@ -54,7 +62,7 @@ void main() {
     mat3 TBN = mat3(tangent, bitangent, normal);
 
     float occlusion = 0.0;
-    for (int i = 0; i < 16; i++) {
+    for (int i = 0; i < KERNEL_SAMPLES; i++) {
         // Get sample position in view space
         vec3 samplePos = TBN * params.samples[i].xyz;
         samplePos = fragPos + samplePos * params.radius;
@@ -73,5 +81,5 @@ void main() {
         occlusion += (sampleDepth >= samplePos.z + params.bias ? 1.0 : 0.0) * rangeCheck;
     }
 
-    outAO = 1.0 - (occlusion / 16.0);
+    outAO = 1.0 - (occlusion / float(KERNEL_SAMPLES));
 }

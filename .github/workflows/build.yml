@@ -39,47 +39,48 @@ jobs:
     permissions:
       contents: read
     runs-on: celesto-small
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ inputs.ref }}
+          persist-credentials: false
 
-      - name: Setup devenv
-        uses: ./.github/actions/setup-devenv
+      - uses: ./.github/actions/setup-rust
 
-      - name: Check Zig formatting
-        run: devenv shell --profile unit -- zig fmt --check src/ modules/
+      - name: Check workspace formatting
+        run: devenv shell --profile unit -- cargo fmt --all -- --check
 
   compile:
     needs: changes
     if: needs.changes.outputs.game == 'true'
     permissions:
       contents: read
-      id-token: write
     runs-on: celesto-memory
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ inputs.ref }}
+          persist-credentials: false
 
-      - name: Setup devenv
-        uses: ./.github/actions/setup-devenv
+      - uses: ./.github/actions/setup-rust
 
-      - name: Build
-        run: devenv shell --profile unit -- devenv tasks run zigcraft:build
-
-      - name: Prepare Artifact
+      - name: Compile the release game and check native dependencies
         run: |
-          mkdir -p dist
-          cp -L dist/bin/zigcraft dist/zigcraft-linux
+          devenv shell --profile unit -- cargo build --locked --release -p zigcraft
+          devenv shell --profile unit -- cargo xtask doctor --binary target/release/zigcraft
+
+      # The development texture packs cannot be redistributed.
+      - name: Stage the Linux build-only binary
+        run: install -Dm755 target/release/zigcraft dist/zigcraft-linux
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v7
         with:
           name: zigcraft
           path: dist/zigcraft-linux
+          if-no-files-found: error
           retention-days: 7
 
   build:
@@ -103,41 +104,42 @@ jobs:
     if: ${{ !cancelled() && needs.build.result == 'success' && needs.changes.outputs.game == 'true' }}
     permissions:
       contents: read
-      id-token: write
     runs-on: celesto-memory
-    timeout-minutes: 30
+    timeout-minutes: 60
     needs: [changes, build]
     strategy:
       fail-fast: false
       matrix:
-        optimize: [Debug, ReleaseSafe]
+        profile: [debug, release]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ inputs.ref }}
+          persist-credentials: false
 
-      - name: Setup devenv
-        uses: ./.github/actions/setup-devenv
+      - uses: ./.github/actions/setup-rust
 
-      - name: Setup Zig cache
-        uses: ./.github/actions/setup-zig-cache
-        with:
-          cache-key-prefix: zig-ci-unit-${{ matrix.optimize }}
+      - name: Check the game without optional UI features
+        if: matrix.profile == 'debug'
+        run: devenv shell --profile unit -- cargo check --locked -p zigcraft --no-default-features
 
-      - name: Run unit tests (${{ matrix.optimize }})
+      - name: Run Clippy, crate boundary checks, tests and fuzz cases
         uses: ./.github/actions/run-with-log
         with:
-          name: Unit Test (${{ matrix.optimize }})
-          timeout: 25m
-          log-file: unit-test-${{ matrix.optimize }}.log
-          command: devenv shell --profile unit -- zig build -j2 -Doptimize=${{ matrix.optimize }} test
+          name: Unit Test (${{ matrix.profile }})
+          timeout: 50m
+          log-file: unit-test-${{ matrix.profile }}.log
+          command: devenv shell --profile unit -- cargo xtask check --all-features ${{ matrix.profile == 'release' && '--release' || '' }}
+        env:
+          # Keep overflow checks in optimized tests while exercising release-only code.
+          CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: "true"
 
       - name: Upload unit test log
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: unit-test-log-${{ matrix.optimize }}
-          path: unit-test-${{ matrix.optimize }}.log
+          name: unit-test-log-${{ matrix.profile }}
+          path: unit-test-${{ matrix.profile }}.log
           if-no-files-found: ignore
           retention-days: 7
 
@@ -147,14 +149,15 @@ jobs:
     permissions:
       contents: read
     runs-on: celesto-small
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ inputs.ref }}
-      - uses: ./.github/actions/setup-devenv
-      - run: devenv shell --profile unit -- bash scripts/check_spirv_sizes.sh
-      - run: devenv shell --profile unit -- bash scripts/check_shadow_abi.sh
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
+      - name: Compile GLSL and check SPIR-V, size budgets and shadow layouts
+        run: devenv shell --profile unit -- cargo xtask shaders check
 
   unit-test:
     permissions: {}
@@ -183,97 +186,44 @@ jobs:
       (needs.changes.outputs.game == 'false' || needs.unit-test-matrix.result == 'success')
     permissions:
       contents: read
-      id-token: write
     runs-on: celesto-memory
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ inputs.ref }}
+          persist-credentials: false
 
-      - name: Setup devenv
-        uses: ./.github/actions/setup-devenv
+      - uses: ./.github/actions/setup-rust
 
-      - name: Setup Zig cache
-        uses: ./.github/actions/setup-zig-cache
-        with:
-          cache-key-prefix: zig-ci-graphics
+      - uses: ./.github/actions/setup-lavapipe
 
-      - name: Ensure jq is available for Lavapipe setup
-        run: |
-          if ! command -v jq >/dev/null; then
-            sudo apt-get update -qq
-            sudo apt-get install -y --no-install-recommends jq
-          fi
-
-      - name: Start headless Wayland compositor
-        uses: ./.github/actions/start-weston
-
-      - name: Setup Lavapipe Vulkan validation
-        uses: ./.github/actions/setup-lavapipe
-
-      - name: Run integration smoke test
+      # The Rust suite owns Weston for the presentation and keyboard checks.
+      # Smoke, robustness, save/reload, both UIs, actors and weather run offscreen.
+      - name: Verify graphics and presentation
         uses: ./.github/actions/run-with-log
         with:
-          name: Integration Test
-          timeout: 25m
+          name: Vulkan integration
+          timeout: 60m
           log-file: integration-test.log
-          command: devenv shell --profile graphics -- zig build -j2 test-integration -Dskip-present=true
+          command: devenv shell --profile graphics -- cargo xtask graphics all --rmlui --compositor pixman --output screenshots/graphics
         env:
           VK_LAYER_ENABLES: VK_VALIDATION_FEATURE_ENABLE_BEST_PRACTICES_EXT,VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT
-
-      - name: Run presentation smoke test
-        uses: ./.github/actions/run-with-log
-        with:
-          name: Presentation Test
-          timeout: 5m
-          log-file: presentation-test.log
-          command: devenv shell --profile graphics -- zig build -j2 test-integration
-        env:
-          VK_LAYER_ENABLES: VK_VALIDATION_FEATURE_ENABLE_BEST_PRACTICES_EXT,VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT
-
-      - name: Run world load smoke test (headless)
-        uses: ./.github/actions/run-with-log
-        with:
-          name: World Smoke Test
-          timeout: 15m
-          log-file: world-smoke-test.log
-          command: devenv shell --profile graphics -- zig build -j2 run -Dsmoke-test=true -Dskip-present=true
-        env:
-          XDG_RUNTIME_DIR: /tmp/runtime-runner
-          WAYLAND_DISPLAY: headless
-          ZIGCRAFT_SMOKE_FRAMES: "3"
-          ZIGCRAFT_SAFE_MODE: "1"
+          ZIGCRAFT_MINIDUMP_DIR: ${{ github.workspace }}/zigcraft-minidumps
 
       - name: Fail on Vulkan validation log errors
-        run: |
-          set -euo pipefail
-          if grep -En 'Vulkan validation error|Validation Error:|VUID-' integration-test.log presentation-test.log world-smoke-test.log; then
-            echo "Vulkan validation errors were found in integration logs." >&2
-            exit 1
-          else
-            status=$?
-            if [[ $status -ne 1 ]]; then
-              echo "Could not scan Vulkan integration logs." >&2
-              exit "$status"
-            fi
-          fi
-          echo "No Vulkan validation errors found in integration logs."
+        uses: ./.github/actions/check-vulkan-log
+        with:
+          log-file: integration-test.log
 
-      - name: Stop headless Wayland compositor
-        if: always()
-        uses: ./.github/actions/stop-weston
-
-      - name: Upload integration logs
+      - name: Upload integration diagnostics
         if: failure()
         uses: actions/upload-artifact@v7
         with:
           name: integration-test-logs
           path: |
             integration-test.log
-            presentation-test.log
-            world-smoke-test.log
-            weston.log
+            screenshots/graphics/
           if-no-files-found: ignore
           retention-days: 7
 
@@ -297,62 +247,55 @@ jobs:
         include:
           - os: windows-latest
             artifact_name: zigcraft-windows
-            binary_path: zig-out/bin/zigcraft.exe
+            binary_path: target/release/zigcraft.exe
           - os: macos-latest
             artifact_name: zigcraft-macos-build-only
-            binary_path: zig-out/bin/zigcraft
+            binary_path: target/release/zigcraft
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ inputs.ref }}
+          persist-credentials: false
 
-      - name: Setup Zig
-        uses: mlugg/setup-zig@v2
-        with:
-          version: 0.16.0
+      - name: Select the checked-in Rust toolchain
+        run: rustup show active-toolchain
 
-      - name: Setup MSYS2
+      - name: Install Windows SDL3 and shader tools
         if: runner.os == 'Windows'
-        uses: msys2/setup-msys2@v2
-        with:
-          msystem: UCRT64
-          path-type: inherit
-          update: true
-
-      - name: Install Windows Vulkan SDK
-        if: runner.os == 'Windows'
-        run: choco install vulkan-sdk --no-progress -y
-
-      - name: Install Windows dependencies
-        if: runner.os == 'Windows'
-        shell: msys2 {0}
-        run: pacman --noconfirm -S --needed mingw-w64-ucrt-x86_64-sdl3 mingw-w64-ucrt-x86_64-vulkan-loader mingw-w64-ucrt-x86_64-vulkan-headers
-
-      - name: Expose Windows Vulkan import library
-        if: runner.os == 'Windows'
-        shell: msys2 {0}
+        shell: pwsh
         run: |
-          if [ -f /ucrt64/lib/libvulkan.dll.a ] && [ ! -f /ucrt64/lib/libvulkan.a ]; then
-            cp /ucrt64/lib/libvulkan.dll.a /ucrt64/lib/libvulkan.a
+          vcpkg install sdl3:x64-windows
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $lib = Join-Path $env:VCPKG_INSTALLATION_ROOT 'installed/x64-windows/lib'
+          if (!(Test-Path "$lib/SDL3.lib")) { throw "SDL3 import library missing" }
+          "RUSTFLAGS=-Lnative=$lib" >> $env:GITHUB_ENV
+          "SDL3_NO_PKG_CONFIG=1" >> $env:GITHUB_ENV
+          choco install vulkan-sdk --no-progress -y
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $sdk = Get-ChildItem 'C:/VulkanSDK' -Directory | Sort-Object Name -Descending | Select-Object -First 1
+          $bin = Join-Path $sdk.FullName 'Bin'
+          if (!(Test-Path "$bin/spirv-val.exe")) { throw "SPIR-V validator missing" }
+          if (!(Test-Path "$bin/glslangValidator.exe")) {
+            Copy-Item "$bin/glslang.exe" "$bin/glslangValidator.exe"
+          }
+          $bin >> $env:GITHUB_PATH
+
+      - name: Install macOS SDL3 and shader tools
+        if: runner.os == 'macOS'
+        run: |
+          brew install sdl3 pkgconf glslang spirv-tools
+          command -v spirv-val
+          if ! command -v glslangValidator; then
+            mkdir -p "$RUNNER_TEMP/shader-tools"
+            ln -s "$(command -v glslang)" "$RUNNER_TEMP/shader-tools/glslangValidator"
+            echo "$RUNNER_TEMP/shader-tools" >> "$GITHUB_PATH"
           fi
+          echo "PKG_CONFIG_PATH=$(brew --prefix sdl3)/lib/pkgconfig" >> "$GITHUB_ENV"
 
-      - name: Install macOS dependencies
-        if: runner.os == 'macOS'
-        run: brew install sdl3 molten-vk vulkan-loader
-
-      - name: Build Windows
-        if: runner.os == 'Windows'
-        shell: msys2 {0}
-        env:
-          CPATH: /ucrt64/include
-          LIBRARY_PATH: /ucrt64/lib
-        run: zig build --search-prefix /ucrt64 -Dimgui=false
-
-      - name: Build macOS
-        if: runner.os == 'macOS'
-        run: zig build -Dimgui=false
+      - name: Build without the optional native UI integrations
+        run: cargo build --locked --release -p zigcraft --no-default-features
 
       - name: Upload platform binary
         uses: actions/upload-artifact@v7

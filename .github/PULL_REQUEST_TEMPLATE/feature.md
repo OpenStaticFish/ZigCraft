@@ -15,10 +15,10 @@ Related to #(issue number)
 ## ✅ Checklist
 - [ ] Code follows `AGENTS.md` conventions
 - [ ] Added unit tests for new logic
-- [ ] Ran `zig build test` (all tests pass)
-- [ ] Ran `zig fmt src/` (formatted code)
-- [ ] For new textures: ran `./scripts/process_textures.sh`
-- [ ] For shader changes: validated with `zig build test`
+- [ ] Ran `devenv shell --profile unit -- cargo xtask check --all-features`
+- [ ] Checked formatting with `devenv shell -- cargo fmt --all -- --check`
+- [ ] Processed new textures with `cargo xtask assets process <pack> 512` and checked asset budgets
+- [ ] Verified shader changes with `cargo xtask shaders check` and the relevant graphics suite
 - [ ] Visually tested graphics changes (if applicable)
 
 ## 📸 Screenshots / Videos

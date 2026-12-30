@@ -1,0 +1,33 @@
+name: Set up Rust
+description: Use the project toolchain through devenv and reuse locked Cargo downloads on Linux
+
+runs:
+  using: composite
+  steps:
+    - uses: ./.github/actions/setup-devenv
+
+    # Only cache dependency downloads. Keep executables, credentials, native
+    # objects and generated shaders out of caches shared by different jobs.
+    - name: Cache Cargo downloads
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cargo/git/db
+        key: cargo-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', '.cargo/config.toml') }}
+        restore-keys: |
+          cargo-v1-${{ runner.os }}-${{ runner.arch }}-
+
+    - name: Resolve the pinned toolchain
+      shell: bash
+      run: |
+        set -euo pipefail
+        devenv shell --profile unit -- bash -euc '
+          rustup show active-toolchain
+          rustc -Vv
+          cargo --version
+        '
+        echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
+        # Keep the same two compiler jobs as the previous Celesto builds.
+        echo "CARGO_BUILD_JOBS=2" >> "$GITHUB_ENV"
