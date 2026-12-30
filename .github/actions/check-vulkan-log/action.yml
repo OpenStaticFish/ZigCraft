@@ -1,0 +1,28 @@
+name: Check Vulkan validation output
+description: Reject missing logs, unreadable logs and Vulkan validation errors
+
+inputs:
+  log-file:
+    required: true
+    description: Captured application and validation layer output
+
+runs:
+  using: composite
+  steps:
+    - name: Inspect validation messages
+      shell: bash
+      env:
+        LOG_FILE: ${{ inputs.log-file }}
+      run: |
+        set -euo pipefail
+        if [[ ! -s "$LOG_FILE" || ! -r "$LOG_FILE" ]]; then
+          echo "Missing, empty or unreadable Vulkan log: $LOG_FILE" >&2
+          exit 1
+        fi
+        if grep -Ein 'vuid-|validation.*(error|failed)|(error|failed).*validation' -- "$LOG_FILE"; then
+          echo "Vulkan validation errors in $LOG_FILE" >&2
+          exit 1
+        else
+          # grep exits 1 for no matches. An I/O error must fail the job.
+          test "$?" -eq 1
+        fi

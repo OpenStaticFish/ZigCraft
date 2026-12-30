@@ -11,7 +11,7 @@ paths=$(sed -n 's/^scan_paths=//p' "$work/selection")
 gh issue list --state open --label automated-audit --limit 50 --json number,title > "$work/issues"
 gh pr list --state open --limit 50 --json number,title > "$work/prs"
 {
-    sed "s|\\\$MODULE_PATH/|$paths|g; s|src/{module}/|$paths|g" .github/prompts/audit.md
+    sed "s|\\\$MODULE_PATH|$paths|g" .github/prompts/audit.md
     cat <<'EOF'
 
 In this workflow you read the repository; the publisher handles GitHub and all shell commands.
@@ -31,13 +31,13 @@ tail -n +2 "$work/finding" > "$work/body"
 
 # Require a citation in the selected module. Keying it independently of the
 # title catches a rewritten report; the run marker covers a retry after POST.
-location=$(grep -oEm1 '(src|modules)/[a-zA-Z0-9_/-]+\.zig:[1-9][0-9]*' "$work/body" | head -n 1)
+location=$(grep -oEm1 '(apps|crates|tools)/[a-z0-9-]+/src/[a-zA-Z0-9_/-]+\.rs:[1-9][0-9]*' "$work/body" | head -n 1)
 file=${location%:*}
 read -ra roots <<< "$paths"
 [[ "$(git ls-tree -r --name-only HEAD -- "${roots[@]}" | grep -Fx -- "$file")" == "$file" ]]
 [[ ${location##*:} -le $(wc -l < "$file") ]]
 # shellcheck disable=SC2016 # Match the Markdown backticks in the prompt template.
-scope=$(sed -nE 's/^.*\*\*Function\/Scope:\*\* `([a-zA-Z_][a-zA-Z0-9_.]*)`.*/\1/p' "$work/body" | head -n 1)
+scope=$(sed -nE 's/^.*\*\*Function\/Scope:\*\* `([a-zA-Z_][a-zA-Z0-9_:]*)`.*/\1/p' "$work/body" | head -n 1)
 key=$location
 if [[ -n "$scope" ]]; then key="$file:$scope"; fi
 marker=$(printf '%s' "$key" | sha256sum | cut -d' ' -f1)

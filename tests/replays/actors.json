@@ -1,0 +1,57 @@
+{
+  "steps": [
+    {
+      "feet": [8.5, 65, 8.5],
+      "angles": [0, 0],
+      "draw_clouds": false,
+      "input": { "commands": ["toggle_clock"] },
+      "capture": "empty.png"
+    },
+    {
+      "actors": {
+        "version": 1,
+        "entities": [
+          {
+            "handle": 4294967296,
+            "transform": { "center": [12, 67.5, 8.5] },
+            "body": {},
+            "appearance": { "block": 1 }
+          }
+        ]
+      },
+      "expect_grounded_actors": 0,
+      "capture": "falling.png"
+    },
+    { "ticks": 60, "expect_grounded_actors": 1, "capture": "landed.png" },
+    {
+      "actors": {
+        "version": 1,
+        "entities": [
+          {
+            "handle": 4294967296,
+            "transform": { "center": [12, 65.501, 8.5] },
+            "body": {},
+            "appearance": { "block": 1, "tint": [1, 0.1, 0.1] }
+          }
+        ]
+      },
+      "expect_grounded_actors": 1,
+      "capture": "tinted.png"
+    },
+    {
+      "actors": {
+        "version": 1,
+        "entities": [
+          {
+            "handle": 4294967296,
+            "transform": { "center": [12, 65.501, 8.5] },
+            "body": {},
+            "appearance": { "block": 1, "hidden": true }
+          }
+        ]
+      },
+      "expect_grounded_actors": 1,
+      "capture": "hidden.png"
+    }
+  ]
+}

@@ -1,0 +1,120 @@
+{
+  "schema_version": 4,
+  "artifact_type": "benchmark-result",
+  "preset": "low",
+  "scenario": "traversal",
+  "world_seed": 12345,
+  "build": {
+    "mode": "ReleaseFast",
+    "world": "normal",
+    "timing_limits_enforced": true,
+    "sampled_scene": "world",
+    "headless": true,
+    "resolution": [
+      1920,
+      1080
+    ]
+  },
+  "provenance": {
+    "gpu_adapter": "unknown",
+    "gpu_driver": "unknown",
+    "runner": "unknown",
+    "zig_toolchain": "0.16.0"
+  },
+  "render_distance": 6,
+  "gpu_memory_mb_avg": 174.765869140625,
+  "gpu_memory_mb_max": 174.765869140625,
+  "frames": 12135,
+  "duration_s": 5,
+  "frame_time_method": "uncapped-wall-clock",
+  "fps": {
+    "min": 406.5313415527344,
+    "avg": 2426.9100475354085,
+    "max": 10052.67578125,
+    "p1": 991.8686682128906,
+    "p5": 1560.4543334960936,
+    "p50": 2715.25146484375,
+    "p95": 3244.635717773437,
+    "p99": 7240.30864257812
+  },
+  "frame_ms": {
+    "min": 0.09947599470615387,
+    "avg": 0.41204658615819995,
+    "max": 2.4598350524902344,
+    "p1": 0.1381162080168724,
+    "p5": 0.3082010060548782,
+    "p50": 0.3682900071144104,
+    "p95": 0.6408390045166014,
+    "p99": 1.0082014584541314
+  },
+  "max_frame_ms": 2.4598350524902344,
+  "cpu_ms_avg": 0.41204658615819995,
+  "cpu_phase_ms_avg": {
+    "begin_frame": 0.2639385460238984,
+    "fence_wait_within_begin_frame": 0.2617337744622301,
+    "screen_update": 0.013532990852904629,
+    "record_draw": 0.10816055212196132,
+    "end_frame_submit": 0.01510727309435522
+  },
+  "gpu_ms": {
+    "total_method": "measured-submission-timestamps",
+    "shadow_avg": 0,
+    "opaque_avg": 0.21293384744691712,
+    "total_avg": 0.38056882726934943,
+    "total": {
+      "min": 0.29919999837875366,
+      "avg": 0.38056882726934943,
+      "max": 0.5368800163269043,
+      "p1": 0.30601359248161314,
+      "p5": 0.3171600103378296,
+      "p50": 0.35552000999450684,
+      "p95": 0.5049999952316284,
+      "p99": 0.5213463819026947
+    },
+    "completed_samples": 12135,
+    "completed_pass_ms_avg": {
+      "shadow": 0,
+      "g_pass": 0,
+      "ssao": 0,
+      "lpv": 0,
+      "sky": 0.06340761443912418,
+      "opaque": 0.21293384744691712,
+      "bloom": 0,
+      "fxaa": 0.038287742862951425,
+      "post_process": 0.061727644076404325,
+      "water_reflection": 0.023857585474124258,
+      "water": 0.026191917603292862,
+      "cloud": 0,
+      "entity": 0.030739200639384588,
+      "taa": 0,
+      "mesh_build": 0
+    }
+  },
+  "draw_calls_avg": 296.19958796868565,
+  "vertices_avg": 780232.0449938196,
+  "chunks_rendered_avg": 111.38805109188299,
+  "worst_frame": {
+    "frame_index": 2149,
+    "frame_ms": 2.4598350524902344,
+    "gpu_total_ms": 0.4591600000858307,
+    "dominant_gpu_pass": "opaque",
+    "dominant_gpu_pass_ms": 0.2138800024986267,
+    "cpu_phase_ms": {
+      "begin_frame": 0.885578,
+      "fence_wait_within_begin_frame": 0.8803279995918274,
+      "screen_update": 0.00519,
+      "record_draw": 1.521028,
+      "end_frame_submit": 0.035477
+    },
+    "retired_gpu_frame_index": 7175
+  },
+  "completion": {
+    "scenario_completed": true,
+    "sampled_duration_s": 5.000196933746338,
+    "requested_duration_s": 5,
+    "sampled_frame_count": 12135,
+    "warmup_ready": true,
+    "warmup_timed_out": false,
+    "evidence_mode": false
+  }
+}

@@ -1,0 +1,25 @@
+[package]
+name = "zc-world"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+bytemuck.workspace = true
+glam.workspace = true
+zc-voxel.workspace = true
+zc-worldgen.workspace = true
+zc-world-store.workspace = true
+zc-meshing.workspace = true
+crossbeam-channel.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+crc32fast.workspace = true

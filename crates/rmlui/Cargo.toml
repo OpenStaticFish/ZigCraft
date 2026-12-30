@@ -1,0 +1,36 @@
+[package]
+name = "zc-rmlui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+native = [
+    "dep:anyhow",
+    "dep:image",
+    "dep:pkg-config",
+    "dep:sdl3",
+    "dep:tracing",
+    "dep:zc-platform",
+    "dep:zc-renderer",
+]
+
+[dependencies]
+anyhow = { workspace = true, optional = true }
+image = { workspace = true, optional = true }
+sdl3 = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true }
+zc-platform = { workspace = true, optional = true }
+zc-renderer = { workspace = true, optional = true }
+
+[build-dependencies]
+pkg-config = { version = "0.3", optional = true }
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -9,4 +9,4 @@ Before public release or redistribution, replace placeholder textures with origi
 When adding or replacing textures:
 - Keep source attribution and license information with the asset pack.
 - Prefer stable project-facing filenames in `default/` so block mappings do not need one-off code changes.
-- Use `scripts/process_textures.sh` for high-resolution PBR source material when applicable.
+- Preview high-resolution PBR conversions with `cargo xtask assets process <pack> 512 --dry-run`. Omit `--dry-run` to write PNG files, then run `cargo xtask assets check --all --include-untracked`.

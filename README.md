@@ -3,255 +3,168 @@
 ```
  /$$$$$$$$ /$$$$$$  /$$$$$$   /$$$$$$  /$$$$$$$   /$$$$$$  /$$$$$$$$ /$$$$$$$$
 |_____ $$ |_  $$_/ /$$__  $$ /$$__  $$| $$__  $$ /$$__  $$| $$_____/|__  $$__/
-     /$$/   | $$  | $$  \__/| $$  \__/| $$  \ $$| $$  \ $$| $$         | $$   
-    /$$/    | $$  | $$ /$$$$| $$      | $$$$$$$/| $$$$$$$$| $$$$$      | $$   
-   /$$/     | $$  | $$|_  $$| $$      | $$__  $$| $$__  $$| $$__/      | $$   
-  /$$/      | $$  | $$  \ $$| $$    $$| $$  \ $$| $$  | $$| $$         | $$   
- /$$$$$$$$ /$$$$$$|  $$$$$$/|  $$$$$$/| $$  | $$| $$  | $$| $$         | $$   
-|________/|______/ \______/  \______/ |__/  |__/|__/  |__/|__/         |__/   
+     /$$/   | $$  | $$  \__/| $$  \__/| $$  \ $$| $$  \ $$| $$         | $$
+    /$$/    | $$  | $$ /$$$$| $$      | $$$$$$$/| $$$$$$$$| $$$$$      | $$
+   /$$/     | $$  | $$|_  $$| $$      | $$__  $$| $$__  $$| $$__/      | $$
+  /$$/      | $$  | $$  \ $$| $$    $$| $$  \ $$| $$  | $$| $$         | $$
+ /$$$$$$$$ /$$$$$$|  $$$$$$/|  $$$$$$/| $$  | $$| $$  | $$| $$         | $$
+|________/|______/ \______/  \______/ |__/  |__/|__/  |__/|__/         |__/
 ```
 
   <img src="assets/screenshots/distant-lod-landscape.png" alt="Historical ZigCraft terrain landscape screenshot" width="100%" />
 
   # ⚡ ZigCraft ⚡
 
-  [![Zig](https://img.shields.io/badge/Zig-0.16.0-orange.svg?logo=zig)](https://ziglang.org/)
+  [![Rust](https://img.shields.io/badge/Rust-2024-orange.svg?logo=rust)](rust-toolchain.toml)
   [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-  [![Build Status](https://github.com/OpenStaticFish/ZigCraft/actions/workflows/build.yml/badge.svg)](https://github.com/OpenStaticFish/ZigCraft/actions)
 
-  A high-performance Minecraft-style voxel engine built with **Zig**, **SDL3**, and a modern **Vulkan** graphics pipeline.
+  A voxel sandbox with a custom Rust engine, SDL3 and Vulkan.
 </div>
 
----
+ZigCraft is an AI-assisted solo project by
+[OpenStaticFish](https://github.com/OpenStaticFish). Explore a seeded world,
+edit blocks across chunk boundaries, inspect live lighting, change the weather
+and return to saved worlds. The landscape above is a historical project
+screenshot. The [migration log](docs/rust-migration.md) records the transition
+to Rust and the compatibility checks.
 
-## 🚀 Overview
+## Play on Linux
 
-**ZigCraft** is a technical exploration of high-performance voxel rendering techniques, developed primarily as an AI-assisted solo project. It features a custom-built graphics abstraction layer, advanced terrain generation, and a multithreaded job system to handle massive world streaming with zero hitching.
+Install [devenv](https://devenv.sh/) and a Vulkan driver for your GPU.
+The renderer selects Vulkan 1.3 dynamic rendering when available and
+supports [traditional render passes](crates/renderer/README.md) back to Vulkan 1.0.
+The development shell supplies Rust, SDL3, the shader compilers and the
+local graphics tools. The first build can take several minutes.
 
-## ✨ Key Features
-
-### 🎨 Rendering Architecture
-- **Vulkan RHI**: Modern, explicit graphics API with persistent UBO mapping for high performance.
-- **PBR Rendering**: Physically Based Rendering with Cook-Torrance BRDF for realistic materials.
-- **Cascaded Shadow Maps (CSM)**: 3 cascades with configurable PCF sampling (4-16 samples).
-- **Atmospheric Scattering**: Physically-based day/night cycle with dynamic fog and sky rendering.
-- **Advanced Graphics Menu**: Real-time control over shadow quality, PBR, resolution scaling, and MSAA.
-- **Floating Origin & Reverse-Z**: Industry-standard techniques to eliminate precision jitter and Z-fighting at scale.
-- **Greedy Meshing**: Optimized chunk generation reducing draw call overhead and triangle counts.
-
-### 🌍 World Generation
-- **Biomes & Climate**: Multi-noise system based on temperature and humidity (11+ biomes).
-- **Infinite Terrain**: Seed-based, deterministic generation with domain warping and 3D caves.
-- **Greedy Meshing**: Optimized vertex data generation for maximum throughput.
-
-### 🛠️ Engine Core
-- **Multithreaded Pipeline**: Dedicated worker pools for generation (4 threads) and meshing (3 threads).
-- **Job Prioritization**: Proximity-based task scheduling ensures immediate loading of local chunks.
-- **Comprehensive Testing**: Unit tests covering math, worldgen, and core engine modules.
-- **Refined App Lifecycle**: Modular architecture with extracted systems for rendering, input, and world management.
-
-### 📊 Performance
-
-Optimized for high chunk render distances with greedy meshing, job-based multithreading, and a Vulkan RHI backend. Build with `-Doptimize=ReleaseFast` for best results.
-
-## ⌨️ Controls
-
-| Key | Action |
-|-----|--------|
-| **WASD** | Movement |
-| **Space / Shift** | Jump / Crouch (Fly Up / Down) |
-| **Left Ctrl** | Sprint |
-| **Mouse** | Look |
-| **Left Click / Right Click** | Mine Block / Place Block |
-| **Tab** | Toggle Mouse Capture / Menu |
-| **I** | Open Inventory |
-| **1-9** | Select Hotbar Slot |
-| **F / T** | Toggle Wireframe / Textures |
-| **V** | Toggle VSync |
-| **U / K** | Toggle Shadow Debug / Cycle Cascades |
-| **M** | Toggle World Map |
-| **N** | Freeze / Unfreeze Time |
-| **F2** | Toggle FPS Counter |
-| **F3** | Toggle Creative Mode |
-| **F5** | Toggle Block Info |
-| **Esc** | Menu / Pause |
-
-> **Note**: Time of day can be set via the inventory screen (buttons for DAWN, NOON, DUSK, NIGHT).
-
-## 🏗️ Build & Run
-
-This project uses **devenv** (Nix-based) for a reproducible development environment.
-
-### 🛠️ Development Setup
-
-After cloning or creating a new worktree, run the setup script to enable git hooks:
-
-```bash
-./scripts/setup-hooks.sh
+```sh
+devenv shell
+cargo xtask doctor
+cargo run --locked --release
 ```
 
-This configures a pre-push hook that runs:
-- `zig fmt --check src/` - formatting check
-- `zig build test` - full test suite
+Open **World Library** to create or load a save. To try a world directly,
+run one of these commands in the same shell.
 
-To bypass in emergencies: `git push --no-verify`
-
-### 🎮 Running the Game
-- **Run**: `devenv shell zig build run`
-- **Release build**: `devenv shell zig build run -Doptimize=ReleaseFast`
-
-### Debug Build Flags
-
-- **Smoke test**: `devenv shell zig build run -Dsmoke-test`
-- **Headless / no present**: `devenv shell zig build run -Dskip-present`
-- **Headless benchmark**: `devenv shell zig build benchmark -Dbenchmark-preset=low -Dbenchmark-duration=60 -Dbenchmark-output=benchmark-low.json`
-- **Auto-open a world**: `devenv shell zig build run -Dauto-world=normal`
-- **Open on monitor**: `devenv shell zig build run -Dmonitor-index=1`
-- **Open on Hyprland monitor**: `devenv shell zig build run -Dmonitor-name=DP-2`
-- **Force XWayland monitor placement**: `devenv shell zig build run -Dmonitor-index=1 -Dwindow-video-driver=x11`
-- **Background window launch**: `devenv shell zig build run -Dmonitor-name=DP-2 -Dwindow-video-driver=x11 -Dwindow-no-focus`
-- **Startup diagnostic**: `devenv shell zig build run -Dauto-world=normal -Dstartup-diagnostic-seconds=5 -Dskip-present`
-- **Worldgen climate snapshot JSON**: `devenv shell zig build worldgen-climate-snapshot -- --seed 42 --origin-x -256 --origin-z -256 --width 128 --depth 128 --step 4 --output zig-out/climate-42.json`
-- **Worldgen climate heatmap**: `devenv shell zig build worldgen-climate-snapshot -- --format ppm --field temperature --output zig-out/temperature-42.ppm`
-- **Chunk-only debug mode**: `devenv shell zig build run -Dchunk-debug-mode -Dauto-world=normal`
-- **Shadow/cave lighting capture**: `./scripts/capture_shadow_test.sh screenshots/shadow-test.png`
-
-`-Dchunk-debug-mode` strips the overworld down to basic chunks for isolation work:
-- water generation/rendering off by default
-- caves off by default
-- decorations/features off by default
-
-Re-enable individual systems with `-Dchunk-debug-enable=` using a comma-separated list:
-- `water`
-- `watergen`
-- `waterrender`
-- `caves`
-- `decorations`
-
-Examples:
-
-```bash
-# Water plus cave generation
-devenv shell zig build run -Dchunk-debug-mode -Dchunk-debug-enable=water,caves -Dauto-world=normal
-
-# Headless startup comparison after 5 seconds
-devenv shell zig build run -Dchunk-debug-mode -Dchunk-debug-enable=water,caves -Dauto-world=normal -Dstartup-diagnostic-seconds=5 -Dskip-present
+```sh
+cargo run --locked --release -- --auto-world normal --seed 42 --auto-preset high
+cargo run --locked --release -- --auto-world overworld-v2 --dynamic-weather
+cargo run --locked --release -- --auto-world flat --save-dir ./my-world
+cargo run --locked --release --features rmlui -- --ui rmlui
 ```
 
-The shadow/cave lighting capture launches a deterministic low-block test scene, applies a small shadow-focused graphics preset, waits 5 seconds after the target is ready, captures a PNG, and exits. It defaults to a `dug-cave` variant that matches a player-dug dirt/grass cave mouth. Use `ZIGCRAFT_SHADOW_TEST_VARIANT=bend ./scripts/capture_shadow_test.sh screenshots/shadow-bend.png` to check the older bend/deep-black regression. Override the wait with `ZIGCRAFT_SCREENSHOT_DELAY_SECONDS=8 ./scripts/capture_shadow_test.sh screenshots/shadow-test.png`. Screenshot paths are restricted to image extensions from `image/png`, `image/jpeg`, `image/gif`, and `image/webp`; the built-in encoder currently writes PNG.
+A direct generator launch without a save directory is temporary. The world
+library lives under `~/.local/share/zigcraft/saves`. Graphics preferences
+are in `~/.config/zigcraft/settings.json`. Action bindings use
+`$XDG_DATA_HOME/zigcraft/settings.json`, defaulting to
+`~/.local/share/zigcraft/settings.json`. To try an isolated library and
+settings, pass `--data-dir <directory>`. Back up existing saves before
+trying a development build. The [save recovery guide](crates/world/README.md#import-and-recovery)
+explains the legacy metadata and region backups and how to restore them.
 
-### 🧪 Running Tests
-- **All Tests**: `devenv shell zig build test`
-- **Single Test**: `devenv shell zig build test -- --test-filter "Test Name"`
-- **Single Test Alternative**: `devenv shell zig build test -Dtest-filter="Test Name"`
+## Default controls
 
-## 📂 Project Structure
+| Input | Action |
+| --- | --- |
+| W A S D, mouse | Move and look |
+| Space, left Shift, left Ctrl | Jump or fly up, crouch or fly down, sprint |
+| Double-tap Space in creative mode | Toggle flight |
+| Left and right mouse buttons | Break and place a block |
+| 1–9, scroll wheel | Select a hotbar slot |
+| I, M | Open inventory or the world map |
+| Left click in inventory | Pick up a stack, then click to place it. Dragging swaps two stacks. |
+| Dawn, Noon, Dusk, Night in inventory | Set the world clock to 06:00, 12:00, 18:00 or 00:00 |
+| =, −, Space in the map | Zoom in, zoom out, recenter |
+| Esc, Tab | Pause or go back, release or capture the pointer |
+| F12, N | Toggle creative mode or freeze the sun |
+| F, T, V | Toggle wireframe, textures or VSync |
+| F2, F3, F4, F5 | FPS and world telemetry, developer panels, timings, block lighting and textures |
+| F6 | Inspect the targeted block's shadow cascade and texel coordinates |
+| U, K, G | Shadow preview, next cascade, shadow factor |
+| F7, F8, F10, F11 | Geometry prepass, SSAO, fog, light volume overlay |
+| H, J | Frustum and chunk inspectors |
 
-- `modules/engine-*`: Core engine packages (RHI, graphics, math, UI, input, jobs, ECS, audio).
-- `modules/world-core`: Blocks, chunks, coordinates, lighting, and shared world types.
-- `modules/world-worldgen`: Procedural terrain, noise, biomes, caves, decorations, and generator registry.
-- `modules/world-meshing`: Chunk storage, mesh generation, GPU block buffers, and meshing helpers.
-- `modules/world-runtime`: World facade, streaming, mutation, rendering, and GPU meshing runtime.
-- `modules/world-persistence`: Level data, chunk serialization, region files, and save manager.
-- `src/game/`: Application/gameplay state, screens, player, inventory, and session logic.
-- `assets/`: GLSL shaders and textures.
-- `scripts/`: Helper scripts for asset processing.
-- `libs/`: Local dependencies (zig-math, zig-noise, stb).
+Bindings are editable in Settings. Player actions also accept SDL gamepads.
+The default build includes the Dear ImGui inspector. Build with
+`--no-default-features` for lightweight egui diagnostics and F3 controls.
+Both the default egui menu and the
+optional RmlUi menu use the same session transitions and settings.
 
+## Engine layout
 
-## 🛠️ Texture Pipeline
+The [Cargo workspace](Cargo.toml) separates CPU simulation, scene extraction,
+device resources and local tooling. The game runs at 60 fixed simulation
+steps per second. Rendering and streaming progress independently.
 
-### Temporary Asset Notice
+| System | Where to start |
+| --- | --- |
+| Startup, command line and shutdown | [Game executable](apps/zigcraft/src/main.rs) |
+| Input, windows, controllers, diagnostics and sound | [Platform](crates/platform/src/lib.rs) |
+| Movement, interactions, inventory and actors | [Game rules](crates/game/README.md) |
+| Time of day, wind, climate, atmosphere and cloud geometry | [Environment](crates/environment/README.md) |
+| Blocks, coordinates, lighting and collision queries | [Voxel data](crates/voxel/src/lib.rs) |
+| Overworld, Overworld V2, Flat and Shadow Test | [Generators and reports](crates/worldgen/README.md) |
+| Streaming, CPU meshing, lighting and region saves | [World runtime](crates/world/README.md) |
+| Menus, map, HUD and developer UI | [Client](docs/ui-architecture.md) |
+| Texture packs, material maps, HDR and fonts | [Assets](crates/assets/src/lib.rs) |
+| Frame contracts, camera, visibility and Vulkan | [Renderer](crates/renderer/README.md) |
+| Shader compilation, layouts and validation | [Shaders](assets/shaders/README.md) |
+| Local developer commands | [Cargo task runner](tools/xtask/src/main.rs) |
 
-Some textures in `assets/textures/default/` are temporary development placeholders imported from external Minecraft-compatible resource packs, including Classic Faithful 64x Jappa, while the engine art pipeline is being built out. They are included only to make local development and visual iteration easier, and should be replaced with original or clearly licensed project assets before any public release or redistribution.
+The renderer supports four cascaded shadows, PBR materials, reverse-Z,
+reflections, fog, volumetric lighting, post-processing and adaptive
+resolution. Full-resolution UI follows the scene composition. The production
+terrain mesher uses worker-owned CPU snapshots. Compute meshing and temporal
+occlusion remain separate experimental tests.
 
-ZigCraft does not claim ownership of third-party placeholder textures. Keep attribution and licensing requirements with any external resource pack assets you use.
+## Verify locally
 
-The engine supports HD texture packs with full PBR maps. To standardize high-resolution source imagery (4k JPEGs, EXRs) into engine-ready 512px PNGs, use the provided helper script:
+Run from the development shell. GPU checks use temporary game data and
+bounded subprocesses. The presentation test brings up a private Weston
+compositor. Offscreen checks only need a Vulkan device.
 
-```bash
-# Standardize an entire pack
-./scripts/process_textures.sh assets/textures/pbr-test 512
+```sh
+cargo xtask check --cpu-only
+cargo xtask check --all-features
+cargo xtask soak --world normal --rounds 12
+cargo xtask graphics all --rmlui
+cargo xtask graphics dpi --rmlui
+cargo xtask replay --validation
+cargo xtask capture --output screenshots/terrain.png -- --auto-world normal --settle
 ```
 
-The script automatically handles resizing and naming conventions for `_diff`, `_nor_gl`, `_rough`, and `_disp` maps.
+For a new machine, use `cargo xtask doctor --rmlui`. For GPU problems,
+check `vulkaninfo --summary` and retry with `--safe-mode`. Use
+`--auto-preset low` or a shorter render distance on constrained devices.
+The default log is `logs/zigcraft.log`. Crash reports contain local
+metadata under `zigcraft-minidumps/`. On GNU/Linux and Apple targets a panic
+report can include the first native return address from the panic hook.
+This marks where stack capture began. Signal reports leave the field empty.
+The reports omit source paths, panic messages, and stack contents.
 
-## 🤝 Contributing
+- [Command reference and previous option mappings](docs/commands.md)
+- [Rust feature parity and local verification results](docs/rust-parity.md)
+- [Rust CI and test guardrails](docs/ci-test-guardrails.md)
+- [Contributing and testing](CONTRIBUTING.md)
+- [Lighting fixtures and image comparison](docs/lighting-phase0-baselines.md)
+- [Benchmarks](docs/benchmarks/README.md) and [frame profiles](docs/profiling.md)
+- [Issues](https://github.com/OpenStaticFish/ZigCraft/issues),
+  [discussions](https://github.com/OpenStaticFish/ZigCraft/discussions) and
+  [security policy](SECURITY.md)
 
-This is primarily a solo, AI-assisted project. Contributions are welcome but the scope and direction are tightly focused. See [CONTRIBUTING.md](CONTRIBUTING.md) for the full development workflow.
+## Assets and licensing
 
-### Quick Start for Contributors
+The project code uses the [MIT license](LICENSE). Preserve third-party
+notices, including the terrain generator attribution in
+[zc-worldgen](crates/worldgen/README.md) and the font license in the assets.
 
-```bash
-# Clone and setup
-git clone https://github.com/OpenStaticFish/ZigCraft.git
-cd ZigCraft
-./scripts/setup-hooks.sh
+**The supplied textures are development placeholders.** Some come from
+external packs, including Classic Faithful 64x Jappa. ZigCraft does not claim
+ownership of these assets. Read the [texture notice](assets/textures/README.md)
+and replace placeholders with original or clearly licensed assets before any
+public release or redistribution. Use `cargo xtask assets process pbr-test 512
+--dry-run` to inspect the pack conversion and `cargo xtask assets check --all`
+to check budgets and notices.
 
-# Enter dev environment and run tests
-devenv shell zig build test
-```
-
-### Branch Workflow
-
-```
-main (production)
-  └─ dev (staging)
-      ├─ feature/*    # New features
-      ├─ bug/*        # Non-critical fixes
-      ├─ hotfix/*     # Critical fixes
-      └─ ci/*         # CI/workflow changes
-```
-
-All PRs target the `dev` branch. Use our PR templates (`feature.md`, `bug.md`, `hotfix.md`, `ci.md`) for best practices.
-
-## 🔧 Troubleshooting
-
-### devenv Build Failures
-```bash
-# Clean build artifacts
-rm -rf zig-out/ .zig-cache/
-
-# Refresh devenv inputs (updates the pinned nixpkgs)
-devenv update
-```
-
-### Vulkan Driver Issues
-- **Linux**: Ensure `vulkan-loader` and GPU drivers are installed
-- **NVIDIA**: Proprietary drivers recommended for best performance
-- **Verify**: Run `vulkaninfo` to check Vulkan support
-
-### Shader Validation Errors
-Shaders are validated during `zig build test`. If glslang fails:
-```bash
-# Install glslang via devenv
-devenv shell  # glslang is included in the dev shell
-```
-
-### Performance Issues
-- Try `zig build run -Doptimize=ReleaseFast` for optimized builds
-- Reduce render distance in-game: Press `Esc` → Graphics → Render Distance
-- Disable VSync if FPS is capped at 60
-
-## 🌟 Community
-
-|  |  |
-|----------|----------|
-| **Discussions** | [GitHub Discussions](https://github.com/OpenStaticFish/ZigCraft/discussions) |
-| **Issues** | [GitHub Issues](https://github.com/OpenStaticFish/ZigCraft/issues) |
-| **Security** | [Security Policy](SECURITY.md) |
-| **License** | [MIT License](LICENSE) |
-
----
-
-<div align="center">
-
-**[⬆ Back to Top](#-zigcraft-)**
-
-Built by [OpenStaticFish](https://github.com/OpenStaticFish)
-
-</div>
-
-## ⚖️ License
-
-MIT License - see [LICENSE](LICENSE) for details.
+`cargo xtask package` stages a movable Linux **local development** installation.
+It uses the host loader, recorded native library paths and installed GPU
+driver. The package manifest lists its files and native dependencies.

@@ -1,0 +1,72 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "apps/*", "tools/*"]
+default-members = ["apps/zigcraft"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+zc-assets = { path = "crates/assets" }
+zc-benchmark = { path = "tools/benchmark" }
+zc-client = { path = "crates/client" }
+zc-environment = { path = "crates/environment" }
+zc-game = { path = "crates/game" }
+zc-meshing = { path = "crates/meshing" }
+zc-platform = { path = "crates/platform" }
+zc-render-api = { path = "crates/render-api" }
+zc-renderer = { path = "crates/renderer" }
+zc-rmlui = { path = "crates/rmlui" }
+zc-shaders = { path = "crates/shaders" }
+zc-voxel = { path = "crates/voxel" }
+zc-vulkan = { path = "crates/vulkan" }
+zc-world = { path = "crates/world" }
+zc-world-store = { path = "crates/world-store" }
+zc-worldgen = { path = "crates/worldgen" }
+anyhow = "1"
+ash = "0.38"
+bytemuck = { version = "1", features = ["derive"] }
+clap = { version = "4", features = ["derive", "env"] }
+crc32fast = "1"
+crossbeam-channel = "0.5"
+csv = "1"
+flate2 = "1"
+glam = { version = "0.30", features = ["bytemuck", "serde"] }
+hecs = "0.11"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "webp", "tga", "hdr", "exr"] }
+sdl3 = { version = "0.20", features = ["ash", "use-pkg-config"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+
+[profile.profiling]
+inherits = "release"
+debug = 1
+
+# CPU terrain kernels dominate asynchronous startup even in dev builds.
+[profile.dev.package.zc-worldgen]
+opt-level = 2
+[profile.dev.package.zc-meshing]
+opt-level = 2
+[profile.dev.package.zc-world]
+opt-level = 2

@@ -1,0 +1,12 @@
+[
+  { "screen": "home", "wait": 2, "key": 13 },
+  { "screen": "library", "entries": 0, "wait": 2, "key": 13 },
+  { "screen": "create", "stage": 0, "wait": 2, "key": 13 },
+  { "screen": "create", "stage": 1, "wait": 2, "key": 13 },
+  { "screen": "create", "stage": 2, "wait": 2, "key": 13 },
+  { "screen": "playing", "world": "World 1", "wait": 2, "key": 27 },
+  { "screen": "paused", "wait": 2, "key": 13 },
+  { "screen": "playing", "wait": 2, "key": 27 },
+  { "screen": "paused", "wait": 2, "key": 27 },
+  { "screen": "playing" }
+]

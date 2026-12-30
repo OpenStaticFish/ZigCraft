@@ -1,0 +1,166 @@
+use zc_meshing::{Mesh, Neighbors, Tiles};
+use zc_voxel::{Biome, BlockId as B, Chunk, ChunkPos, PackedLight};
+
+const TILES: Tiles = [[5, 6, 7]; 256];
+
+fn make(block: B, y: usize) -> Mesh {
+    let mut chunk = Chunk::new(ChunkPos::default());
+    chunk.set_block(1, y, 1, block);
+    Mesh::build(&chunk, Neighbors::default(), &TILES)
+}
+
+#[test]
+fn full_height_and_subchunk_boundaries() {
+    for y in [0, 15, 16, 31, 127, 255] {
+        let mesh = make(B::STONE, y);
+        assert_eq!(mesh.solid.len(), 36);
+        assert!(mesh.cutout.is_empty() && mesh.fluid.is_empty());
+        let top: Vec<_> = mesh
+            .solid
+            .iter()
+            .filter(|v| v.packed_meta & 0xffff == 5)
+            .collect();
+        assert_eq!(top.len(), 6);
+        assert!(top.iter().all(|v| v.pos[1] == (y + 1) as f32));
+        if y == 255 {
+            assert!(top.iter().all(|v| v.packed_meta >> 16 & 255 == 255));
+        }
+    }
+}
+
+#[test]
+fn shapes_retain_geometry_and_pass_ownership() {
+    assert_eq!(make(B::VINE, 1).cutout.len(), 6);
+    assert_eq!(make(B::STONE_SLAB, 1).solid.len(), 36);
+    assert_eq!(make(B::STONE_STAIRS, 1).solid.len(), 72);
+    let tall = make(B::TALL_GRASS, 15);
+    assert_eq!(tall.cutout.len(), 12);
+    assert!(tall.cutout.iter().any(|v| v.pos[1] == 15.0));
+    assert!(tall.cutout.iter().any(|v| v.pos[1] == 17.0));
+    let vine = make(B::VINE, 9);
+    assert!(vine.cutout.iter().all(|v| v.pos[2] == 1.03125));
+    assert_eq!(make(B::TORCH, 2).cutout.len(), 12);
+    assert_eq!(make(B::LEAVES, 3).cutout.len(), 36);
+}
+
+#[test]
+fn water_ignores_underwater_vegetation() {
+    let mut chunk = Chunk::new(ChunkPos::default());
+    chunk.set_block(2, 4, 5, B::WATER);
+    chunk.set_block(2, 4, 6, B::SEAGRASS);
+    let mesh = Mesh::build(&chunk, Neighbors::default(), &TILES);
+    assert_eq!(mesh.fluid.len(), 30);
+    assert_eq!(mesh.fluid_bounds(), Some(([2., 4., 5.], [3., 5., 6.])));
+}
+
+#[test]
+fn greedy_merge_and_seam_ownership() {
+    let mut a = Chunk::new(ChunkPos::default());
+    let mut b = Chunk::new(ChunkPos::new(1, 0));
+    for x in 0..16 {
+        a.set_block(x, 42, 1, B::STONE);
+    }
+    let west = Mesh::build(
+        &a,
+        Neighbors {
+            east: Some(&b),
+            ..Default::default()
+        },
+        &TILES,
+    );
+    let east = Mesh::build(
+        &b,
+        Neighbors {
+            west: Some(&a),
+            ..Default::default()
+        },
+        &TILES,
+    );
+    assert_eq!(west.len(), 36);
+    assert!(east.is_empty());
+    b.set_block(0, 42, 1, B::STONE);
+    let west = Mesh::build(
+        &a,
+        Neighbors {
+            east: Some(&b),
+            ..Default::default()
+        },
+        &TILES,
+    );
+    let east = Mesh::build(
+        &b,
+        Neighbors {
+            west: Some(&a),
+            ..Default::default()
+        },
+        &TILES,
+    );
+    assert_eq!(west.len(), 30);
+    assert_eq!(east.len(), 30);
+}
+
+#[test]
+fn biome_tint_colored_light_and_ambient_occlusion() {
+    let mut c = Chunk::new(ChunkPos::default());
+    c.biomes.fill(Biome::Forest);
+    c.set_block(8, 7, 8, B::BIRCH_LEAVES);
+    c.light[Chunk::index(8, 8, 8)] = PackedLight::new(14, 15, 11, 2);
+    c.set_block(7, 8, 8, B::STONE);
+    c.set_block(8, 8, 7, B::STONE);
+    let mesh = Mesh::build(&c, Neighbors::default(), &TILES);
+    let top = mesh
+        .cutout
+        .iter()
+        .find(|v| v.packed_meta & 0xffff == 5 && v.pos == [8., 8., 8.])
+        .unwrap();
+    assert_eq!(top.blocklight, 0x0022_bbff);
+    assert!((top.color >> 8 & 255) > (top.color & 255));
+    assert_eq!(top.packed_meta >> 24, 102);
+}
+
+#[test]
+fn rebuilding_a_section_equals_a_full_rebuild() {
+    let mut c = Chunk::new(ChunkPos::default());
+    c.set_block(4, 40, 0, B::STONE);
+    c.set_block(7, 92, 5, B::GLOWSTONE);
+    c.set_block(7, 93, 5, B::TALL_GRASS);
+    let before = Mesh::build(&c, Neighbors::default(), &TILES);
+    c.set_block(4, 40, 1, B::WATER);
+    let partial = Mesh::rebuild(&c, Neighbors::default(), &TILES, Some(&before), 1 << 2);
+    let full = Mesh::build(&c, Neighbors::default(), &TILES);
+    assert_eq!(partial.solid, full.solid);
+    assert_eq!(partial.cutout, full.cutout);
+    assert_eq!(partial.fluid, full.fluid);
+}
+
+#[test]
+fn cancelling_during_a_partial_build_leaves_the_previous_snapshot_intact() {
+    let mut chunk = Chunk::new(ChunkPos::new(-2, 4));
+    chunk.set_block(8, 4, 8, B::STONE_STAIRS);
+    chunk.set_block(8, 15, 8, B::TALL_GRASS);
+    chunk.set_block(8, 16, 8, B::WATER);
+    let before = Mesh::build(&chunk, Neighbors::default(), &TILES);
+    let original = before.cutout.clone();
+    chunk.set_block(8, 15, 8, B::AIR);
+    let mut checks = 0;
+    let partial = Mesh::rebuild_cancellable(
+        &chunk,
+        Neighbors::default(),
+        &TILES,
+        Some(&before),
+        3,
+        || {
+            checks += 1;
+            checks == 2
+        },
+    );
+    assert!(partial.is_none());
+    assert_eq!(checks, 2);
+    assert_eq!(before.cutout, original);
+    let retry = Mesh::rebuild(&chunk, Neighbors::default(), &TILES, Some(&before), 3);
+    let full = Mesh::build(&chunk, Neighbors::default(), &TILES);
+    assert_eq!(retry.solid, full.solid);
+    assert_eq!(retry.fluid, full.fluid);
+    assert_eq!(retry.cutout, full.cutout);
+    assert!(retry.cutout.is_empty());
+}

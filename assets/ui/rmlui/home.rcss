@@ -227,114 +227,52 @@ button.quiet:focus {
 }
 
 @media (max-width: 1080dp) {
-  #page {
-    display: block;
-    padding: 30dp 36dp;
-  }
-
-  #hero {
-    display: block;
-    width: 460dp;
-    max-width: 100%;
-    margin: 0 auto 18dp;
-  }
-
-  .eyebrow {
-    margin-top: 18dp;
-  }
-
-  #navigation-panel {
-    display: block;
-    margin: 0 auto;
-  }
+  #page { display: flex; padding: 20dp 30dp; }
+  .eyebrow { margin-top: 18dp; }
+  #hero { width: 38%; margin: 0 22dp 0 0; }
+  h1 { font-size: 34dp; }
+  .lede { font-size: 14dp; }
+  #navigation-panel { margin: 0; }
 }
 
-@media (max-width: 620dp) {
-  #page {
-    display: block;
-    padding: 20dp;
-  }
+@media (max-width: 760dp) {
+  #page { flex-direction: column; justify-content: center; padding: 12dp; }
+  #hero { width: 460dp; max-width: 100%; margin: 0 0 12dp; }
+  #brand { text-align: center; }
+  #navigation-panel { width: 460dp; max-width: 100%; }
+  .eyebrow, h1, .lede { display: none; }
+}
 
-  #hero {
-    display: block;
-    width: 100%;
-    margin: 0 0 14dp;
-  }
+@media (max-width: 480dp) {
+  #brand { font-size: 16dp; }
+  #navigation-panel { padding: 14dp; }
+  h2 { font-size: 20dp; }
+  button strong { font-size: 13dp; }
+  button.primary strong { font-size: 16dp; }
+}
 
-  #brand {
-    font-size: 16dp;
-    letter-spacing: 3dp;
-  }
+@media (max-height: 600dp) {
+  #page { padding: 12dp; }
+  #navigation-panel { padding: 16dp; }
+  h2 { font-size: 21dp; margin: 4dp 0 3dp; }
+  .panel-copy { margin-bottom: 10dp; }
+  button { padding: 6dp 10dp; min-height: 40dp; }
+  button.primary { padding: 10dp 12dp; margin-bottom: 10dp; min-height: 60dp; }
+  .section-label { margin-bottom: 2dp; padding-bottom: 5dp; }
+}
 
-  #brand span {
-    font-size: 12dp;
-  }
+@media (max-height: 440dp) {
+  .panel-kicker, .panel-copy, .section-label, button span { display: none; }
+  h2 { margin: 0 0 8dp; }
+  button.primary { min-height: 38dp; padding: 6dp 10dp; margin-bottom: 4dp; }
+  button.primary strong { font-size: 14dp; }
+  button { min-height: 34dp; }
+}
 
-  .eyebrow {
-    display: none;
-  }
-
-  h1 {
-    margin: 8dp 0 6dp;
-    font-size: 28dp;
-    line-height: 1.12;
-  }
-
-  .hero-full {
-    display: none;
-  }
-
-  .hero-compact {
-    display: block;
-  }
-
-  .lede {
-    max-width: 420dp;
-    font-size: 12dp;
-    line-height: 1.35;
-  }
-
-  #navigation-panel {
-    display: block;
-    width: 100%;
-    padding: 20dp;
-  }
-
-  h2 {
-    margin: 5dp 0 4dp;
-    font-size: 22dp;
-  }
-
-  .panel-copy {
-    margin-bottom: 12dp;
-    font-size: 12dp;
-  }
-
-  button.primary {
-    min-height: 68dp;
-    margin-bottom: 12dp;
-    padding: 12dp 14dp;
-  }
-
-  button.primary strong {
-    font-size: 16dp;
-  }
-
-  button {
-    min-height: 45dp;
-    padding: 7dp 10dp;
-  }
-
-  button strong {
-    font-size: 13dp;
-  }
-
-  button span {
-    font-size: 12dp;
-  }
-
-  .section-label {
-    margin-bottom: 3dp;
-    padding-bottom: 5dp;
-  }
+@media (max-height: 300dp) {
+  #page { padding: 4dp; }
+  #hero, h2 { display: none; }
+  #navigation-panel { padding: 6dp; margin: 0 auto; }
+  button, button.primary { min-height: 24dp; padding: 4dp 8dp; }
+  button strong, button.primary strong { font-size: 12dp; }
 }

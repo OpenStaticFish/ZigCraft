@@ -1,0 +1,12 @@
+{
+  "steps": [
+    {
+      "feet": [16.5, 66, 8.5],
+      "angles": [0, -89],
+      "input": { "commands": ["toggle_clock"] },
+      "expect": [[[16, 64, 8], "stone"]],
+      "expect_chunk": [1, 0],
+      "capture": "reopened.png"
+    }
+  ]
+}

@@ -1,7 +1,9 @@
 libs/
 assets/
 result/
-zig-out/
-.zig-cache/
+target/
+dist/
+benchmark-results/
+.devenv/
 node_modules/
 .github/actions/

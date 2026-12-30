@@ -1,0 +1,286 @@
+//! Fixed-step game rules. The host supplies block access, elapsed time and
+//! player intent. No input device, GPU or wall clock participates in a tick.
+#![forbid(unsafe_code)]
+
+pub mod actors;
+mod inventory;
+mod player;
+pub mod scenes;
+
+pub use inventory::{HOTBAR, Inventory, SLOTS, STACK_SIZE, Stack};
+pub use player::{Player, REACH};
+
+use actors::Actors;
+use glam::{Vec2, Vec3};
+use serde::{Deserialize, Serialize};
+use zc_environment::{
+    Environment,
+    weather::{Climate, WeatherProfile},
+};
+use zc_voxel::{BlockId, BlockPos, ChunkPos, RayHit};
+
+pub const TICK: f64 = 1. / 60.;
+const MAX_STEPS: u32 = 8;
+
+/// A replay, a miniature test level and a streaming world use the same rules.
+/// Absence is distinct from air at the streaming boundary.
+pub trait Terrain {
+    /// A single read distinguishes unavailable terrain from known air.
+    fn block(&self, pos: BlockPos) -> Option<BlockId>;
+    fn edit(&mut self, pos: BlockPos, block: BlockId) -> anyhow::Result<bool>;
+
+    /// Column climate is independent of vertical position and resident
+    /// chunks. A level without a climate model can use the session's input.
+    fn climate(&self, _x: i32, _z: i32) -> Option<Climate> {
+        None
+    }
+}
+
+#[derive(Debug, Default, Copy, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Controls {
+    /// Right and forward in the player's horizontal plane.
+    pub movement: Vec2,
+    /// Yaw and downward pitch deltas in radians, integrated once per frame.
+    pub look: Vec2,
+    pub jump: bool,
+    pub crouch: bool,
+    pub sprint: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Command {
+    Jump,
+    ToggleCreative,
+    ToggleFlight,
+    ToggleNoclip,
+    ToggleClock,
+    Select(usize),
+    Scroll(i32),
+    Swap(usize, usize),
+    Break,
+    Place,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Event {
+    Edited {
+        pos: BlockPos,
+        before: BlockId,
+        after: BlockId,
+    },
+    Landed,
+}
+
+/// Frames feed commands to a FIFO until simulation time advances. Held inputs
+/// persist across catch-up steps. Mouse motion and button edges never repeat.
+#[derive(Clone, Default, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Input {
+    pub controls: Controls,
+    pub commands: Vec<Command>,
+}
+
+pub struct Session {
+    pub player: Player,
+    pub inventory: Inventory,
+    pub actors: Actors,
+    pub environment: Environment,
+    pub target: Option<RayHit>,
+    pub ticks: u64,
+    pub swing: f32,
+    climate_column: Option<(i32, i32)>,
+    accumulator: f64,
+    pending: Input,
+    events: Vec<Event>,
+}
+
+impl Session {
+    pub fn new(seed: u64, feet: Vec3, profile: WeatherProfile) -> Self {
+        Self {
+            player: Player::new(feet),
+            inventory: Inventory::default(),
+            actors: Actors::default(),
+            environment: Environment::new(seed, profile),
+            target: None,
+            ticks: 0,
+            swing: 0.,
+            climate_column: None,
+            accumulator: 0.,
+            pending: Input::default(),
+            events: Vec::new(),
+        }
+    }
+
+    pub fn center(&self) -> ChunkPos {
+        BlockPos::from_point(self.player.position).chunk()
+    }
+
+    pub fn eye(&self) -> Vec3 {
+        self.player
+            .interpolated_eye((self.accumulator / TICK) as f32)
+    }
+
+    pub fn drain_events(&mut self) -> impl Iterator<Item = Event> + '_ {
+        self.events.drain(..)
+    }
+
+    /// A pause, menu or focus change cancels unconsumed pointer input.
+    pub fn release_input(&mut self) {
+        self.pending = Input::default();
+    }
+
+    pub fn toggle_creative(&mut self) {
+        self.player.set_creative(!self.player.creative);
+    }
+
+    pub fn toggle_clock(&mut self) {
+        self.environment.clock.frozen ^= true;
+    }
+
+    /// Refresh after movement, including scripted teleports. A long frame
+    /// can contain several simulation steps crossing different columns.
+    pub fn refresh_climate(&mut self, terrain: &impl Terrain) {
+        if !self.environment.profile.dynamic {
+            self.climate_column = None;
+            return;
+        }
+        let BlockPos { x, z, .. } = BlockPos::from_point(self.player.position);
+        if self.climate_column != Some((x, z)) {
+            if let Some(climate) = terrain.climate(x, z) {
+                self.environment.climate = climate;
+            }
+            self.climate_column = Some((x, z));
+        }
+    }
+
+    pub fn advance(
+        &mut self,
+        terrain: &mut impl Terrain,
+        elapsed: f64,
+        input: Input,
+    ) -> anyhow::Result<u32> {
+        let previous = self.pending.controls.look;
+        self.pending.controls = input.controls;
+        if !self.pending.controls.movement.is_finite() {
+            self.pending.controls.movement = Vec2::ZERO;
+        }
+        self.pending.controls.look = previous
+            + if input.controls.look.is_finite() {
+                input.controls.look
+            } else {
+                Vec2::ZERO
+            };
+        self.pending.commands.extend(input.commands);
+        self.advance_ticks(terrain, elapsed, true)
+    }
+
+    /// Inventory and map capture the player's controls. The rest of the
+    /// simulation keeps the same clock, including fractional ticks.
+    pub fn advance_without_player(
+        &mut self,
+        terrain: &mut impl Terrain,
+        elapsed: f64,
+    ) -> anyhow::Result<u32> {
+        self.release_input();
+        self.player.hold_pose();
+        self.advance_ticks(terrain, elapsed, false)
+    }
+
+    fn advance_ticks(
+        &mut self,
+        terrain: &mut impl Terrain,
+        elapsed: f64,
+        player_active: bool,
+    ) -> anyhow::Result<u32> {
+        if elapsed.is_finite() {
+            self.accumulator += elapsed.clamp(0., TICK * f64::from(MAX_STEPS));
+        }
+        let mut steps = 0;
+        while self.accumulator + 1e-12 >= TICK && steps < MAX_STEPS {
+            self.accumulator = (self.accumulator - TICK).max(0.);
+            self.swing = (self.swing - TICK as f32 * 4.5).max(0.);
+            if player_active {
+                self.tick_player(terrain)?;
+            }
+            self.actors.step(terrain);
+            self.refresh_climate(terrain);
+            self.environment.advance(TICK);
+            self.ticks += 1;
+            steps += 1;
+        }
+        Ok(steps)
+    }
+
+    fn tick_player(&mut self, terrain: &mut impl Terrain) -> anyhow::Result<()> {
+        let mut controls = self.pending.controls;
+        self.pending.controls.look = Vec2::ZERO;
+        let commands = std::mem::take(&mut self.pending.commands);
+        for command in &commands {
+            match command {
+                Command::Jump => {
+                    controls.jump = true;
+                    self.player.jump_pressed(self.ticks);
+                }
+                Command::ToggleCreative => self.toggle_creative(),
+                Command::ToggleFlight => self.player.set_flying(!self.player.flying),
+                Command::ToggleNoclip if self.player.flying => self.player.noclip ^= true,
+                Command::ToggleClock => self.toggle_clock(),
+                _ => {}
+            }
+        }
+        let grounded = self.player.grounded;
+        self.player.step(terrain, controls);
+        if !grounded && self.player.grounded {
+            self.events.push(Event::Landed);
+        }
+        self.target = self.player.target(terrain);
+        for command in commands {
+            match command {
+                Command::Select(idx) => self.inventory.select(idx),
+                Command::Scroll(delta) => self.inventory.scroll(delta),
+                Command::Swap(a, b) => self.inventory.swap(a, b),
+                Command::Break | Command::Place => {
+                    self.swing = 1.;
+                    if let Some(hit) = self.target {
+                        self.interact(terrain, hit, command == Command::Break)?;
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn interact(
+        &mut self,
+        terrain: &mut impl Terrain,
+        hit: RayHit,
+        breaking: bool,
+    ) -> anyhow::Result<()> {
+        let (pos, after) = if breaking {
+            (hit.pos, BlockId::AIR)
+        } else {
+            let slot = self.inventory.held();
+            let pos = hit.pos.neighbor(hit.face);
+            if slot.is_empty() || !self.player.can_place(terrain, pos) {
+                return Ok(());
+            }
+            (pos, slot.block)
+        };
+        let Some(before) = terrain.block(pos) else {
+            return Ok(());
+        };
+        // Both legacy game modes provide unlimited blocks. Consumption belongs
+        // here if survival rules are added, after a successful mutation.
+        if terrain.edit(pos, after)? {
+            self.events.push(Event::Edited { pos, before, after });
+            self.target = self.player.target(terrain);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;

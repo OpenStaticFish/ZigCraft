@@ -1,10 +1,8 @@
 #version 450
 
-layout(location = 0) in vec3 vColor;
 layout(location = 1) flat in vec3 vNormal;
 layout(location = 2) in vec2 vTexCoord;
 layout(location = 3) flat in int vTileID;
-layout(location = 7) in vec3 vFragPosWorld;
 layout(location = 9) in vec3 vTangent;
 layout(location = 10) in vec3 vBitangent;
 layout(location = 12) in vec4 vClipPosCurrent;

@@ -1,0 +1,124 @@
+0 air 0100 solid cube - 000 0 0 0 air air air
+1 stone 1000 solid cube - 000 3f000000 3f000000 3f000000 stone stone stone
+2 dirt 1000 solid cube - 000 3f0ccccd 3eb33333 3e4ccccd dirt dirt dirt
+3 grass 1000 solid cube - 000 3e6147ae 3f3851ec 3e23d70a grass_top dirt grass_side
+4 sand 1000 solid cube - 000 3f666666 3f59999a 3f19999a sand sand sand
+5 water 0111 fluid cube - 000 3e4ccccd 3ecccccd 3f4ccccd water water water
+6 wood 1000 solid cube - 000 3f0ccccd 3eb33333 3e19999a wood_top wood_top wood_side
+7 leaves 1110 cutout cube - 000 3e0f5c29 3f147ae1 3df5c28f leaves leaves leaves
+8 cobblestone 1000 solid cube - 000 3ecccccd 3ecccccd 3ecccccd cobblestone cobblestone cobblestone
+9 bedrock 1000 solid cube - 000 3e8f5c29 3e8f5c29 3e99999a bedrock bedrock bedrock
+10 gravel 1000 solid cube - 000 3ee66666 3ed70a3d 3ecccccd gravel gravel gravel
+11 glass 1100 translucent cube - 000 3f4ccccd 3f666666 3f733333 glass glass glass
+12 snow_block 1000 solid cube - 000 3f733333 3f733333 3f800000 snow_block snow_block snow_block
+13 cactus 1100 cutout cube - 000 3dcccccd 3f19999a 3dcccccd cactus_top cactus_top cactus_side
+14 coal_ore 1000 solid cube - 000 3e8f5c29 3e8f5c29 3e8f5c29 coal_ore coal_ore coal_ore
+15 iron_ore 1000 solid cube - 000 3f19999a 3f000000 3ecccccd iron_ore iron_ore iron_ore
+16 gold_ore 1000 solid cube - 000 3f666666 3f4ccccd 3e4ccccd gold_ore gold_ore gold_ore
+17 clay 1000 solid cube - 000 3f19999a 3f19999a 3f333333 clay clay clay
+18 glowstone 1000 solid cube - fea 3f800000 3f666666 3f000000 glowstone glowstone glowstone
+19 mud 1000 solid cube - 000 3eb33333 3e99999a 3e99999a mud mud mud
+20 mangrove_log 1000 solid cube - 000 3ee66666 3e800000 3e800000 mangrove_log_top mangrove_log_top mangrove_log_side
+21 mangrove_leaves 1110 cutout cube - 000 3e3851ec 3f051eb8 3e0f5c29 mangrove_leaves mangrove_leaves mangrove_leaves
+22 mangrove_roots 1100 cutout cube - 000 3ecccccd 3e99999a 3e4ccccd mangrove_roots mangrove_roots mangrove_roots
+23 jungle_log 1000 solid cube - 000 3f000000 3e99999a 3dcccccd jungle_log_top jungle_log_top jungle_log_side
+24 jungle_leaves 1110 cutout cube - 000 3dcccccd 3f1eb852 3da3d70a jungle_leaves jungle_leaves jungle_leaves
+25 melon 1100 cutout cube - 000 3f19999a 3f4ccccd 3e4ccccd melon_top melon_top melon_side
+26 bamboo 1100 cutout cross - 000 3e8f5c29 3f51eb85 3e23d70a bamboo bamboo bamboo
+27 acacia_log 1000 solid cube - 000 3f19999a 3f0ccccd 3f000000 acacia_log_top acacia_log_top acacia_log_side
+28 acacia_leaves 1110 cutout cube - 000 3e8f5c29 3f0a3d71 3e3851ec acacia_leaves acacia_leaves acacia_leaves
+29 acacia_sapling 1100 cutout cross - 000 3e99999a 3f19999a 3e4ccccd acacia_sapling acacia_sapling acacia_sapling
+30 terracotta 1000 solid cube - 000 3f333333 3ecccccd 3e99999a terracotta terracotta terracotta
+31 red_sand 1000 solid cube - 000 3f4ccccd 3ecccccd 3dcccccd red_sand red_sand red_sand
+32 mycelium 1000 solid cube - 000 3ecccccd 3e99999a 3ecccccd mycelium_top dirt mycelium_side
+33 mushroom_stem 1000 solid cube - 000 3f666666 3f666666 3f59999a mushroom_stem mushroom_stem mushroom_stem
+34 red_mushroom_block 1000 solid cube - 000 3f4ccccd 3e4ccccd 3e4ccccd red_mushroom_block mushroom_stem red_mushroom_block
+35 brown_mushroom_block 1000 solid cube - 000 3f19999a 3ecccccd 3e99999a brown_mushroom_block mushroom_stem brown_mushroom_block
+36 tall_grass 0110 cutout tall_cross - 000 3e4ccccd 3f333333 3e0f5c29 tall_grass tall_grass tall_grass
+37 flower_red 0100 cutout cross - 000 3f666666 3dcccccd 3dcccccd flower_red flower_red flower_red
+38 flower_yellow 0100 cutout cross - 000 3f666666 3f666666 3dcccccd flower_yellow flower_yellow flower_yellow
+39 dead_bush 0100 cutout cross - 000 3ecccccd 3e99999a 3dcccccd dead_bush dead_bush dead_bush
+40 birch_log 1000 solid cube - 000 3f4ccccd 3f4ccccd 3f400000 birch_log_top birch_log_top birch_log_side
+41 birch_leaves 1110 cutout cube - 000 3e75c28f 3f3851ec 3e23d70a birch_leaves birch_leaves birch_leaves
+42 spruce_log 1000 solid cube - 000 3eb33333 3e800000 3e19999a spruce_log_top spruce_log_top spruce_log_side
+43 spruce_leaves 1110 cutout cube - 000 3df5c28f 3eeb851f 3e0f5c29 spruce_leaves spruce_leaves spruce_leaves
+44 vine 0110 cutout wall_attached north 000 3df5c28f 3f0f5c29 3da3d70a vine vine vine
+45 torch 0100 cutout cross - fb6 3f800000 3f4ccccd 3ecccccd torch torch torch
+46 lava 0101 fluid cube - f83 3f800000 3ecccccd 3dcccccd lava lava lava
+47 snow_layer 0100 cutout flat_quad - 000 3f733333 3f733333 3f800000 snow snow snow
+48 ice 1100 translucent cube - 000 3f266666 3f59999a 3f800000 ice ice ice
+49 packed_ice 1100 translucent cube - 000 3ee66666 3f333333 3f733333 packed_ice packed_ice packed_ice
+50 blue_ice 1100 translucent cube - 000 3e800000 3f0ccccd 3f800000 blue_ice blue_ice blue_ice
+51 coarse_dirt 1000 solid cube - 000 3ef5c28f 3ea3d70a 3e3851ec coarse_dirt coarse_dirt coarse_dirt
+52 rooted_dirt 1000 solid cube - 000 3ed70a3d 3e99999a 3e3851ec rooted_dirt rooted_dirt rooted_dirt
+53 podzol 1000 solid cube - 000 3eb851ec 3e75c28f 3e0f5c29 podzol_top dirt podzol_side
+54 mossy_cobblestone 1000 solid cube - 000 3ea3d70a 3ed70a3d 3e8f5c29 mossy_cobblestone mossy_cobblestone mossy_cobblestone
+55 white_terracotta 1000 solid cube - 000 3f51eb85 3f2e147b 3f1c28f6 white_terracotta white_terracotta white_terracotta
+56 orange_terracotta 1000 solid cube - 000 3f23d70a 3ea3d70a 3e23d70a orange_terracotta orange_terracotta orange_terracotta
+57 magenta_terracotta 1000 solid cube - 000 3f147ae1 3ea3d70a 3ec7ae14 magenta_terracotta magenta_terracotta magenta_terracotta
+58 light_blue_terracotta 1000 solid cube - 000 3ee66666 3ed70a3d 3f0ccccd light_blue_terracotta light_blue_terracotta light_blue_terracotta
+59 yellow_terracotta 1000 solid cube - 000 3f3ae148 3f051eb8 3e6147ae yellow_terracotta yellow_terracotta yellow_terracotta
+60 lime_terracotta 1000 solid cube - 000 3ecccccd 3ef5c28f 3e75c28f lime_terracotta lime_terracotta lime_terracotta
+61 pink_terracotta 1000 solid cube - 000 3f2147ae 3e99999a 3ea3d70a pink_terracotta pink_terracotta pink_terracotta
+62 gray_terracotta 1000 solid cube - 000 3e6147ae 3e3851ec 3e23d70a gray_terracotta gray_terracotta gray_terracotta
+63 light_gray_terracotta 1000 solid cube - 000 3f07ae14 3ed70a3d 3eb851ec light_gray_terracotta light_gray_terracotta light_gray_terracotta
+64 cyan_terracotta 1000 solid cube - 000 3eae147b 3eb851ec 3eb851ec cyan_terracotta cyan_terracotta cyan_terracotta
+65 purple_terracotta 1000 solid cube - 000 3ee66666 3e800000 3eb851ec purple_terracotta purple_terracotta purple_terracotta
+66 blue_terracotta 1000 solid cube - 000 3e99999a 3e6147ae 3ed70a3d blue_terracotta blue_terracotta blue_terracotta
+67 brown_terracotta 1000 solid cube - 000 3e99999a 3e3851ec 3df5c28f brown_terracotta brown_terracotta brown_terracotta
+68 green_terracotta 1000 solid cube - 000 3e99999a 3eb33333 3e3851ec green_terracotta green_terracotta green_terracotta
+69 red_terracotta 1000 solid cube - 000 3f0f5c29 3e75c28f 3e3851ec red_terracotta red_terracotta red_terracotta
+70 black_terracotta 1000 solid cube - 000 3e23d70a 3dcccccd 3da3d70a black_terracotta black_terracotta black_terracotta
+71 seagrass 0110 cutout cross - 000 3df5c28f 3f0ccccd 3e23d70a seagrass seagrass seagrass
+72 kelp 0110 cutout cross - 000 3da3d70a 3eb851ec 3df5c28f kelp kelp kelp
+73 seaweed 0110 cutout cross - 000 3e3851ec 3ed70a3d 3e23d70a seaweed seaweed seaweed
+74 coral_block 1000 solid cube - 000 3f733333 3eb33333 3ee66666 coral_block coral_block coral_block
+75 coral_fan 0100 cutout flat_quad - 000 3f800000 3ee66666 3f000000 coral_fan coral_fan coral_fan
+76 tall_seagrass 0110 cutout tall_cross - 000 3dcccccd 3f000000 3e0f5c29 tall_seagrass tall_seagrass tall_seagrass
+77 stone_slab 1000 solid slab - 000 3f000000 3f000000 3f000000 stone stone stone
+78 stone_stairs 1000 solid stairs - 000 3f000000 3f000000 3f000000 stone stone stone
+0 deep_ocean 10 10
+1 ocean 10 4
+2 beach 4 4
+3 plains 3 2
+4 forest 3 2
+5 taiga 3 2
+6 desert 4 4
+7 snow_tundra 12 2
+8 mountains 1 1
+9 snowy_mountains 12 1
+10 river 4 4
+11 swamp 3 2
+12 mangrove_swamp 19 19
+13 jungle 3 2
+14 savanna 3 2
+15 badlands 31 30
+16 mushroom_fields 32 2
+17 foothills 3 2
+18 marsh 3 2
+19 dry_plains 3 2
+20 coastal_plains 3 2
+21 warm_ocean 10 4
+22 tropical 4 4
+23 birch_forest 3 2
+24 dark_forest 3 2
+25 flower_forest 3 2
+26 snowy_taiga 12 2
+27 old_growth_taiga 3 2
+28 meadow 3 2
+29 grove 53 2
+30 snowy_slopes 12 1
+31 jagged_peaks 1 1
+32 frozen_peaks 49 1
+33 stony_peaks 1 1
+34 frozen_ocean 49 10
+35 cold_ocean 10 10
+36 stony_shore 1 10
+37 snowy_beach 12 4
+38 frozen_river 10 10
+39 bamboo_jungle 3 2
+40 sparse_jungle 3 2
+41 wooded_badlands 31 30
+42 eroded_badlands 31 30
+43 savanna_plateau 3 2
+44 windswept_savanna 3 2

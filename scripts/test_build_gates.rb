@@ -70,24 +70,29 @@ routes.each do |route, selected|
 end
 puts "Required gates passed docs, game, shader-only and graphics-only fixtures."
 
-scan = jobs.fetch("integration-test").fetch("steps").find do |step|
-  step["name"] == "Fail on Vulkan validation log errors"
-end.fetch("run")
+# Exercise the same composite action as the integration job. The Rust runner
+# puts its offscreen and presentation output in a single log.
+step = jobs.fetch("integration-test").fetch("steps").find do |s|
+  s["uses"] == "./.github/actions/check-vulkan-log"
+end
+log = step.fetch("with").fetch("log-file")
+action = YAML.safe_load_file(File.join(__dir__, "..", step.fetch("uses"), "action.yml"))
+scan = action.fetch("runs").fetch("steps").first.fetch("run")
 Dir.mktmpdir do |dir|
-  logs = %w[integration-test.log presentation-test.log world-smoke-test.log]
-  logs.each { |name| File.write(File.join(dir, name), "ok\n") }
+  path = File.join(dir, log)
   check = lambda do |scenario, expected, script = scan|
-    system("bash", "-e", "-c", script, chdir: dir, out: File::NULL, err: File::NULL)
-    abort "Unexpected Vulkan scan result: #{scenario}" unless $?.exitstatus == expected
+    ok = system({"LOG_FILE" => log}, "bash", "-e", "-c", script, chdir: dir, out: File::NULL, err: File::NULL)
+    abort "Unexpected Vulkan scan result: #{scenario}" unless ok == expected
   end
-  check.call("clean", 0)
-  check.call("scanner failure", 2, "grep() { return 2; }\n#{scan}")
-  logs.each do |name|
-    path = File.join(dir, name)
-    File.write(path, "VUID-test\n")
-    check.call("validation error in #{name}", 1)
-    File.unlink(path)
-    check.call("missing #{name}", 2)
-    File.write(path, "ok\n")
+  check.call("missing log", false)
+  File.write(path, "")
+  check.call("empty log", false)
+  File.write(path, "ok\n")
+  check.call("clean", true)
+  check.call("scanner failure", false, "grep() { return 2; }\n#{scan}")
+  ["VUID-test", "Validation Error", "validation failed"].each do |message|
+    File.write(path, "#{message}\n")
+    check.call(message, false)
   end
 end
+puts "Vulkan log checks passed."

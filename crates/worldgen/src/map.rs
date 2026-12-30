@@ -1,0 +1,330 @@
+//! Stateless map rasterization. The runtime owns requests and snapshots. These
+//! passes only read the supplied snapshot and an immutable terrain generator.
+use crate::{Generator, MapSample, MapWater};
+use std::thread;
+use zc_voxel::{Biome, BlockId as B};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MapView {
+    pub center_x: f32,
+    pub center_z: f32,
+    /// World blocks per displayed pixel.
+    pub scale: f32,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MapPass {
+    Coarse,
+    Full,
+}
+
+impl MapView {
+    /// Project an X/Z world position into the native map texture. Coordinates
+    /// outside the image are deliberately preserved for marker clipping.
+    pub fn map_point(self, x: f32, z: f32) -> [f32; 2] {
+        [
+            (x - self.center_x) / self.scale + self.width as f32 * 0.5,
+            (z - self.center_z) / self.scale + self.height as f32 * 0.5,
+        ]
+    }
+
+    /// Inverse of [Self::map_point]. The top-left sample is at (0, 0) and
+    /// increasing image Y points toward positive Z.
+    pub fn world_point(self, px: f32, py: f32) -> [f32; 2] {
+        [
+            self.center_x - self.width as f32 * 0.5 * self.scale + px * self.scale,
+            self.center_z - self.height as f32 * 0.5 * self.scale + py * self.scale,
+        ]
+    }
+
+    pub fn is_valid(self) -> bool {
+        (1..=4096).contains(&self.width)
+            && (1..=4096).contains(&self.height)
+            && self.scale > 0.
+            && self.center_x.abs() + self.width as f32 * 0.5 * self.scale <= i32::MAX as f32
+            && self.center_z.abs() + self.height as f32 * 0.5 * self.scale <= i32::MAX as f32
+    }
+
+    pub fn coarse_step(self) -> u32 {
+        self.width.max(self.height).div_ceil(256).max(1)
+    }
+
+    pub fn reduction(self) -> u8 {
+        match self.scale {
+            s if s <= 1. => 0,
+            s if s <= 4. => 1,
+            s if s <= 16. => 2,
+            s if s <= 64. => 3,
+            _ => 4,
+        }
+    }
+}
+
+type LiveCell = (u8, B);
+
+fn representative(
+    x: f32,
+    z: f32,
+    footprint: f32,
+    live: &impl Fn(i32, i32) -> Option<LiveCell>,
+) -> Option<LiveCell> {
+    let radius = (footprint * 0.5).clamp(0.5, 4.);
+    let domain = |p: f32| (p - radius).floor() as i32..=((p + radius).ceil() - 1.) as i32;
+    let mut best: Option<LiveCell> = None;
+    for wz in domain(z) {
+        for wx in domain(x) {
+            if let Some(cell) = live(wx, wz)
+                && best.is_none_or(|b| cell.0 > b.0)
+            {
+                best = Some(cell);
+            }
+        }
+    }
+    best
+}
+
+#[derive(Clone, Copy, Default)]
+struct Pixel {
+    color: [u8; 3],
+    height: i32,
+    water: bool,
+}
+
+fn multiply(color: [u8; 3], factor: f32) -> [u8; 3] {
+    color.map(|v| (f32::from(v) * factor) as u8)
+}
+
+fn style(view: MapView, pixels: &[Pixel], i: usize) -> [u8; 3] {
+    let w = view.width as usize;
+    let p = pixels[i];
+    if i < w || i + w >= pixels.len() || i.is_multiple_of(w) || i % w == w - 1 {
+        return p.color;
+    }
+    let [left, right, up, down] = [i - 1, i + 1, i - w, i + w].map(|j| pixels[j]);
+    if p.water {
+        return if left.water && right.water && up.water && down.water {
+            p.color
+        } else {
+            multiply(p.color, 0.76)
+        };
+    }
+    let gradient = 1. / (view.scale * 2.).max(0.25);
+    let dx = (right.height - left.height) as f32 * gradient;
+    let dz = (down.height - up.height) as f32 * gradient;
+    let light = (dx * 0.557 + 0.743 + dz * 0.371) / (dx * dx + dz * dz + 1.).sqrt();
+    let color = multiply(p.color, (0.72 + light * 0.42).clamp(0.66, 1.20));
+    let step = match view.scale {
+        v if v <= 2. => 8,
+        v if v <= 8. => 16,
+        v if v <= 32. => 32,
+        _ => 64,
+    };
+    let contour = p.height.div_euclid(step);
+    if left.height.div_euclid(step) != contour || up.height.div_euclid(step) != contour {
+        multiply(
+            color,
+            if p.height.rem_euclid(step * 4) == 0 {
+                0.68
+            } else {
+                0.82
+            },
+        )
+    } else {
+        color
+    }
+}
+
+/// Render tightly packed, top-to-bottom RGBA8. An invalid or superseded
+/// request yields no image. The overlay is queried only for integer cells.
+pub fn render(
+    generator: &Generator,
+    view: MapView,
+    pass: MapPass,
+    overlay: impl Fn(i32, i32) -> Option<LiveCell> + Sync,
+    cancelled: impl Fn() -> bool + Sync,
+) -> Option<Vec<u8>> {
+    if !view.is_valid() || cancelled() {
+        return None;
+    }
+    let (step, r) = match pass {
+        MapPass::Coarse => (view.coarse_step() as usize, 4),
+        MapPass::Full => (1, view.reduction()),
+    };
+    let w = view.width as usize;
+    let h = view.height as usize;
+    let [start_x, start_z] = view.world_point(0., 0.);
+    let (cols, rows) = (w.div_ceil(step), h.div_ceil(step));
+    let mut pixels = vec![Pixel::default(); cols * rows];
+    let render_rows = |first: usize, slice: &mut [Pixel]| {
+        for (row, out) in slice.chunks_mut(cols).enumerate() {
+            if cancelled() {
+                return None;
+            }
+            let z = start_z + (((first + row) * step + step / 2).min(h - 1) as f32) * view.scale;
+            for (col, p) in out.iter_mut().enumerate() {
+                let x = start_x + ((col * step + step / 2).min(w - 1) as f32) * view.scale;
+                let (height, water, rgb) = if let Some((height, b)) =
+                    representative(x, z, view.scale * step as f32, &overlay)
+                {
+                    (i32::from(height), b == B::WATER, live_color(b))
+                } else {
+                    let s = generator.map_sample(x, z, r);
+                    (s.terrain_height, s.water != MapWater::None, sample_color(s))
+                };
+                *p = Pixel {
+                    height,
+                    water,
+                    color: rgb.map(|v| (v * 255.) as u8),
+                };
+            }
+        }
+        Some(())
+    };
+    let workers = if rows < 64 {
+        1
+    } else {
+        thread::available_parallelism().map_or(1, |n| n.get().min(8))
+    };
+    let band = rows.div_ceil(workers);
+    let mut retry = Vec::new();
+    thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for (index, part) in pixels.chunks_mut(cols * band).enumerate() {
+            if (index + 1) * band >= rows {
+                render_rows(index * band, part)?;
+            } else {
+                match thread::Builder::new()
+                    .spawn_scoped(scope, move || render_rows(index * band, part))
+                {
+                    Ok(worker) => handles.push(worker),
+                    Err(_) => retry.push(index * band),
+                }
+            }
+        }
+        for worker in handles {
+            worker.join().ok()??;
+        }
+        Some(())
+    })?;
+    // Under thread pressure, finish the missing rows on the caller before
+    // publishing an image. The final partial band already runs on this thread.
+    for row in retry {
+        render_rows(row, &mut pixels[row * cols..(row + band) * cols])?;
+    }
+    let mut rgba = Vec::with_capacity(w * h * 4);
+    for y in 0..h {
+        if cancelled() {
+            return None;
+        }
+        for x in 0..w {
+            let i = x / step + y / step * cols;
+            let color = if step == 1 {
+                style(view, &pixels, i)
+            } else {
+                pixels[i].color
+            };
+            rgba.extend_from_slice(&color);
+            rgba.push(255);
+        }
+    }
+    Some(rgba)
+}
+
+fn sample_color(s: MapSample) -> [f32; 3] {
+    use Biome::*;
+    if s.water == MapWater::None {
+        let elevation = ((s.terrain_height - s.sea_level) as f32 / 128.).clamp(0., 1.);
+        let shade = crate::overworld::lerp(0.92, 1.14, elevation);
+        return biome_color(s.biome).map(|v| v * shade);
+    }
+    if matches!(s.biome, FrozenOcean | FrozenRiver) {
+        return [0.64, 0.82, 0.90];
+    }
+    let t = ((s.sea_level - s.terrain_height) as f32 / 48.).clamp(0., 1.);
+    let shallow = match s.biome {
+        WarmOcean | Tropical => [0.08, 0.58, 0.78],
+        ColdOcean => [0.08, 0.38, 0.65],
+        _ if s.water == MapWater::Inland => [0.12, 0.48, 0.72],
+        _ => [0.08, 0.43, 0.76],
+    };
+    let deep = if matches!(s.biome, WarmOcean | Tropical) {
+        [0.03, 0.30, 0.58]
+    } else {
+        [0.025, 0.16, 0.43]
+    };
+    std::array::from_fn(|i| crate::overworld::lerp(shallow[i], deep[i], t))
+}
+
+fn biome_color(id: Biome) -> [f32; 3] {
+    match id {
+        Biome::DeepOcean => [0.03, 0.18, 0.48],
+        Biome::FrozenOcean => [0.62, 0.80, 0.88],
+        Biome::ColdOcean => [0.05, 0.27, 0.55],
+        Biome::Ocean => [0.06, 0.34, 0.72],
+        Biome::WarmOcean => [0.08, 0.50, 0.82],
+        Biome::Tropical => [0.14, 0.72, 0.58],
+        Biome::River => [0.12, 0.46, 0.86],
+        Biome::FrozenRiver => [0.66, 0.82, 0.91],
+        Biome::Beach | Biome::CoastalPlains => [0.90, 0.78, 0.48],
+        Biome::StonyShore => [0.48, 0.49, 0.47],
+        Biome::SnowyBeach => [0.86, 0.92, 0.94],
+        Biome::Desert => [0.86, 0.66, 0.30],
+        Biome::Badlands => [0.76, 0.34, 0.16],
+        Biome::SnowTundra => [0.78, 0.88, 0.92],
+        Biome::SnowyMountains => [0.90, 0.94, 0.98],
+        Biome::Mountains => [0.47, 0.38, 0.27],
+        Biome::Meadow => [0.40, 0.67, 0.28],
+        Biome::Grove => [0.20, 0.36, 0.22],
+        Biome::SnowySlopes => [0.84, 0.90, 0.95],
+        Biome::JaggedPeaks => [0.55, 0.55, 0.52],
+        Biome::FrozenPeaks => [0.72, 0.87, 0.96],
+        Biome::StonyPeaks => [0.58, 0.53, 0.42],
+        Biome::Foothills => [0.40, 0.56, 0.26],
+        Biome::Plains => [0.38, 0.68, 0.25],
+        Biome::DryPlains => [0.64, 0.62, 0.31],
+        Biome::Forest => [0.13, 0.43, 0.17],
+        Biome::BirchForest => [0.20, 0.55, 0.16],
+        Biome::DarkForest => [0.08, 0.26, 0.10],
+        Biome::FlowerForest => [0.28, 0.62, 0.20],
+        Biome::Jungle => [0.08, 0.50, 0.18],
+        Biome::BambooJungle => [0.12, 0.58, 0.10],
+        Biome::SparseJungle => [0.16, 0.54, 0.16],
+        Biome::Taiga => [0.18, 0.38, 0.31],
+        Biome::SnowyTaiga => [0.50, 0.64, 0.58],
+        Biome::OldGrowthTaiga => [0.12, 0.32, 0.22],
+        Biome::Savanna => [0.68, 0.66, 0.28],
+        Biome::SavannaPlateau => [0.70, 0.67, 0.30],
+        Biome::WindsweptSavanna => [0.58, 0.58, 0.24],
+        Biome::WoodedBadlands => [0.64, 0.39, 0.18],
+        Biome::ErodedBadlands => [0.82, 0.30, 0.10],
+        Biome::Swamp | Biome::Marsh => [0.20, 0.34, 0.18],
+        Biome::MangroveSwamp => [0.16, 0.30, 0.22],
+        Biome::MushroomFields => [0.56, 0.38, 0.62],
+    }
+}
+fn live_color(id: B) -> [f32; 3] {
+    match id {
+        B::GRASS | B::TALL_GRASS | B::VINE | B::FLOWER_RED | B::FLOWER_YELLOW => [0.34, 0.66, 0.23],
+        B::LEAVES | B::JUNGLE_LEAVES | B::ACACIA_LEAVES | B::BIRCH_LEAVES => [0.11, 0.43, 0.13],
+        B::SPRUCE_LEAVES => [0.15, 0.34, 0.27],
+        B::MANGROVE_LEAVES => [0.13, 0.34, 0.18],
+        B::WOOD
+        | B::MANGROVE_LOG
+        | B::JUNGLE_LOG
+        | B::ACACIA_LOG
+        | B::BIRCH_LOG
+        | B::SPRUCE_LOG
+        | B::MUSHROOM_STEM => [0.38, 0.27, 0.15],
+        B::WATER | B::SEAGRASS | B::TALL_SEAGRASS | B::KELP | B::SEAWEED => [0.08, 0.43, 0.76],
+        B::SAND => [0.90, 0.78, 0.48],
+        B::RED_SAND => [0.76, 0.34, 0.16],
+        B::STONE | B::COBBLESTONE | B::MOSSY_COBBLESTONE | B::GRAVEL => [0.48, 0.49, 0.47],
+        B::DIRT | B::COARSE_DIRT | B::ROOTED_DIRT | B::PODZOL => [0.47, 0.36, 0.22],
+        B::MUD | B::MANGROVE_ROOTS => [0.25, 0.29, 0.20],
+        B::SNOW_BLOCK | B::SNOW_LAYER => [0.88, 0.93, 0.95],
+        B::ICE | B::PACKED_ICE | B::BLUE_ICE => [0.64, 0.82, 0.90],
+        _ => id.def().default_color,
+    }
+}

@@ -1,0 +1,352 @@
+//! Key values follow SDL keycodes, including the scancode bit for function keys.
+//! Pointer positions are in framebuffer pixels. Relative look uses device deltas.
+use glam::Vec2;
+use sdl3::event::{Event, WindowEvent};
+use sdl3::gamepad::{Axis, Button, Gamepad};
+use sdl3::mouse::MouseWheelDirection;
+use std::collections::HashSet;
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub enum ButtonId {
+    Key(u32),
+    Mouse(u8),
+    Pad(PadButton),
+}
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub enum PadButton {
+    South,
+    East,
+    West,
+    North,
+    Start,
+    Back,
+    LeftShoulder,
+    RightShoulder,
+    LeftTrigger,
+    RightTrigger,
+    LeftStick,
+    RightStick,
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum InputEvent {
+    Button {
+        button: ButtonId,
+        down: bool,
+        repeat: bool,
+        pointer: Vec2,
+    },
+    Pointer(Vec2),
+    Scroll(Vec2),
+    Text(String),
+    Composition(String),
+    Focus(bool),
+    PointerGone,
+}
+
+#[derive(Debug, Clone)]
+pub struct InputFrame {
+    pub events: Vec<InputEvent>,
+    pub pointer: Vec2,
+    pub delta: Vec2,
+    pub scroll: Vec2,
+    pub left_stick: Vec2,
+    pub right_stick: Vec2,
+    pub focused: bool,
+    pub minimized: bool,
+    pub quit: bool,
+    held: HashSet<ButtonId>,
+    interrupted: bool,
+}
+
+impl Default for InputFrame {
+    fn default() -> Self {
+        Self {
+            events: Vec::new(),
+            pointer: Vec2::ZERO,
+            delta: Vec2::ZERO,
+            scroll: Vec2::ZERO,
+            left_stick: Vec2::ZERO,
+            right_stick: Vec2::ZERO,
+            focused: true,
+            minimized: false,
+            quit: false,
+            held: HashSet::new(),
+            interrupted: false,
+        }
+    }
+}
+
+impl InputFrame {
+    pub fn begin(&mut self) {
+        self.events.clear();
+        // A failed save can veto a close. Wait for a fresh request to retry.
+        self.quit = false;
+        self.interrupted = false;
+        self.delta = Vec2::ZERO;
+        self.scroll = Vec2::ZERO;
+        self.left_stick = Vec2::ZERO;
+        self.right_stick = Vec2::ZERO;
+    }
+    /// A focus loss followed by a gain in the same poll still invalidates
+    /// any gameplay commands waiting for the next fixed simulation tick.
+    pub fn interrupted(&self) -> bool {
+        self.interrupted || !self.focused || self.minimized
+    }
+    fn interrupt(&mut self) {
+        self.interrupted = true;
+        self.held.clear();
+        self.events.clear();
+        self.scroll = Vec2::ZERO;
+        self.delta = Vec2::ZERO;
+        self.left_stick = Vec2::ZERO;
+        self.right_stick = Vec2::ZERO;
+    }
+    pub fn held(&self, button: ButtonId) -> bool {
+        self.held.contains(&button)
+    }
+    pub fn pressed(&self, key: ButtonId) -> bool {
+        self.presses().any(|b| b == key)
+    }
+    pub fn presses(&self) -> impl Iterator<Item = ButtonId> + '_ {
+        self.events.iter().filter_map(|e| match e {
+            InputEvent::Button {
+                button,
+                down: true,
+                repeat: false,
+                ..
+            } => Some(*button),
+            _ => None,
+        })
+    }
+    pub fn key(&self, code: u32) -> bool {
+        self.held(ButtonId::Key(code))
+    }
+    pub fn ctrl(&self) -> bool {
+        self.key(0x400000e0) || self.key(0x400000e4)
+    }
+    pub fn shift(&self) -> bool {
+        self.key(0x400000e1) || self.key(0x400000e5)
+    }
+    pub fn alt(&self) -> bool {
+        self.key(0x400000e2) || self.key(0x400000e6)
+    }
+    pub fn cmd(&self) -> bool {
+        self.key(0x400000e3) || self.key(0x400000e7)
+    }
+
+    /// Public for deterministic input replays and platform tests.
+    pub fn push(&mut self, event: InputEvent) {
+        match &event {
+            InputEvent::Button {
+                button,
+                down,
+                pointer,
+                ..
+            } => {
+                if *down {
+                    self.held.insert(*button);
+                } else {
+                    self.held.remove(button);
+                }
+                self.pointer = *pointer;
+            }
+            InputEvent::Scroll(lines) => self.scroll += *lines,
+            InputEvent::Pointer(pos) => self.pointer = *pos,
+            InputEvent::Focus(focused) => {
+                self.focused = *focused;
+                if !focused {
+                    self.interrupt();
+                }
+            }
+            _ => {}
+        }
+        self.events.push(event);
+    }
+    pub fn button(&mut self, button: ButtonId, down: bool) {
+        self.push(InputEvent::Button {
+            button,
+            down,
+            repeat: false,
+            pointer: self.pointer,
+        });
+    }
+
+    pub(crate) fn translate(&mut self, event: Event, scale: Vec2) {
+        match event {
+            Event::Quit { .. } => self.quit = true,
+            Event::Window { win_event, .. } => match win_event {
+                WindowEvent::CloseRequested => self.quit = true,
+                WindowEvent::Minimized => {
+                    self.minimized = true;
+                    self.interrupt();
+                }
+                WindowEvent::Restored | WindowEvent::Maximized | WindowEvent::Shown => {
+                    self.minimized = false
+                }
+                WindowEvent::FocusLost => self.push(InputEvent::Focus(false)),
+                WindowEvent::FocusGained => self.push(InputEvent::Focus(true)),
+                WindowEvent::MouseLeave => self.push(InputEvent::PointerGone),
+                _ => {}
+            },
+            _ if !self.focused || self.minimized => {}
+            Event::KeyDown {
+                keycode: Some(code),
+                repeat,
+                ..
+            } => {
+                self.push(InputEvent::Button {
+                    button: ButtonId::Key(code as u32),
+                    down: true,
+                    repeat,
+                    pointer: self.pointer,
+                });
+            }
+            Event::KeyUp {
+                keycode: Some(code),
+                ..
+            } => self.button(ButtonId::Key(code as u32), false),
+            Event::TextInput { text, .. } => self.push(InputEvent::Text(text)),
+            Event::TextEditing { text, .. } => self.push(InputEvent::Composition(text)),
+            Event::MouseMotion {
+                x, y, xrel, yrel, ..
+            } => {
+                self.delta += Vec2::new(xrel, yrel);
+                self.push(InputEvent::Pointer(Vec2::new(x, y) * scale));
+            }
+            Event::MouseButtonDown {
+                mouse_btn, x, y, ..
+            }
+            | Event::MouseButtonUp {
+                mouse_btn, x, y, ..
+            } => {
+                self.pointer = Vec2::new(x, y) * scale;
+                self.button(
+                    ButtonId::Mouse(mouse_btn as u8),
+                    matches!(event, Event::MouseButtonDown { .. }),
+                );
+            }
+            Event::MouseWheel {
+                x, y, direction, ..
+            } => {
+                let factor = if direction == MouseWheelDirection::Flipped {
+                    -1.
+                } else {
+                    1.
+                };
+                self.push(InputEvent::Scroll(Vec2::new(x, y) * factor));
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) fn controller(&mut self, pad: Option<&Gamepad>) {
+        use PadButton as P;
+        let pad = pad.filter(|_| self.focused && !self.minimized);
+        let axis = |a| pad.map_or(0., |p| p.axis(a) as f32 / 32767.);
+        self.left_stick = deadzone(Vec2::new(axis(Axis::LeftX), -axis(Axis::LeftY)));
+        self.right_stick = deadzone(Vec2::new(axis(Axis::RightX), axis(Axis::RightY)));
+        for (button, mapped) in [
+            (Button::South, P::South),
+            (Button::East, P::East),
+            (Button::West, P::West),
+            (Button::North, P::North),
+            (Button::Start, P::Start),
+            (Button::Back, P::Back),
+            (Button::LeftShoulder, P::LeftShoulder),
+            (Button::RightShoulder, P::RightShoulder),
+            (Button::LeftStick, P::LeftStick),
+            (Button::RightStick, P::RightStick),
+            (Button::DPadUp, P::Up),
+            (Button::DPadDown, P::Down),
+            (Button::DPadLeft, P::Left),
+            (Button::DPadRight, P::Right),
+        ] {
+            self.set_pad(mapped, pad.is_some_and(|p| p.button(button)));
+        }
+        self.set_pad(P::LeftTrigger, axis(Axis::TriggerLeft) > 0.4);
+        self.set_pad(P::RightTrigger, axis(Axis::TriggerRight) > 0.4);
+    }
+    fn set_pad(&mut self, pad: PadButton, active: bool) {
+        let id = ButtonId::Pad(pad);
+        if active != self.held(id) {
+            self.button(id, active);
+        }
+    }
+}
+
+fn deadzone(value: Vec2) -> Vec2 {
+    const DEAD: f32 = 0.16;
+    value.normalize_or_zero() * ((value.length() - DEAD) / (1. - DEAD)).clamp(0., 1.)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn key_repeat_focus_and_quick_click() {
+        let mut f = InputFrame::default();
+        let key = ButtonId::Key(119);
+        f.button(key, true);
+        f.begin();
+        f.push(InputEvent::Button {
+            button: key,
+            down: true,
+            repeat: true,
+            pointer: Vec2::ZERO,
+        });
+        assert!(f.held(key));
+        assert!(!f.pressed(key));
+        let click = ButtonId::Mouse(1);
+        f.button(click, true);
+        f.button(click, false);
+        assert!(f.pressed(click));
+        assert!(!f.held(click));
+        f.push(InputEvent::Focus(false));
+        assert!(!f.held(key));
+        assert!(!f.pressed(click));
+        f.push(InputEvent::Focus(true));
+        assert!(f.interrupted());
+        f.quit = true;
+        f.begin();
+        assert!(!f.interrupted());
+        assert!(!f.quit);
+    }
+    #[test]
+    fn minimize_and_restore_in_one_poll_discard_stale_controls() {
+        let mut f = InputFrame::default();
+        let key = ButtonId::Key(119);
+        let window = |win_event| Event::Window {
+            timestamp: 0,
+            window_id: 1,
+            win_event,
+        };
+        f.button(key, true);
+        f.delta = Vec2::ONE;
+        f.translate(window(WindowEvent::Minimized), Vec2::ONE);
+        f.translate(
+            Event::TextInput {
+                timestamp: 0,
+                window_id: 1,
+                text: "old".into(),
+            },
+            Vec2::ONE,
+        );
+        f.translate(window(WindowEvent::Restored), Vec2::ONE);
+        assert!(f.interrupted() && !f.minimized);
+        assert!(!f.held(key) && f.events.is_empty());
+        assert_eq!(f.delta, Vec2::ZERO);
+        f.begin();
+        assert!(!f.interrupted());
+    }
+    #[test]
+    fn radial_dead_zone_never_speeds_up_diagonals() {
+        assert_eq!(deadzone(Vec2::splat(0.1)), Vec2::ZERO);
+        assert!((deadzone(Vec2::ONE).length() - 1.).abs() < 0.00001);
+    }
+}

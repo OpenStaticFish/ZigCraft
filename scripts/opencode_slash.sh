@@ -69,7 +69,7 @@ fi
 path=${BASH_REMATCH[1]}
 instruction=${BASH_REMATCH[2]}
 part='[A-Za-z0-9][A-Za-z0-9_-]*'
-[[ $path =~ ^(src/|modules/$part/src/)($part/)*$part\.zig$ || $path =~ ^docs/($part/)*$part\.md$ ]]
+[[ $path =~ ^(apps|crates|tools)/$part/(src|tests)/($part/)*$part\.rs$ || $path =~ ^docs/($part/)*$part\.md$ ]]
 branch="feature/opencode-comment-$comment"
 existing=$(gh api -X GET "$repo/pulls" -f state=all -f head="${GITHUB_REPOSITORY_OWNER}:$branch" --jq length)
 [[ $existing == 0 ]] || exit 0

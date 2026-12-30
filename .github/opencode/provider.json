@@ -39,9 +39,7 @@
       "description": "Write regression tests; CI runs them on a separate runner.",
       "mode": "primary",
       "permissions": [
-        { "action": "edit", "resource": "modules/*_tests.zig", "effect": "allow" },
-        { "action": "edit", "resource": "src/*_tests.zig", "effect": "allow" },
-        { "action": "edit", "resource": "src/tests.zig", "effect": "allow" }
+        { "action": "edit", "resource": "crates/*/tests/regression_*.rs", "effect": "allow" }
       ]
     }
   }

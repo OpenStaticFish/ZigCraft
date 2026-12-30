@@ -1,0 +1,40 @@
+{
+  "steps": [
+    {
+      "feet": [15.5, 65.01, 8.5],
+      "angles": [0, 0],
+      "input": { "commands": ["toggle_clock", "toggle_creative"] },
+      "expect_chunk": [0, 0]
+    },
+    {
+      "ticks": 14,
+      "input": { "controls": { "movement": [0, 1] } },
+      "expect_chunk": [1, 0]
+    },
+    {
+      "feet": [16.5, 66, 8.5],
+      "angles": [0, -89],
+      "input": { "commands": ["toggle_creative"] },
+      "expect": [[[16, 64, 8], "grass"]],
+      "capture": "original.png"
+    },
+    {
+      "input": { "commands": ["break"] },
+      "expect": [[[16, 64, 8], "air"]],
+      "changed_chunks": [
+        [0, 0],
+        [1, 0]
+      ],
+      "capture": "broken.png"
+    },
+    {
+      "input": { "commands": [{ "select": 0 }, "place"] },
+      "expect": [[[16, 64, 8], "stone"]],
+      "changed_chunks": [
+        [0, 0],
+        [1, 0]
+      ],
+      "capture": "placed.png"
+    }
+  ]
+}

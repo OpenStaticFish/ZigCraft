@@ -1,0 +1,12 @@
+#version 450
+// Used only on devices that explicitly enable robustBufferAccess2.
+// An access beyond the descriptor range must read zero. The command itself
+// and the write to the separate result buffer always remain in bounds.
+layout(local_size_x = 1) in;
+layout(std430, binding = 0) readonly buffer Source { uint data[]; } src;
+layout(std430, binding = 1) writeonly buffer Result { uint data[]; } dst;
+layout(push_constant) uniform Probe { uint index; } probe;
+void main() {
+    dst.data[0] = src.data[0];
+    dst.data[1] = src.data[probe.index];
+}

@@ -1,0 +1,27 @@
+[package]
+name = "xtask"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+csv.workspace = true
+serde_json.workspace = true
+serde.workspace = true
+tempfile.workspace = true
+image.workspace = true
+zc-assets.workspace = true
+zc-benchmark.workspace = true
+zc-game.workspace = true
+zc-voxel.workspace = true
+zc-world.workspace = true
+zc-worldgen.workspace = true
+zc-world-store.workspace = true
+glam.workspace = true
+
+[lints]
+workspace = true

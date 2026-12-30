@@ -1,0 +1,748 @@
+use super::{
+    Error, MeshChange, Resident, Result, Revision, Ticket, World, WorldStats,
+    jobs::{Completed, DIRECTIONS, MeshInputs, Output, Task, Work},
+};
+use glam::Vec2;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+use zc_voxel::{CHUNK_VOLUME, ChunkPos};
+use zc_world_store::SaveWorker;
+
+const BASE_BYTES: usize = CHUNK_VOLUME * 3 + 8192;
+
+fn disk_count(radius: i32) -> usize {
+    let r = i64::from(radius);
+    (-r..=r)
+        .map(|z| (r * r - z * z).isqrt() as usize * 2 + 1)
+        .sum()
+}
+
+/// Fit before building the target list. A disk of radius r always contains
+/// at least r² chunks, so even i32::MAX never drives the search or a loop
+/// over coordinates. The upper bound depends only on the memory budget.
+fn fit_disk(requested: i32, capacity: usize) -> i32 {
+    let mut low = 0;
+    let mut high = requested.min(capacity.isqrt().min(i32::MAX as usize) as i32);
+    if disk_count(high) <= capacity {
+        return high;
+    }
+    while low < high {
+        let mid = low + (high - low + 1) / 2;
+        if disk_count(mid) <= capacity {
+            low = mid;
+        } else {
+            high = mid - 1;
+        }
+    }
+    low
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Plan {
+    Square(i32),
+    Disk(i32),
+    Arrival(i32, Vec2),
+}
+
+impl Plan {
+    fn radius(self) -> i32 {
+        match self {
+            Self::Square(r) | Self::Disk(r) | Self::Arrival(r, _) => r,
+        }
+    }
+
+    fn contains(self, dx: i32, dz: i32) -> bool {
+        let d2 = i64::from(dx).pow(2) + i64::from(dz).pow(2);
+        match self {
+            Self::Square(_) => true,
+            Self::Disk(r) => d2 <= i64::from(r).pow(2),
+            Self::Arrival(r, forward) => {
+                let offset = Vec2::new(dx as f32, dz as f32);
+                d2 <= i64::from(r).pow(2)
+                    && (d2 <= 2
+                        || (forward.dot(offset) > 0. && forward.perp_dot(offset).abs() <= 1.5))
+            }
+        }
+    }
+}
+
+fn distance(a: ChunkPos, b: ChunkPos) -> i64 {
+    let x = i64::from(a.x) - i64::from(b.x);
+    let z = i64::from(a.z) - i64::from(b.z);
+    x * x + z * z
+}
+
+fn valid(pos: ChunkPos) -> bool {
+    // Reserve one neighboring cell around every resident for light queries.
+    [pos.x, pos.z]
+        .into_iter()
+        .all(|v| v > i32::MIN / 16 && v < i32::MAX / 16)
+}
+
+impl World {
+    /// May be smaller than the player's preference if this session is
+    /// constrained by its resident CPU memory budget.
+    pub fn active_render_distance(&self) -> i32 {
+        self.plan.map_or(self.config.render_distance, Plan::radius)
+    }
+
+    fn budgeted_radius(&self) -> i32 {
+        // Use measured mesh storage after the initial spawn square.
+        // A cold world starts with room for 4096 vertices per chunk.
+        let average = self
+            .mesh_bytes
+            .checked_div(self.chunks.len())
+            .unwrap_or(4096 * size_of::<zc_meshing::Vertex>());
+        let available = self
+            .config
+            .memory_budget_bytes
+            .saturating_sub(self.edits.bytes());
+        let capacity = available / BASE_BYTES.saturating_add(average);
+        fit_disk(self.config.render_distance, capacity)
+    }
+
+    fn plan_disk(&mut self, center: ChunkPos) -> Result<()> {
+        let radius = match self.plan {
+            Some(Plan::Disk(active)) => active,
+            _ => self.budgeted_radius(),
+        };
+        self.plan(center, Plan::Disk(radius))
+    }
+
+    /// Replan at a lower radius when detailed terrain costs more than the
+    /// startup estimate. Hysteresis prevents repeated eviction and generation
+    /// of the same outer ring. An explicit settings change resets the limit.
+    fn shrink(&mut self) -> Result<()> {
+        let (Some(Plan::Disk(radius)), Some(center)) = (self.plan, self.center) else {
+            return Err(Error::Capacity);
+        };
+        if radius == 0 {
+            if self.chunks.values().any(|c| c.save_failed) {
+                return Err(Error::Unsaved);
+            }
+            return Err(Error::Capacity);
+        }
+        let smaller = radius - (radius / 8).max(1);
+        tracing::warn!(
+            radius,
+            smaller,
+            "reducing streaming distance to fit the memory budget"
+        );
+        self.plan(center, Plan::Disk(smaller))
+    }
+
+    /// Release the outer ring under memory pressure from an external
+    /// consumer. Dirty chunks retain their usual save and eviction barriers.
+    /// Fixed-size fixture loads must instead report a capacity error.
+    pub fn relieve_memory_pressure(&mut self) -> Result<()> {
+        self.shrink()?;
+        self.evict(usize::MAX);
+        Ok(())
+    }
+
+    fn can_reclaim(&self) -> bool {
+        self.chunks
+            .iter()
+            .any(|(p, c)| !self.wanted.contains(p) && !c.save_failed)
+    }
+
+    fn plan(&mut self, center: ChunkPos, plan: Plan) -> Result<()> {
+        if self.center == Some(center) && self.plan == Some(plan) {
+            return Ok(());
+        }
+        if !valid(center) {
+            return Err(Error::Coordinate);
+        }
+        let radius = plan.radius();
+        if radius < 0 {
+            return Err(Error::Coordinate);
+        }
+        let capacity = self.config.memory_budget_bytes / BASE_BYTES;
+        if capacity == 0 || radius as usize > capacity.isqrt() {
+            return Err(Error::Capacity);
+        }
+        let mut targets = Vec::new();
+        for dz in -radius..=radius {
+            for dx in -radius..=radius {
+                let Some(pos) = center.checked_offset(dx, dz) else {
+                    continue;
+                };
+                if !valid(pos) || !plan.contains(dx, dz) {
+                    continue;
+                }
+                targets.push(pos);
+                if targets.len() > capacity {
+                    return Err(Error::Capacity);
+                }
+            }
+        }
+        let old = self.center.unwrap_or(center);
+        let velocity = ((center.x - old.x).signum(), (center.z - old.z).signum());
+        targets.sort_unstable_by_key(|&p| {
+            let ahead = (p.x - center.x) * velocity.0 + (p.z - center.z) * velocity.1;
+            (distance(p, center), -ahead, p)
+        });
+        self.wanted.clear();
+        self.wanted.extend(targets.iter().copied());
+        self.targets = targets;
+        self.center = Some(center);
+        self.plan = Some(plan);
+        self.tasks.retain(|pos, ticket| {
+            if self.wanted.contains(pos) {
+                return true;
+            }
+            ticket.cancelled.store(true, Ordering::Release);
+            false
+        });
+        Ok(())
+    }
+
+    fn inputs(&self, pos: ChunkPos) -> [Option<Revision>; 5] {
+        let mut stamps = [None; 5];
+        stamps[0] = self.chunks.get(&pos).map(|c| c.revision);
+        for (i, (dx, dz)) in DIRECTIONS.into_iter().enumerate() {
+            stamps[i + 1] = pos
+                .checked_offset(dx, dz)
+                .and_then(|p| self.chunks.get(&p))
+                .map(|c| c.revision);
+        }
+        stamps
+    }
+
+    fn invalidate_neighbors(&mut self, pos: ChunkPos) {
+        for (dx, dz) in DIRECTIONS {
+            if let Some(other) = pos
+                .checked_offset(dx, dz)
+                .and_then(|p| self.chunks.get_mut(&p))
+            {
+                other.dirty = u16::MAX;
+            }
+        }
+    }
+
+    fn evict(&mut self, limit: usize) {
+        let leaving: Vec<_> = self
+            .chunks
+            .iter()
+            .filter(|(pos, c)| !self.wanted.contains(pos) && !c.save_needed && c.saving.is_none())
+            .map(|(p, _)| *p)
+            .take(limit)
+            .collect();
+        if leaving.is_empty() {
+            return;
+        }
+        let removed: Vec<_> = leaving
+            .iter()
+            .map(|p| {
+                self.light_queue.discard(*p);
+                let entry = self.chunks.remove(p).unwrap();
+                if let Some(mesh) = entry.mesh {
+                    self.mesh_bytes -= mesh.allocated_bytes();
+                }
+                entry.chunk
+            })
+            .collect();
+        self.map_revision += 1;
+        self.geometry_revision += 1;
+        for source in removed {
+            let key = source.pos;
+            self.invalidate_neighbors(key);
+            self.seams(&source, true);
+            if self.published.contains(&key) {
+                self.changed.insert(key);
+            } else {
+                self.changed.remove(&key);
+            }
+        }
+    }
+
+    fn schedule(&mut self) -> Result<()> {
+        if self.pool.available() == 0 {
+            return Ok(());
+        }
+        let bytes = self.resident_bytes();
+        let mut loading = self.generating();
+        for &pos in &self.targets {
+            if self.pool.available() == 0 {
+                break;
+            }
+            if self.tasks.contains_key(&pos) {
+                continue;
+            }
+            let (work, inputs) = if let Some(entry) = self.chunks.get(&pos) {
+                if entry.dirty == 0 || !self.light_queue.settled(pos) {
+                    continue;
+                }
+                let neighbors = DIRECTIONS.map(|(dx, dz)| pos.checked_offset(dx, dz).unwrap());
+                if neighbors
+                    .iter()
+                    .any(|p| self.wanted.contains(p) && !self.chunks.contains_key(p))
+                {
+                    continue;
+                }
+                let mesh = MeshInputs {
+                    center: entry.chunk.clone(),
+                    neighbors: neighbors.map(|p| self.chunks.get(&p).map(|c| c.chunk.clone())),
+                    previous: entry.mesh.clone(),
+                    tiles: self.tiles.clone(),
+                    dirty: entry.dirty,
+                };
+                (Work::Mesh(mesh), Some(self.inputs(pos)))
+            } else {
+                if bytes.saturating_add((loading + 1) * BASE_BYTES)
+                    > self.config.memory_budget_bytes
+                {
+                    if self.tasks.is_empty() && !self.can_reclaim() {
+                        return Err(Error::Capacity);
+                    }
+                    break;
+                }
+                loading += 1;
+                (Work::Generate(self.edits.get(pos)), None)
+            };
+            self.serial += 1;
+            let cancelled = Arc::new(AtomicBool::new(false));
+            self.pool.submit(Task {
+                pos,
+                token: self.serial,
+                cancelled: cancelled.clone(),
+                work,
+            })?;
+            self.tasks.insert(
+                pos,
+                Ticket {
+                    token: self.serial,
+                    cancelled,
+                    inputs,
+                    tile_version: self.tile_version,
+                },
+            );
+        }
+        Ok(())
+    }
+
+    fn accept(&mut self, done: Completed) -> Result<()> {
+        let pos = done.pos;
+        if self.tasks.get(&pos).is_none_or(|t| t.token != done.token) {
+            self.discarded += 1;
+            return Ok(());
+        }
+        let ticket = self.tasks.remove(&pos).unwrap();
+        match done.output? {
+            Output::Loaded(loaded) => {
+                self.invalidate_neighbors(pos);
+                self.seams(&loaded.chunk, false);
+                self.chunks.insert(pos, Resident::new(loaded, done.token));
+                self.map_revision += 1;
+                self.geometry_revision += 1;
+            }
+            Output::Built(mesh) => {
+                // Missing neighbors are part of the input. An arrival,
+                // eviction, replacement, edit or atlas change discards it.
+                if ticket.inputs != Some(self.inputs(pos))
+                    || ticket.tile_version != self.tile_version
+                {
+                    self.discarded += 1;
+                    return Ok(());
+                }
+                let current = self
+                    .chunks
+                    .get(&pos)
+                    .unwrap()
+                    .mesh
+                    .as_ref()
+                    .map_or(0, |m| m.allocated_bytes());
+                let reserved = self
+                    .tasks
+                    .values()
+                    .filter(|task| task.inputs.is_none())
+                    .count()
+                    * BASE_BYTES;
+                if self.resident_bytes() - current + mesh.allocated_bytes() + reserved
+                    > self.config.memory_budget_bytes
+                {
+                    if self.can_reclaim() {
+                        self.discarded += 1;
+                        return Ok(());
+                    }
+                    return Err(Error::Capacity);
+                }
+                self.mesh_bytes = self.mesh_bytes - current + mesh.allocated_bytes();
+                let entry = self.chunks.get_mut(&pos).unwrap();
+                entry.mesh = Some(mesh);
+                entry.mesh_revision = done.token;
+                entry.dirty = 0;
+                self.changed.insert(pos);
+                self.trace_chunk(pos);
+            }
+            Output::Cancelled => self.discarded += 1,
+        }
+        Ok(())
+    }
+
+    /// Advance the streaming pipeline without waiting for a worker.
+    pub fn tick(&mut self, center: ChunkPos) -> Result<()> {
+        if !self.paused {
+            self.plan_disk(center)?;
+        }
+        match self.pump() {
+            Err(Error::Capacity) => self.shrink(),
+            outcome => outcome,
+        }?;
+        if !self.entered
+            && self
+                .chunks
+                .get(&center)
+                .is_some_and(|entry| entry.mesh.is_some())
+        {
+            self.entered = true;
+        }
+        Ok(())
+    }
+
+    fn pump(&mut self) -> Result<()> {
+        let budget = self.config.integration_budget.max(1);
+        self.autosave()?;
+        self.evict(budget);
+        for _ in 0..budget {
+            let Some(done) = self.pool.next(false)? else {
+                break;
+            };
+            self.accept(done)?;
+        }
+        self.process_light(self.config.lighting_budget.max(1));
+        if !self.paused {
+            self.schedule()?;
+        }
+        Ok(())
+    }
+
+    /// Blocking boot and fixture path. The same workers, visibility rules and
+    /// validation as normal streaming are used, without a per-frame budget.
+    pub fn load_square(&mut self, center: ChunkPos, radius: i32) -> Result<()> {
+        self.plan(center, Plan::Square(radius))?;
+        self.settle_loaded()
+    }
+
+    /// Cold arrival after a teleport. Load the nearby collision surface and
+    /// a strip toward the horizon. The next regular tick fills in the disk.
+    /// Facing straight up or down only needs the immediate neighborhood.
+    pub fn load_arrival(&mut self, center: ChunkPos, forward_xz: Vec2) -> Result<()> {
+        let direction = forward_xz.normalize_or_zero();
+        self.plan(center, Plan::Arrival(self.budgeted_radius(), direction))?;
+        self.settle_loaded()
+    }
+
+    pub fn settle(&mut self, center: ChunkPos) -> Result<()> {
+        self.plan_disk(center)?;
+        self.settle_loaded()
+    }
+
+    pub fn settle_loaded(&mut self) -> Result<()> {
+        loop {
+            match self.settle_plan() {
+                Err(Error::Capacity) => self.shrink()?,
+                Ok(()) => {
+                    self.entered = true;
+                    return Ok(());
+                }
+                outcome => return outcome,
+            }
+        }
+    }
+
+    fn settle_plan(&mut self) -> Result<()> {
+        if self
+            .chunks
+            .iter()
+            .any(|(pos, c)| !self.wanted.contains(pos) && c.save_needed)
+        {
+            self.flush()?;
+        }
+        self.evict(usize::MAX);
+        loop {
+            self.process_light(usize::MAX);
+            self.schedule()?;
+            let Some(done) = self.pool.next(true)? else {
+                break;
+            };
+            self.accept(done)?;
+            while let Some(done) = self.pool.next(false)? {
+                self.accept(done)?;
+            }
+        }
+        if self.unfinished_targets() {
+            return Err(Error::Capacity);
+        }
+        Ok(())
+    }
+
+    fn unfinished_targets(&self) -> bool {
+        self.targets
+            .iter()
+            .any(|p| self.chunks.get(p).is_none_or(|c| c.dirty != 0))
+    }
+
+    /// Includes mesh publication, but excludes autosaves and map jobs. Check
+    /// queues first so the common busy case never walks a large target list.
+    pub fn terrain_pending(&self) -> bool {
+        !self.changed.is_empty()
+            || self.light_queue.len() != 0
+            || self.pool.outstanding() != 0
+            || self.unfinished_targets()
+    }
+
+    pub fn drain_meshes(&mut self) -> Vec<MeshChange> {
+        self.drain_meshes_budget(usize::MAX)
+    }
+
+    /// Coalesce updates by coordinate. Removals cost no upload budget. An
+    /// individual mesh larger than the budget may proceed alone to avoid
+    /// starving a high-detail chunk indefinitely.
+    pub fn drain_meshes_budget(&mut self, bytes: usize) -> Vec<MeshChange> {
+        let mut out = Vec::new();
+        let mut used = 0;
+        let mut keys: Vec<_> = self.changed.iter().copied().collect();
+        if let Some(center) = self.center {
+            keys.sort_unstable_by_key(|&p| (distance(center, p), p));
+        }
+        for pos in keys {
+            let (mesh, revision) = if let Some(entry) = self.chunks.get(&pos) {
+                if entry.dirty != 0 || !self.light_queue.settled(pos) {
+                    continue;
+                }
+                let Some(mesh) = &entry.mesh else {
+                    continue;
+                };
+                if bytes == 0 || (used != 0 && mesh.bytes() > bytes.saturating_sub(used)) {
+                    continue;
+                }
+                used += mesh.bytes();
+                self.published.insert(pos);
+                (Some(mesh.clone()), entry.mesh_revision)
+            } else {
+                self.published.remove(&pos);
+                (None, 0)
+            };
+            self.changed.remove(&pos);
+            out.push(MeshChange {
+                pos,
+                mesh,
+                revision,
+                session: self.session,
+            });
+        }
+        out
+    }
+
+    pub fn mesh_is_current(&self, change: &MeshChange) -> bool {
+        if self.session != change.session {
+            return false;
+        }
+        match self.chunks.get(&change.pos) {
+            Some(entry) => {
+                entry.mesh_revision == change.revision
+                    && entry.dirty == 0
+                    && self.light_queue.settled(change.pos)
+                    && entry
+                        .mesh
+                        .as_ref()
+                        .zip(change.mesh.as_ref())
+                        .is_some_and(|(a, b)| Arc::ptr_eq(a, b))
+            }
+            None => change.mesh.is_none(),
+        }
+    }
+
+    pub fn retry_upload(&mut self, change: &MeshChange) {
+        if self.mesh_is_current(change) {
+            self.changed.insert(change.pos);
+        }
+    }
+
+    fn resident_bytes(&self) -> usize {
+        self.chunks.len() * BASE_BYTES + self.mesh_bytes + self.edits.bytes()
+    }
+
+    fn generating(&self) -> usize {
+        self.tasks.values().filter(|r| r.inputs.is_none()).count()
+    }
+
+    pub fn stats(&self) -> WorldStats {
+        let generating = self.generating();
+        let mut stats = WorldStats {
+            requested_distance: self.config.render_distance,
+            active_distance: self.active_render_distance(),
+            budget_limited: matches!(self.plan, Some(Plan::Disk(active) | Plan::Arrival(active, _)) if active < self.config.render_distance),
+            in_flight: self.pool.outstanding(),
+            generating,
+            meshing: self.tasks.len() - generating,
+            resident: self.chunks.len(),
+            bytes: self.resident_bytes(),
+            upload_queue: self.changed.len(),
+            light_queue: self.light_queue.len(),
+            save_failures: self.save_failures(),
+            save_queue: self.store.as_ref().map_or(0, SaveWorker::pending),
+            discarded_jobs: self.discarded,
+            ..WorldStats::default()
+        };
+        for pos in &self.targets {
+            if let Some(chunk) = self.chunks.get(pos) {
+                if chunk.dirty != 0 {
+                    stats.mesh_queue += 1;
+                } else {
+                    stats.ready += 1;
+                }
+                if let Some(mesh) = &chunk.mesh {
+                    stats.vertices += mesh.len();
+                }
+            } else {
+                stats.gen_queue += 1;
+            }
+        }
+        stats.queued = stats.gen_queue + stats.mesh_queue + stats.light_queue + stats.upload_queue;
+        stats
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::WorldConfig;
+    use zc_voxel::{BlockId, GeneratorId};
+
+    #[test]
+    fn disk_fit_is_exact_at_ring_boundaries_and_ignores_unaffordable_excess() {
+        for radius in [1, 2, 16, 64, 65, 120, 220] {
+            let capacity = disk_count(radius);
+            assert_eq!(fit_disk(i32::MAX, capacity), radius);
+            assert_eq!(fit_disk(i32::MAX, capacity - 1), radius - 1);
+            assert_eq!(fit_disk(radius - 1, capacity), radius - 1);
+        }
+        assert_eq!(fit_disk(i32::MAX, 0), 0);
+    }
+
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn a_large_budget_can_plan_beyond_the_old_ceiling_without_generating_chunks() -> Result<()> {
+        let mut world = World::new(WorldConfig {
+            generator: GeneratorId::Flat,
+            workers: 1,
+            render_distance: 72,
+            memory_budget_bytes: 8 << 30,
+            ..Default::default()
+        })?;
+        let center = ChunkPos::new(-100, 100);
+        world.plan_disk(center)?;
+        assert_eq!(world.active_render_distance(), 72);
+        assert!(!world.stats().budget_limited);
+        assert_eq!(world.targets.len(), disk_count(72));
+        assert!(world.wanted.contains(&ChunkPos::new(-172, 100)));
+        assert_eq!(world.stats().in_flight, 0);
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn long_arrival_publishes_terrain_beyond_64_without_materializing_a_disk() -> Result<()> {
+        let mut world = World::new(WorldConfig {
+            generator: GeneratorId::Flat,
+            workers: 1,
+            render_distance: 72,
+            memory_budget_bytes: 8 << 30,
+            ..Default::default()
+        })?;
+        let center = ChunkPos::new(-100, 100);
+        world.load_arrival(center, Vec2::NEG_X)?;
+        let stats = world.stats();
+        assert_eq!(stats.active_distance, 72);
+        assert_eq!(stats.ready, stats.resident);
+        assert!(stats.resident < 240 && stats.bytes < 64 << 20);
+        let edge = ChunkPos::new(-172, 100);
+        let changes = world.drain_meshes();
+        let far = changes.iter().find(|change| change.pos == edge).unwrap();
+        assert!(world.mesh_is_current(far));
+        assert!(far.mesh.as_ref().is_some_and(|mesh| !mesh.is_empty()));
+        Ok(())
+    }
+
+    #[test]
+    fn loading_covers_streaming_and_publication() -> Result<()> {
+        let mut world = World::new(WorldConfig {
+            generator: GeneratorId::Flat,
+            workers: 1,
+            render_distance: 1,
+            ..Default::default()
+        })?;
+        let center = ChunkPos::new(0, 0);
+        world.tick(center)?;
+        assert!(world.terrain_pending());
+        let stats = world.stats();
+        assert!(stats.generating > 0 && stats.generating <= stats.gen_queue);
+        assert_eq!(stats.meshing, 0);
+        world.settle(center)?;
+        assert!(world.terrain_pending());
+        let stats = world.stats();
+        assert_eq!((stats.generating, stats.meshing), (0, 0));
+        assert_eq!(stats.ready, disk_count(1));
+        world.drain_meshes();
+        assert!(!world.terrain_pending());
+        Ok(())
+    }
+
+    #[test]
+    fn arrival_is_a_bounded_strip_and_the_following_tick_resumes_disk_streaming() -> Result<()> {
+        let mut world = World::new(WorldConfig {
+            generator: GeneratorId::Flat,
+            workers: 2,
+            render_distance: 6,
+            ..WorldConfig::default()
+        })?;
+        let center = ChunkPos::new(-96, 64);
+        world.load_arrival(center, Vec2::new(-3., 0.))?;
+        let narrow = world.stats();
+        assert_eq!(narrow.ready, narrow.resident);
+        assert!(narrow.resident < disk_count(6) / 2);
+        assert!(world.chunk(ChunkPos::new(-102, 64)).is_some());
+        assert!(world.chunk(ChunkPos::new(-94, 64)).is_none());
+        assert!(world.chunk(ChunkPos::new(-102, 63)).is_none());
+        assert!(world.chunk(ChunkPos::new(-95, 65)).is_some());
+        world.tick(center)?;
+        world.settle_loaded()?;
+        assert_eq!(world.stats().ready, disk_count(6));
+        world.load_arrival(center, Vec2::ZERO)?;
+        assert_eq!(world.stats().ready, 9);
+        Ok(())
+    }
+
+    #[test]
+    fn in_flight_mesh_cannot_commit_over_an_edit_or_texture_change() {
+        let mut world = World::new(WorldConfig {
+            workers: 1,
+            generator: GeneratorId::Flat,
+            render_distance: 0,
+            ..Default::default()
+        })
+        .unwrap();
+        let pos = ChunkPos::new(0, 0);
+        world.settle(pos).unwrap();
+        world.drain_meshes();
+        world.set_block(0, 72, 0, BlockId::GLASS).unwrap();
+        world.schedule().unwrap();
+        world.set_block(1, 72, 0, BlockId::GLASS).unwrap();
+        let old = world.pool.next(true).unwrap().unwrap();
+        world.accept(old).unwrap();
+        assert!(world.drain_meshes().is_empty());
+        world.schedule().unwrap();
+        world.set_tiles([[42; 3]; 256]);
+        let old = world.pool.next(true).unwrap().unwrap();
+        world.accept(old).unwrap();
+        assert_eq!(world.stats().discarded_jobs, 2);
+        world.settle_loaded().unwrap();
+        let changes = world.drain_meshes();
+        assert_eq!(changes.len(), 1);
+        assert!(world.mesh_is_current(&changes[0]));
+    }
+}

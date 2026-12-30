@@ -1,0 +1,391 @@
+use super::*;
+use Binding::Buffer as B;
+use std::collections::HashMap;
+use zc_render_api::UiVertex;
+
+impl Recording<'_> {
+    /// All four cascades address one instance array with separate push
+    /// constants. Opaque terrain, clouds and entities likewise share a
+    /// descriptor set. Reflection, water and hand retain their own bindings.
+    fn bind_scene(&mut self, program: Program) -> Result<()> {
+        let cached = match program {
+            Program::Shadow => self.shadow_set,
+            Program::Terrain => self.terrain_set,
+            _ => None,
+        };
+        let set = if let Some(set) = cached {
+            set
+        } else {
+            let set = self.scene_set(program)?;
+            match program {
+                Program::Shadow => self.shadow_set = Some(set),
+                Program::Terrain => self.terrain_set = Some(set),
+                _ => {}
+            }
+            set
+        };
+        self.pipeline(program).bind(self.cmd, set);
+        Ok(())
+    }
+
+    fn scene_set(&self, program: Program) -> Result<vk::DescriptorSet> {
+        let set = |bindings: &[Binding]| self.slot.set(self.pipeline(program), bindings);
+        let t = self.resources.targets;
+        let settings = self.commands.frame.settings;
+        let reference = settings.projection_mode == ProjectionMode::Reference;
+        let env = Sampler::Anisotropic(settings.anisotropic_filtering);
+        let atlas = if settings.atlas_mipmaps {
+            env
+        } else {
+            Sampler::Nearest
+        };
+        // With texturing disabled terrain is solid, including cutout tiles.
+        // Depth and shadow shaders still sample alpha, so give both the same
+        // opaque mask. Archived comparisons retain the original atlas alpha.
+        let diffuse = if !reference
+            && !settings.textures
+            && matches!(program, Program::Geometry | Program::Shadow)
+        {
+            self.tex(TextureId::WHITE, Sampler::Nearest)
+        } else {
+            self.tex(TextureId::ATLAS, atlas)
+        };
+        let instances = B(self.uniforms.instances);
+        let globals = B(match program {
+            Program::Hand => self.uniforms.hand,
+            Program::Reflection if !reference => self.uniforms.reflection,
+            _ => self.uniforms.scene,
+        });
+        let normal = self.tex(TextureId::NORMAL, atlas);
+        let shadows = B(self.uniforms.shadows);
+        let cmp = self.sampled(&t.fixed.shadow, Sampler::Shadow);
+        let environment = self.tex(TextureId::ENVIRONMENT, env);
+        match program {
+            Program::Shadow => set(&[diffuse, instances]),
+            Program::Sky => set(&[globals, shadows, cmp]),
+            Program::Geometry => set(&[globals, diffuse, instances, normal]),
+            Program::Outline => set(&[globals, instances]),
+            Program::Water => set(&[
+                globals,
+                diffuse,
+                instances,
+                environment,
+                self.sampled(&t.fixed.reflection, Sampler::Linear),
+                if !settings.water_uses_depth() {
+                    self.tex(TextureId::WHITE, Sampler::Nearest)
+                } else {
+                    self.sampled(&t.geometry_depth, Sampler::Nearest)
+                },
+            ]),
+            _ => {
+                let [r, g, b] = t.fixed.radiance[self.lpv]
+                    .each_ref()
+                    .map(|grid| self.sampled(grid, Sampler::Linear));
+                set(&[
+                    globals,
+                    diffuse,
+                    shadows,
+                    cmp,
+                    self.sampled(&t.fixed.shadow, Sampler::Nearest),
+                    instances,
+                    normal,
+                    self.tex(TextureId::ROUGHNESS, atlas),
+                    self.tex(TextureId::DISPLACEMENT, atlas),
+                    environment,
+                    self.sampled(&t.blur, Sampler::Linear),
+                    r,
+                    g,
+                    b,
+                ])
+            }
+        }
+    }
+
+    pub(super) fn shadow(&mut self, index: usize) -> Result<()> {
+        let shadow = &self.resources.targets.fixed.shadow;
+        self.begin(&[], Some((shadow, Some(index))), None, false)?;
+        self.draw(Program::Shadow, Layer::Opaque, Some(index))?;
+        self.end();
+        if index == 3 {
+            shadow.sampled(self.cmd);
+        }
+        Ok(())
+    }
+
+    pub(super) fn geometry(&mut self) -> Result<()> {
+        let t = self.resources.targets;
+        self.begin(
+            &[&t.normals, &t.velocity],
+            Some((&t.geometry_depth, None)),
+            None,
+            false,
+        )?;
+        self.draw(Program::Geometry, Layer::Opaque, None)?;
+        self.end();
+        t.geometry_depth.sampled(self.cmd);
+        if t.key.ssao {
+            t.normals.sampled(self.cmd);
+        }
+        if t.key.taa {
+            t.velocity.sampled(self.cmd);
+        }
+        Ok(())
+    }
+
+    pub(super) fn reflection(&mut self) -> Result<()> {
+        let t = self.resources.targets;
+        self.begin(
+            &[&t.fixed.reflection],
+            Some((&t.fixed.reflection_depth, None)),
+            None,
+            false,
+        )?;
+        let [x, y, width, height] = self
+            .commands
+            .reflection_bounds
+            .scissor(t.fixed.reflection.size());
+        let rect = vk::Rect2D {
+            offset: vk::Offset2D {
+                x: x as i32,
+                y: y as i32,
+            },
+            extent: vk::Extent2D { width, height },
+        };
+        // SAFETY: The scissor is clamped to the reflection attachment.
+        unsafe {
+            self.gpu.raw.cmd_set_scissor(self.cmd, 0, &[rect]);
+        }
+        self.draw(Program::Reflection, Layer::Opaque, None)?;
+        self.end();
+        t.fixed.reflection.sampled(self.cmd);
+        Ok(())
+    }
+
+    pub(super) fn sky(&mut self) -> Result<()> {
+        self.bind_scene(Program::Sky)?;
+        let p = self.pipeline(Program::Sky);
+        p.push(self.cmd, &self.commands.sky);
+        // SAFETY: The sky shader uses gl_VertexIndex for a fullscreen triangle.
+        unsafe {
+            self.gpu.raw.cmd_draw(self.cmd, 3, 1, 0, 0);
+        }
+        self.stats.draw_calls += 1;
+        Ok(())
+    }
+
+    pub(super) fn hand(&mut self) -> Result<()> {
+        let [width, height] = self.commands.render_extent;
+        let clear = vk::ClearAttachment::default()
+            .aspect_mask(vk::ImageAspectFlags::DEPTH)
+            .clear_value(vk::ClearValue {
+                depth_stencil: vk::ClearDepthStencilValue::default(),
+            });
+        let region = vk::ClearRect::default()
+            .layer_count(1)
+            .rect(vk::Rect2D::default().extent(vk::Extent2D { width, height }));
+        // SAFETY: Active main rendering scope has a matching depth attachment.
+        unsafe {
+            self.gpu
+                .raw
+                .cmd_clear_attachments(self.cmd, &[clear], &[region]);
+        }
+        self.draw(Program::Hand, Layer::Hand, None)
+    }
+
+    pub(super) fn draw(
+        &mut self,
+        program: Program,
+        layer: Layer,
+        cascade: Option<usize>,
+    ) -> Result<()> {
+        let commands = self.commands;
+        let indices = if let Some(i) = cascade {
+            commands.casters[i]
+        } else if program == Program::Reflection {
+            commands.reflected
+        } else {
+            commands.visible
+        };
+        self.bind_scene(program)?;
+        let p = self.pipeline(program);
+        let mut page = None;
+        let batch = self
+            .batches
+            .iter()
+            .find(|b| b.matches(program, layer, cascade));
+        let (mut calls, mut vertices) = if let Some(batch) = batch {
+            self.indirect(batch, p)
+        } else {
+            (0, 0)
+        };
+        for &i in indices {
+            let draw = &commands.frame.draws[i];
+            if cascade.is_none() && draw.layer != layer {
+                continue;
+            }
+            if batch.is_some() && (cascade.is_some() || draw.tint == Vec3::ONE) {
+                continue;
+            }
+            let slice = self.resources.slices[i];
+            let mut model = draw.model;
+            if draw.layer != Layer::Hand {
+                model.w_axis -= commands.frame.camera.position.extend(0.);
+            }
+            let color = if let Some(index) = cascade {
+                model = Mat4::from_cols_array_2d(&commands.shadows.matrices[index]) * model;
+                [0., 1., index as f32, commands.shadows.texel_size[index]]
+            } else {
+                // terrain.vert uses 2 for local normals and 1 for normals
+                // already baked into the mesh's lighting coordinates.
+                let local = matches!(draw.layer, Layer::Entity | Layer::Hand)
+                    && commands.frame.settings.projection_mode == ProjectionMode::Standard;
+                draw.tint.extend(if local { 2. } else { 1. }).to_array()
+            };
+            let mut push = [0f32; 20];
+            push[..16].copy_from_slice(&model.to_cols_array());
+            push[16..].copy_from_slice(&color);
+            p.push(self.cmd, &push);
+            // SAFETY: Every slice is exclusively allocated inside this page,
+            // retained to frame retirement and encoded with the checked ABI.
+            unsafe {
+                if page != Some(slice.page) {
+                    self.gpu.raw.cmd_bind_vertex_buffers(
+                        self.cmd,
+                        0,
+                        &[self.resources.meshes.page(slice.page)],
+                        &[0],
+                    );
+                    page = Some(slice.page);
+                }
+                self.gpu
+                    .raw
+                    .cmd_draw(self.cmd, slice.count, 1, slice.first, 0);
+            }
+            vertices += u64::from(slice.count);
+            calls += 1;
+        }
+        self.stats.draw_calls += calls;
+        self.stats.vertices += vertices;
+        Ok(())
+    }
+
+    fn shadow_preview(&mut self, cascade: u8) -> Result<()> {
+        let t = self.resources.targets;
+        let [w, h] = t.key.output;
+        let edge = (w.min(h) / 3).clamp(1, 320) as f32;
+        let width = w as f32;
+        let height = h as f32;
+        let left = width - edge;
+        let quad = [
+            [left, 0., 0., 0.],
+            [width, 0., 1., 0.],
+            [width, edge, 1., 1.],
+            [left, 0., 0., 0.],
+            [width, edge, 1., 1.],
+            [left, edge, 0., 1.],
+        ];
+        let vertices = self.slot.upload(bytemuck::cast_slice(&quad))?;
+        let depth = t
+            .fixed
+            .shadow
+            .descriptor(self.resources.samplers.get(Sampler::Nearest))
+            .image_view(t.fixed.shadow.slices[cascade as usize]);
+        let projection = Mat4::orthographic_rh(0., width, height, 0., -1., 1.);
+        self.begin(&[&t.fixed.output], None, None, true)?;
+        let p = self.bind(Program::ShadowPreview, &[Binding::Image(depth)])?;
+        p.push(self.cmd, &projection.to_cols_array());
+        // SAFETY: This is the selected 2D view of a completed, sampleable
+        // cascade. The six packed float4s match the preview pipeline.
+        unsafe {
+            self.gpu
+                .raw
+                .cmd_bind_vertex_buffers(self.cmd, 0, &[vertices.buffer], &[0]);
+            self.gpu.raw.cmd_draw(self.cmd, 6, 1, 0, 0);
+        }
+        self.stats.draw_calls += 1;
+        self.stats.vertices += 6;
+        self.end();
+        Ok(())
+    }
+
+    pub(super) fn ui(&mut self) -> Result<()> {
+        if let Some(cascade) = self.commands.frame.settings.shadow_map_preview {
+            self.shadow_preview(cascade)?;
+        }
+        let ui = &self.commands.frame.ui;
+        if ui.vertices.is_empty() {
+            return Ok(());
+        }
+        let vertices = self.slot.upload(bytemuck::cast_slice(&ui.vertices))?;
+        let t = self.resources.targets;
+        self.begin(&[&t.fixed.output], None, None, true)?;
+        let [width, height] = t.key.output;
+        let projection = Mat4::orthographic_rh(0., width as f32, height as f32, 0., -1., 1.);
+        let mut push = [0f32; 18];
+        push[..16].copy_from_slice(&projection.to_cols_array());
+        let pipeline = self.pipeline(Program::Ui);
+        pipeline.push(self.cmd, &push);
+        const {
+            assert!(std::mem::size_of::<UiVertex>() == 32);
+        }
+        // SAFETY: This slot owns the complete validated contiguous UI stream.
+        unsafe {
+            self.gpu
+                .raw
+                .cmd_bind_vertex_buffers(self.cmd, 0, &[vertices.buffer], &[0]);
+        }
+        let mut sets = HashMap::new();
+        let mut calls = 0;
+        for batch in &ui.batches {
+            if batch
+                .first
+                .checked_add(batch.count)
+                .is_none_or(|end| end as usize > ui.vertices.len())
+            {
+                return Err(RenderError::Invalid("UI batch outside vertex buffer"));
+            }
+            let [x, y, w, h] = batch.scissor.unwrap_or([0, 0, width, height]);
+            if x >= width || y >= height || w == 0 || h == 0 {
+                continue;
+            }
+            let set = if let Some(&set) = sets.get(&batch.texture) {
+                set
+            } else {
+                let filter = if matches!(batch.texture, TextureId::ATLAS | TextureId::MAP) {
+                    Sampler::Nearest
+                } else {
+                    Sampler::Linear
+                };
+                let set = self
+                    .slot
+                    .set(pipeline, &[self.tex(batch.texture, filter)])?;
+                sets.insert(batch.texture, set);
+                set
+            };
+            pipeline.bind(self.cmd, set);
+            let area = vk::Rect2D {
+                offset: vk::Offset2D {
+                    x: x as i32,
+                    y: y as i32,
+                },
+                extent: vk::Extent2D {
+                    width: w.min(width - x),
+                    height: h.min(height - y),
+                },
+            };
+            // SAFETY: Scissor is intersected with the display and draw bounds
+            // are checked above, including overflow.
+            unsafe {
+                self.gpu.raw.cmd_set_scissor(self.cmd, 0, &[area]);
+                self.gpu
+                    .raw
+                    .cmd_draw(self.cmd, batch.count, 1, batch.first, 0);
+            }
+            calls += 1;
+        }
+        self.end();
+        self.stats.draw_calls += calls;
+        self.stats.vertices += ui.vertices.len() as u64;
+        Ok(())
+    }
+}

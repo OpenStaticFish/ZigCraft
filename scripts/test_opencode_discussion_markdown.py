@@ -10,17 +10,17 @@ from opencode_discussion_markdown import reply_body
 
 
 class ReplyBodyTests(unittest.TestCase):
-    def test_mentions_do_not_change_alerts_zig_code_or_links(self):
+    def test_mentions_do_not_change_alerts_rust_code_or_links(self):
         source = (
             "@octocat &#64;octocat @org/team and `@octocat`. Literal &#64;\n\n"
             "> [!NOTE]\n> This is an alert.\n\n"
             "<https://example.com/@project>\n\n"
-            '```zig\nconst std = @import("std");\n```\n'
+            '```rust\nprintln!("@example");\n```\n'
         )
         alert_and_code = (
             '<div class="markdown-alert markdown-alert-note"><p>This is an alert.</p></div>'
             '<p><a href="https://example.com/@project">https://example.com/@project</a></p>'
-            '<pre><span>@import</span>("std");</pre>'
+            '<pre>println!("<span>@example</span>");</pre>'
         )
         candidate = source.replace("@octocat &#64;octocat @org/team", "@\u200boctocat &#64;\u200boctocat @\u200borg/team")
 
@@ -38,13 +38,13 @@ class ReplyBodyTests(unittest.TestCase):
             return (f'<p>@{prose}octocat @{entity}octocat @{team}org/team and <code>@{inline}octocat</code>.</p>'
                     f'<p>Literal @{literal}</p>'
                     f'<a href="https://example.com/@{link}project">https://example.com/@{link}project</a>'
-                    f'<pre>@{fenced}import("std");</pre>')
+                    f'<pre>println!("@{fenced}example");</pre>')
 
         self.assertEqual(reply_body(source, render), candidate)
 
     def test_reply_without_prose_mentions_preserves_source(self):
-        source = '**Bold.** `@import("std")` and `actions/checkout@v6`.\n'
-        preview = '<p><strong>Bold.</strong> <code>@import("std")</code> and <code>actions/checkout@v6</code>.</p>'
+        source = '**Bold.** `"@example"` and `actions/checkout@v6`.\n'
+        preview = '<p><strong>Bold.</strong> <code>"@example"</code> and <code>actions/checkout@v6</code>.</p>'
         self.assertEqual(reply_body(source, lambda _: preview), source)
 
     def test_autolink_without_mentions_preserves_source(self):
@@ -58,10 +58,10 @@ class ReplyBodyTests(unittest.TestCase):
         self.assertEqual(reply_body(source, lambda _: "<p>Literal @</p>"), source)
 
     def test_large_preview_does_not_expand_published_markdown(self):
-        code = "@as(u8, 1);\n" * 1300
-        source = f"@octocat\n\n```zig\n{code}```"
-        candidate = f"@\u200boctocat\n\n```zig\n{code}```"
-        highlighted = '<pre>' + '<span class="pl-c1">@as</span>(u8, 1);\n' * 2100 + '</pre>'
+        code = "// @example\n" * 1300
+        source = f"@octocat\n\n```rust\n{code}```"
+        candidate = f"@\u200boctocat\n\n```rust\n{code}```"
+        highlighted = '<pre>' + '<span class="pl-c1">// @example</span>\n' * 2100 + '</pre>'
         self.assertGreater(len(highlighted.encode()), 65_536)
 
         def render(text):
@@ -74,7 +74,7 @@ class ReplyBodyTests(unittest.TestCase):
         self.assertEqual(reply_body(source, render), candidate)
 
     def test_unverified_edit_falls_back_to_literal_text(self):
-        source = "@octocat\n\n~~~zig\n@as(u8, 1);\n~~~"
+        source = "@octocat\n\n~~~rust\n// @example\n~~~"
         body = reply_body(source, lambda _: "<p>@octocat</p>")
         self.assertIn("Could not verify mention handling", body)
         self.assertTrue(body.endswith(f"\n~~~~\n{source}\n~~~~\n"))
@@ -82,7 +82,7 @@ class ReplyBodyTests(unittest.TestCase):
 
 class DiscussionPublisherTests(unittest.TestCase):
     def test_failed_preview_posts_reply_in_an_inert_fence(self):
-        source = "@octocat and `@as(u8, 1)`."
+        source = "@octocat and `// @example`."
         with tempfile.TemporaryDirectory() as directory:
             files = Path(directory)
             (files / "event").write_text('{"issue":{"number":1005}}')

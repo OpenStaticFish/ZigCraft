@@ -1,0 +1,293 @@
+//! Size- and quality-dependent image set. Disabled features use neutral
+//! single-texel resources so shaders always see valid bindings.
+use super::*;
+use ash::vk::{ImageUsageFlags as Usage, SampleCountFlags as Samples};
+use zc_render_api::{Commands, Pass};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Key {
+    pub output: [u32; 2],
+    pub size: [u32; 2],
+    pub samples: Samples,
+    pub shadows: u32,
+    pub grid: u32,
+    pub ssao: bool,
+    pub taa: bool,
+    pub geometry: bool,
+    pub reflections: bool,
+    pub fxaa: bool,
+    pub bloom: bool,
+}
+
+impl Key {
+    pub fn new(
+        gpu: &Gpu,
+        output: [u32; 2],
+        cmd: &Commands<'_>,
+        previous: Option<Key>,
+    ) -> Result<Self> {
+        let s = cmd.frame.settings;
+        if ![1, 2, 4, 8, 16, 32, 64].contains(&s.msaa_samples) {
+            return Err(RenderError::Invalid("invalid MSAA count"));
+        }
+        let sample_count = [64, 32, 16, 8, 4, 2, 1]
+            .into_iter()
+            .find(|&n| n <= s.msaa_samples && gpu.caps.msaa_samples & n != 0)
+            .unwrap_or(1);
+        let shadows = if cmd.passes.contains(&Pass::Shadow(0)) {
+            s.shadow_resolution
+        } else {
+            1
+        };
+        if s.shadow_map_preview.is_some_and(|index| index >= 4) {
+            return Err(RenderError::Invalid("shadow preview cascade"));
+        }
+        if s.lpv && gpu.limits.max_per_stage_descriptor_storage_images < 6 {
+            return Err(RenderError::Unsupported("six LPV storage images"));
+        }
+        if s.lpv && !(1..=128).contains(&s.lpv_grid_size) {
+            return Err(RenderError::Invalid("invalid LPV grid size"));
+        }
+        if shadows == 0 || shadows > gpu.caps.max_texture_size {
+            return Err(RenderError::Invalid("invalid shadow resolution"));
+        }
+        Ok(Key {
+            output,
+            size: cmd.render_extent,
+            samples: Samples::from_raw(sample_count as u32),
+            shadows,
+            grid: if s.lpv { s.lpv_grid_size } else { 1 },
+            ssao: s.ssao_active(),
+            taa: s.taa_active(),
+            // Allocate the water inputs on first use, then keep them while
+            // the option is on to avoid churn as water enters/leaves view.
+            geometry: cmd.passes.contains(&Pass::Geometry)
+                || (s.water && s.water_uses_depth() && previous.is_some_and(|key| key.geometry)),
+            reflections: cmd.passes.contains(&Pass::Reflection)
+                || (s.water && s.reflections && previous.is_some_and(|key| key.reflections)),
+            fxaa: s.fxaa && !s.taa_active(),
+            bloom: s.bloom,
+        })
+    }
+
+    pub fn shares_fixed_targets(self, previous: Key) -> bool {
+        self.output == previous.output
+            && self.shadows == previous.shadows
+            && self.grid == previous.grid
+            && self.fxaa == previous.fxaa
+            && self.reflections == previous.reflections
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LpvHistory {
+    pub origin: [f32; 4],
+    pub cell: f32,
+    pub iterations: u32,
+    pub interval: u32,
+    pub count: usize,
+    pub age: u32,
+}
+
+/// These resources are independent of render scale. A scale transition can
+/// share them with the preceding frame on the same graphics queue while its
+/// old scene attachments remain alive until their last fence.
+pub struct FixedTargets {
+    pub shadow: Image,
+    pub reflection: Image,
+    pub reflection_depth: Image,
+    pub pre_fxaa: Image,
+    pub output: Image,
+    pub radiance: [[Image; 3]; 2],
+    pub lpv_history: Cell<Option<LpvHistory>>,
+    initialized: Cell<bool>,
+}
+
+impl FixedTargets {
+    fn new(gpu: &Gpu, key: Key) -> Result<Self> {
+        let reflection = if key.reflections {
+            key.output.map(|v| (v / 2).max(1))
+        } else {
+            [1, 1]
+        };
+        let target = |size, format| Image::new(gpu, ImageInfo::target(size, format));
+        let grid = || {
+            Image::new(
+                gpu,
+                ImageInfo {
+                    depth: Some(key.grid),
+                    usage: Usage::SAMPLED | Usage::STORAGE | Usage::TRANSFER_DST,
+                    ..ImageInfo::texture([key.grid; 2], FLOAT4)
+                },
+            )
+        };
+        let output = ImageInfo::target(key.output, output_format(gpu));
+        Ok(Self {
+            shadow: Image::new(
+                gpu,
+                ImageInfo {
+                    layers: 4,
+                    ..ImageInfo::target([key.shadows; 2], DEPTH)
+                },
+            )?,
+            reflection: target(reflection, HDR)?,
+            reflection_depth: Image::new(gpu, ImageInfo::disposable(reflection, DEPTH))?,
+            pre_fxaa: target(
+                if key.fxaa { key.output } else { [1, 1] },
+                output_format(gpu),
+            )?,
+            output: Image::new(
+                gpu,
+                ImageInfo {
+                    usage: output.usage | Usage::TRANSFER_SRC,
+                    ..output
+                },
+            )?,
+            radiance: [[grid()?, grid()?, grid()?], [grid()?, grid()?, grid()?]],
+            lpv_history: Cell::new(None),
+            initialized: Cell::new(false),
+        })
+    }
+}
+
+pub struct Targets {
+    // Field order releases framebuffers before the attachment views. Both
+    // are retained through the last fence that used this generation.
+    pub framebuffers: compat::Framebuffers,
+    pub key: Key,
+    pub fixed: Rc<FixedTargets>,
+    pub depth: Image,
+    pub msaa: Option<Image>,
+    pub hdr: Image,
+    pub normals: Image,
+    pub velocity: Image,
+    pub geometry_depth: Image,
+    pub ao: Image,
+    pub blur: Image,
+    pub taa: [Image; 2],
+    pub down: Vec<Image>,
+    pub up: Vec<Image>,
+    pub initialized: bool,
+    pub history: Option<usize>,
+}
+
+impl Targets {
+    pub fn new(gpu: &Gpu, key: Key, previous: Option<&Self>) -> Result<Self> {
+        let size = key.size;
+        let single = |enabled: bool| if enabled { size } else { [1, 1] };
+        let geometry = single(key.geometry);
+        let fixed = match previous.filter(|t| key.shares_fixed_targets(t.key)) {
+            Some(t) => Rc::clone(&t.fixed),
+            None => Rc::new(FixedTargets::new(gpu, key)?),
+        };
+        let target = |size, format| Image::new(gpu, ImageInfo::target(size, format));
+        let geometry_output = |format, sampled| {
+            let info = if sampled {
+                ImageInfo::target(geometry, format)
+            } else {
+                ImageInfo::disposable(geometry, format)
+            };
+            Image::new(gpu, info)
+        };
+        let msaa = if key.samples == Samples::TYPE_1 {
+            None
+        } else {
+            Some(Image::new(
+                gpu,
+                ImageInfo {
+                    samples: key.samples,
+                    ..ImageInfo::disposable(size, HDR)
+                },
+            )?)
+        };
+        let mut down = Vec::new();
+        let mut up = Vec::new();
+        let mut mip = single(key.bloom);
+        for _ in 0..5 {
+            mip = mip.map(|v| (v / 2).max(1));
+            down.push(target(mip, HDR)?);
+            if mip == [1, 1] {
+                break;
+            }
+        }
+        for image in &down[..down.len() - 1] {
+            up.push(target(image.size(), HDR)?);
+        }
+        Ok(Self {
+            framebuffers: compat::Framebuffers::new(gpu),
+            key,
+            fixed,
+            depth: Image::new(
+                gpu,
+                ImageInfo {
+                    samples: key.samples,
+                    ..ImageInfo::disposable(size, DEPTH)
+                },
+            )?,
+            msaa,
+            hdr: target(size, HDR)?,
+            normals: geometry_output(UNORM, key.ssao)?,
+            velocity: geometry_output(VELOCITY, key.taa)?,
+            geometry_depth: target(geometry, DEPTH)?,
+            ao: target(single(key.ssao), AO)?,
+            blur: target(single(key.ssao), AO)?,
+            taa: [target(single(key.taa), HDR)?, target(single(key.taa), HDR)?],
+            down,
+            up,
+            initialized: false,
+            history: None,
+        })
+    }
+
+    pub fn initialize(&self, cmd: vk::CommandBuffer) {
+        if !self.fixed.initialized.get() {
+            // Enabled producers clear the complete attachment before its first
+            // use. In particular, avoid clearing the full shadow array twice.
+            if self.key.shadows == 1 {
+                self.fixed.shadow.clear(cmd, [0.; 4]);
+            }
+            if !self.key.reflections {
+                self.fixed.reflection.clear(cmd, [0.; 4]);
+            }
+            for image in &self.fixed.radiance[0] {
+                image.clear(cmd, [0.; 4]);
+            }
+        }
+        if !self.initialized {
+            if !self.key.ssao {
+                self.blur.clear(cmd, [1.; 4]);
+            }
+            if !self.key.geometry {
+                self.geometry_depth.clear(cmd, [0.; 4]);
+            }
+            if self.key.taa {
+                // The first frame writes one history image and binds the
+                // other as a cleared history input, even on a temporal reset.
+                self.taa[1 - self.history_write()].clear(cmd, [0.; 4]);
+            }
+            if !self.key.bloom {
+                self.down[0].clear(cmd, [0.; 4]);
+            }
+        }
+    }
+
+    pub fn commit(&mut self) {
+        self.fixed.initialized.set(true);
+        self.initialized = true;
+        self.history = self.key.taa.then(|| self.history_write());
+    }
+
+    pub fn history_write(&self) -> usize {
+        1 - self.history.unwrap_or(1)
+    }
+    pub fn scene(&self) -> &Image {
+        if self.key.taa {
+            &self.taa[self.history_write()]
+        } else {
+            &self.hdr
+        }
+    }
+    pub fn bloom(&self) -> &Image {
+        self.up.first().unwrap_or(&self.down[0])
+    }
+}

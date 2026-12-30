@@ -1,49 +1,132 @@
-# CI Test Guardrails
+# Rust CI and test guardrails
 
-## ReleaseSafe Unit Tests
+[Build](../.github/workflows/build.yml) runs on pull requests to `dev`,
+pushes to `dev` and manual dispatches. The two stable check names are
+`build` and `unit-test`. Both require the change classifier to succeed.
+Each selected job must pass. A skipped job counts only when the classifier
+explicitly deselected it.
 
-Game and toolchain changes run `zig build test` in both `Debug` and `ReleaseSafe` through the `Build` workflow. `ReleaseSafe` keeps runtime safety checks enabled while exercising optimized code paths that Debug-only CI can miss.
+## Selecting work
 
-On every PR to `dev` and every `dev` push, Build classifies the full diff with `scripts/ci_changes.py`. Prose and repository automation skip the game jobs. Weston, Lavapipe and Vulkan runner configuration select graphics smoke tests; shader baselines and checker scripts select shader validation. Mixed diffs run the union of applicable checks, and unrecognized inputs select the full game suite. Manual Build dispatches always run the suite for the requested ref.
+[The shared classifier](../.github/workflows/ci-changes.yml) reads the
+full diff, including both sides of a rename. For pull requests it compares
+the head with the merge base. A manual dispatch selects all checks.
 
-Changing the Build workflow itself runs the full suite to exercise its commands. Edits limited to runner labels, comments, or YAML formatting still use the lightweight route.
+| Change | Checks selected by Build and Coverage |
+| --- | --- |
+| Rust source | Formatting, release build, unit matrix, graphics and coverage |
+| Cargo manifests, lockfile, build scripts, toolchain or shared setup | The above plus dedicated shader validation |
+| GLSL or shader crate | Game checks plus shader validation, with formatting for Rust source |
+| SPIR-V size baseline alone | Shader validation |
+| Replay input, validation settings or Lavapipe setup alone | Graphics |
+| Coverage workflow commands alone | Coverage |
+| Documentation or routine repository automation alone | No game checks |
 
-The required `build` and `unit-test` checks still report on every PR. `build` verifies compilation and formatting, including formatter compatibility on shared toolchain changes. `unit-test` verifies the unit matrix, shader validation, and graphics smoke results. Both gates accept skipped work only when the classifier explicitly deselected it. Coverage remains advisory.
+Mixed changes combine these selections. New, unclassified paths select the
+game checks. The [diff reader](../scripts/ci_changed_paths.rb) ignores
+comments, formatting and literal runner-label changes in the three routed
+workflows. The [routing rules](../scripts/ci_changes.py) keep repository
+checks such as lint, security and workflow validation independent.
 
-Run locally:
+## Toolchain and build
 
-```bash
-devenv shell zig build -Doptimize=ReleaseSafe test
+Linux jobs use the [Rust setup action](../.github/actions/setup-rust/action.yml)
+and the project's devenv profiles. The CLI comes from the nixpkgs revision
+in [devenv.lock](../devenv.lock). The workspace pins the compiler in
+[rust-toolchain.toml](../rust-toolchain.toml) and its dependencies in
+[Cargo.lock](../Cargo.lock). The
+[`cargo xtask` alias](../.cargo/config.toml) runs the locked workspace tool.
+The Cargo cache contains registry indexes, archives and Git dependency
+databases. Each job builds its own executables and shaders. Credentials
+and the Cargo target directory stay out of this cache.
+
+The `build` gate checks formatting and the Linux release binary, including
+native dependencies and asset discovery. The uploaded binary is for build
+inspection. It needs native libraries and game data. The placeholder texture
+packs are restricted to local use. A manual dispatch can additionally build
+experimental Windows and macOS binaries with the optional UI features off.
+
+The `unit-test` gate covers two profiles. Both check crate boundaries,
+Clippy, all-feature workspace tests and deterministic fuzz cases. The
+optimized test profile keeps overflow checks enabled. The debug job also
+checks the game without default features. To reproduce these checks locally
+from the repository root, choose the relevant command below.
+
+```sh
+devenv shell --profile unit -- cargo fmt --all -- --check
+devenv shell --profile unit -- cargo build --locked --release -p zigcraft
+devenv shell --profile unit -- cargo xtask doctor --binary target/release/zigcraft
+devenv shell --profile unit -- cargo check --locked -p zigcraft --no-default-features
+devenv shell --profile unit -- cargo xtask check --all-features
+CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=true devenv shell --profile unit -- cargo xtask check --all-features --release
 ```
 
-## Coverage
+## Shaders and Vulkan
 
-`Coverage` runs independently of `Build` on PRs and pushes to `dev`. Both use the same changed-file classifier: kcov runs for game or toolchain changes and skips prose and routine automation. Changes to the Coverage workflow's commands run kcov without starting game jobs; literal runner-label edits alone skip both. Coverage failures are visible on the `Coverage` run and do not affect the required Build checks. To measure a ref manually, dispatch `Coverage` for that ref.
+The shader job compiles GLSL, validates SPIR-V, checks the size budgets
+and verifies shadow layouts. The graphics job selects the devenv Mesa
+Lavapipe driver and Khronos validation layers. The Rust harness owns a
+private Weston compositor for presentation. Other checks use offscreen
+Vulkan, including world startup, robust buffer access, a two-process save
+replay, menus with both UI frontends, actors and weather. A failing process
+or a validation error in the log fails the job. Failed runs retain logs,
+available screenshots and crash diagnostics.
 
-The workflow uploads the generated report to Codecov and posts a non-blocking comment on same-repository PRs when the coverage artifact is available. The report establishes a baseline before a future blocking threshold is enabled.
-
-Run locally:
-
-```bash
-devenv shell --profile unit -- kcov \
-  --include-path=src,modules,libs \
-  --exclude-path=.zig-cache,zig-cache,assets,docs \
-  coverage/kcov \
-  zig build test
+```sh
+devenv shell --profile unit -- cargo xtask shaders check
+timeout 3600s devenv shell --profile graphics -- bash -c \
+  'VK_DRIVER_FILES="$ZIGCRAFT_LAVAPIPE_ICD" cargo xtask graphics all --rmlui --compositor pixman'
 ```
 
-kcov reports line coverage only; branch coverage is not available from this setup.
+Graphics, benchmarking and profiling share the
+[Lavapipe setup](../.github/actions/setup-lavapipe/action.yml) and
+[validation log check](../.github/actions/check-vulkan-log/action.yml).
+The [command reference](commands.md) also lists narrower graphics suites.
 
-## Sanitizer Nightly
+## Coverage and sanitizers
 
-The `Sanitize` workflow runs nightly and on `workflow_dispatch` with:
+[Coverage](../.github/workflows/coverage.yml) uses
+[cargo-llvm-cov](https://github.com/taiki-e/cargo-llvm-cov) and the pinned
+compiler's LLVM tools. It saves `coverage/lcov.info` in the `rust-coverage`
+artifact. If collection fails, the job repeats the workspace tests without
+instrumentation to expose test failures. Codecov and same-repository PR
+comments are advisory. The comment job has no checkout and runs separately
+from the job that executes code.
 
-```bash
-devenv shell zig build -Dsanitize=address test
+```sh
+mkdir -p coverage
+devenv shell --profile coverage -- rustup component add llvm-tools-preview
+devenv shell --profile coverage -- cargo llvm-cov --locked --workspace --all-features --lcov --output-path coverage/lcov.info
 ```
 
-The project is pinned to Zig 0.16.0. That compiler exposes `-fsanitize-c` and `-fsanitize-thread`, but not an LLVM AddressSanitizer build flag through `std.Build`. The repository keeps `-Dsanitize=address` as the CI entrypoint requested by the audit, and currently maps it to Zig's full C undefined-behavior sanitizer support. Failures fail the scheduled workflow check and should be triaged from the uploaded log artifact.
+[Sanitize](../.github/workflows/sanitize.yml) runs on Saturdays and on
+manual dispatch. It installs a separately pinned nightly with `rust-src`
+for [Rust AddressSanitizer](https://doc.rust-lang.org/unstable-book/compiler-flags/sanitizer.html).
+It rebuilds the standard library with `-Zbuild-std` for the explicit Linux
+target and checks debug and release tests. The normal project toolchain
+stays pinned to stable. Look for the matching profile's log on failure.
 
-## Vulkan Validation
+## Assets, measurements and automation
 
-The integration and world-smoke CI steps run under Lavapipe with `VK_LAYER_KHRONOS_validation`, core validation, and best-practices validation enabled. Integration tests assert that the RHI reports zero validation errors, smoke-test builds exit non-zero if validation errors are observed before shutdown, and the workflow scans both logs for validation-layer error markers as a final fail-on-error gate.
+- [Asset Budget](../.github/workflows/asset-budget.yml) compares all packs
+  against the PR base, the previous push commit or the manual base
+  `origin/dev` using `cargo xtask assets check`.
+- [Benchmark](../.github/workflows/benchmark.yml) is manual. It uses the
+  [Rust matrix](benchmarks/README.md) for three presets and four scenarios.
+  Hosted timings are report-only. Baseline publication requires the matrix
+  to succeed, complete GPU samples, a clean validation log and a validated
+  baseline. Bencher uses a separate `ubuntu-24.04-lavapipe-rust-world-v1`
+  testbed when configured.
+- [Profiling](../.github/workflows/profiling.yml) records a fixed-world
+  traversal. It verifies the [frame trace](profiling.md) and preserves
+  CSV, Perfetto, Tracy and slow-frame output when available.
+- [The test writer](../.github/workflows/opencode-test-writer.yml) accepts
+  one new Cargo integration target under the selected crate's `tests/`
+  directory. Validation uses a separate Git index, vendored dependencies
+  and network-disabled containers for formatting, the focused target and
+  workspace tests. Publication requires the same validated tree.
+- [Workflow Validation](../.github/workflows/workflow-validation.yml)
+  checks workflow syntax, routing, publication and proposal restrictions.
+  It independently requires [GitHub cache access](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idcache-mode)
+  to be disabled in the three OpenCode callers that process untrusted input.
+  The actionlint exception is limited to the unsupported key in those files.

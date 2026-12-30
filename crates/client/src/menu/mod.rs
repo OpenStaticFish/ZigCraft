@@ -1,0 +1,491 @@
+//! Menu flow is independent of the renderer. Both front ends receive the same
+//! snapshot and can only mutate state through actions accepted on that page.
+mod immediate;
+mod preferences;
+
+use crate::{Paths, Presets, Settings, bindings::Bindings};
+use anyhow::{Context, Result, ensure};
+pub use immediate::draw;
+pub use preferences::{Preferences, TABS};
+use std::time::{SystemTime, UNIX_EPOCH};
+use zc_assets::Assets;
+use zc_platform::{ButtonId, InputEvent, InputFrame, PadButton};
+pub use zc_rmlui::{Action, Modal, Page, Row, WorldRow};
+use zc_voxel::GeneratorId;
+use zc_world_store::{Catalog, Entry};
+
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Screen {
+    #[default]
+    Home,
+    Library,
+    Create,
+    Settings,
+    ResourcePacks,
+    Environment,
+    Playing,
+    Paused,
+    Inventory,
+    Map,
+}
+
+impl Screen {
+    pub fn in_world(self) -> bool {
+        matches!(self, Self::Playing | Self::Inventory | Self::Map)
+    }
+}
+
+#[derive(Debug)]
+pub enum Transition {
+    None,
+    Open(Entry),
+    Title,
+    Apply,
+    Exit,
+}
+
+pub struct Menu {
+    pub screen: Screen,
+    pub bindings: Bindings,
+    pub draft: Preferences,
+    parent: Screen,
+    catalog: Catalog,
+    worlds: Vec<Entry>,
+    selected: Option<usize>,
+    modal: Option<Modal>,
+    form: Creation,
+    choices: Vec<String>,
+    presets: Presets,
+    assets: Assets,
+}
+
+#[derive(Default)]
+struct Creation {
+    step: usize,
+    name: String,
+    seed: String,
+    generator: GeneratorId,
+}
+
+fn now() -> std::time::Duration {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+}
+
+fn played(timestamp: i64) -> String {
+    if timestamp <= 0 {
+        return "Unknown".into();
+    }
+    let timestamp = timestamp as u64;
+    let secs = if timestamp > 100_000_000_000 {
+        timestamp / 1000
+    } else {
+        timestamp
+    };
+    let age = now().as_secs().saturating_sub(secs);
+    match age {
+        ..60 => "Just now".into(),
+        60..3600 => format!("{} min ago", age / 60),
+        3600..86400 => format!("{} h ago", age / 3600),
+        86400..172800 => "Yesterday".into(),
+        _ => format!("{} days ago", age / 86400),
+    }
+}
+fn random_seed() -> String {
+    // SplitMix finalization decorrelates generators created on adjacent ticks.
+    let mut x = now().as_nanos() as u64;
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d049bb133111eb);
+    (x ^ (x >> 31)).to_string()
+}
+fn name(text: &str) -> Result<&str> {
+    let text = text.trim();
+    ensure!(!text.is_empty(), "Enter a world name");
+    ensure!(
+        text.chars().count() <= 64 && !text.chars().any(char::is_control),
+        "World names must contain at most 64 printable characters"
+    );
+    Ok(text)
+}
+
+fn terrain(id: GeneratorId) -> Row {
+    let detail = match id {
+        GeneratorId::Overworld => "Forests, rivers, caves and mountain ranges",
+        GeneratorId::Flat => "An open building surface with a level horizon",
+        GeneratorId::ShadowTest => "A small scene for exploring light and shadow",
+        GeneratorId::OverworldV2 => "Varied climate zones and expansive terrain",
+    };
+    Row {
+        title: id.name().into(),
+        detail: detail.into(),
+    }
+}
+
+impl Menu {
+    pub fn new(
+        assets: &Assets,
+        paths: &Paths,
+        presets: &Presets,
+        settings: &Settings,
+        bindings: Bindings,
+        direct: bool,
+    ) -> Self {
+        Self {
+            screen: if direct {
+                Screen::Playing
+            } else {
+                Screen::Home
+            },
+            draft: Preferences::new(settings, &bindings),
+            bindings,
+            parent: Screen::Home,
+            catalog: Catalog::new(&paths.saves),
+            worlds: Vec::new(),
+            selected: None,
+            modal: None,
+            form: Creation::default(),
+            choices: vec![],
+            presets: presets.clone(),
+            assets: assets.clone(),
+        }
+    }
+
+    fn library(&mut self) -> Result<()> {
+        self.screen = Screen::Library;
+        self.modal = None;
+        let previous = self
+            .selected
+            .and_then(|i| self.worlds.get(i))
+            .map(|w| w.dir.clone());
+        self.worlds.clear();
+        self.selected = None;
+        self.worlds = self.catalog.scan()?;
+        self.selected = self
+            .worlds
+            .iter()
+            .position(|w| Some(&w.dir) == previous.as_ref())
+            .or_else(|| (!self.worlds.is_empty()).then_some(0));
+        Ok(())
+    }
+
+    fn selection(&self) -> Result<&Entry> {
+        self.selected
+            .and_then(|i| self.worlds.get(i))
+            .context("Select a world first")
+    }
+
+    pub(crate) fn route_input(&mut self, frame: &mut InputFrame, editing: bool) {
+        self.bindings.route_menu(frame, editing);
+        if self.screen != Screen::Library || self.modal.is_some() || self.worlds.is_empty() {
+            return;
+        }
+        let len = self.worlds.len();
+        // Arrow keys and d-pad move the same selection as a pointer click.
+        frame.events.retain(|event| {
+            let InputEvent::Button { button, down, .. } = event else {
+                return true;
+            };
+            let direction = match button {
+                ButtonId::Key(0x40000052) | ButtonId::Pad(PadButton::Up) => len - 1,
+                ButtonId::Key(0x40000051) | ButtonId::Pad(PadButton::Down) => 1,
+                _ => return true,
+            };
+            if *down {
+                self.selected = Some((self.selected.unwrap_or_default() + direction) % len);
+            }
+            false
+        });
+    }
+
+    pub fn page(&mut self) -> Result<Option<Page>> {
+        Ok(Some(match self.screen {
+            Screen::Home => Page::Home,
+            Screen::Paused => Page::Paused,
+            Screen::Library => Page::Library {
+                worlds: self
+                    .worlds
+                    .iter()
+                    .map(|w| WorldRow {
+                        name: w.level.name.clone(),
+                        terrain: w.level.generator.name().into(),
+                        seed: w.level.seed,
+                        last_played: played(w.level.last_played),
+                    })
+                    .collect(),
+                selected: self.selected,
+                modal: self.modal.clone(),
+            },
+            Screen::Create => Page::Create {
+                step: self.form.step,
+                name: self.form.name.clone(),
+                seed: self.form.seed.clone(),
+                terrains: GeneratorId::ALL.into_iter().map(terrain).collect(),
+                selected: self.form.generator.index(),
+            },
+            Screen::Settings => Page::Settings {
+                tab: self.draft.tab,
+                rows: self.draft.rows(&self.presets, None)?,
+            },
+            Screen::ResourcePacks | Screen::Environment => {
+                let packs = self.screen == Screen::ResourcePacks;
+                let active = if packs {
+                    &self.draft.settings.texture_pack
+                } else {
+                    &self.draft.settings.environment_map
+                };
+                let selected = self.choices.iter().position(|s| s == active);
+                let status = format!("Active   /   {active}");
+                let rows = self
+                    .choices
+                    .iter()
+                    .map(|s| Row {
+                        title: s.clone(),
+                        detail: if packs {
+                            "Block textures and material maps"
+                        } else if s == "default" {
+                            "Neutral environment"
+                        } else {
+                            "High dynamic range environment"
+                        }
+                        .into(),
+                    })
+                    .collect();
+                if packs {
+                    Page::ResourcePacks {
+                        status,
+                        rows,
+                        selected,
+                    }
+                } else {
+                    Page::Environment {
+                        status,
+                        rows,
+                        selected,
+                    }
+                }
+            }
+            _ => return Ok(None),
+        }))
+    }
+
+    /// A failed load or catalog mutation returns to a usable menu. The selected
+    /// directory never comes from a text input or a pending row index.
+    pub fn library_error(&mut self, error: &anyhow::Error) {
+        let _ = self.library();
+        self.modal = Some(Modal::Error(format!("{error:#}")));
+    }
+
+    pub fn applied(&mut self) {
+        self.bindings.clone_from(&self.draft.bindings);
+        if self.screen == Screen::Settings {
+            self.screen = self.parent;
+        }
+    }
+
+    fn confirm(&mut self) -> Result<()> {
+        match &self.modal {
+            Some(Modal::Rename(text)) => {
+                self.catalog.rename(&self.selection()?.dir, name(text)?)?
+            }
+            Some(Modal::Delete) => self.catalog.delete(&self.selection()?.dir)?,
+            Some(Modal::Clear) => {
+                for entry in &self.worlds {
+                    self.catalog.delete(&entry.dir)?;
+                }
+            }
+            _ => {
+                self.modal = None;
+                return Ok(());
+            }
+        }
+        self.library()
+    }
+
+    pub fn act(&mut self, action: Action, settings: &Settings) -> Result<Transition> {
+        use Action as A;
+        use Screen as S;
+        if self.modal.is_some() {
+            match action {
+                A::Cancel | A::Back => self.modal = None,
+                A::Confirm => self.confirm()?,
+                A::RenameText(text) if matches!(self.modal, Some(Modal::Rename(_))) => {
+                    self.modal = Some(Modal::Rename(text))
+                }
+                _ => {}
+            }
+            return Ok(Transition::None);
+        }
+        match (self.screen, action) {
+            (S::Home, A::Play) => self.library()?,
+            (S::Home, A::Exit) => return Ok(Transition::Exit),
+            (S::Paused, A::Resume | A::Back) => self.screen = S::Playing,
+            (S::Paused, A::QuitToTitle) => return Ok(Transition::Title),
+            (S::Home | S::Paused, A::Settings) => {
+                self.draft = Preferences::new(settings, &self.bindings);
+                self.parent = self.screen;
+                self.screen = S::Settings;
+            }
+            (S::Home, a @ (A::ResourcePacks | A::Environment)) => {
+                self.draft = Preferences::new(settings, &self.bindings);
+                if a == A::ResourcePacks {
+                    self.choices = self.assets.packs()?;
+                    self.screen = S::ResourcePacks;
+                } else {
+                    self.choices = self.assets.environments()?;
+                    self.choices.insert(0, "default".into());
+                    self.screen = S::Environment;
+                }
+            }
+            (S::Library | S::ResourcePacks | S::Environment, A::Back) => self.screen = S::Home,
+            (S::ResourcePacks | S::Environment, A::Select(i)) => {
+                if let Some(choice) = self.choices.get(i) {
+                    if self.screen == S::ResourcePacks {
+                        self.draft.settings.texture_pack.clone_from(choice);
+                    } else {
+                        self.draft.settings.environment_map.clone_from(choice);
+                    }
+                    return Ok(Transition::Apply);
+                }
+            }
+            (S::Settings, A::Cancel | A::Back) => self.screen = self.parent,
+            (S::Settings, A::Tab(i)) if i < TABS.len() => self.draft.tab = i,
+            (S::Settings, A::Adjust(i, dir)) => {
+                self.draft.rows(&self.presets, Some((i, dir)))?;
+            }
+            (S::Settings, A::Apply) => return Ok(Transition::Apply),
+            (S::Library, A::NewWorld) => {
+                self.form = Creation {
+                    name: format!("World {}", self.worlds.len() + 1),
+                    ..Creation::default()
+                };
+                self.screen = S::Create;
+            }
+            (S::Library, A::Select(i)) if i < self.worlds.len() => self.selected = Some(i),
+            (S::Library, A::PlayWorld) => return Ok(Transition::Open(self.selection()?.clone())),
+            (S::Library, A::Rename) => {
+                self.modal = Some(Modal::Rename(self.selection()?.level.name.clone()))
+            }
+            (S::Library, A::Delete) if self.selected.is_some() => self.modal = Some(Modal::Delete),
+            (S::Library, A::ClearWorlds) if !self.worlds.is_empty() => {
+                self.modal = Some(Modal::Clear)
+            }
+            (S::Create, A::Back) if self.form.step > 0 => self.form.step -= 1,
+            (S::Create, A::Back) => self.screen = S::Library,
+            (S::Create, A::Name(text)) if self.form.step == 0 => self.form.name = text,
+            (S::Create, A::Seed(text)) if self.form.step == 0 => self.form.seed = text,
+            (S::Create, A::RandomSeed) if self.form.step == 0 => self.form.seed = random_seed(),
+            (S::Create, A::Select(i)) if self.form.step == 1 => {
+                if let Some(generator) = GeneratorId::from_index(i) {
+                    self.form.generator = generator;
+                }
+            }
+            (S::Create, A::Continue) => {
+                let name = name(&self.form.name)?.to_owned();
+                if self.form.seed.trim().is_empty() {
+                    self.form.seed = random_seed();
+                }
+                if self.form.step < 2 {
+                    self.form.step += 1;
+                } else {
+                    let entry = self.catalog.create(
+                        &name,
+                        zc_worldgen::parse_seed(&self.form.seed),
+                        self.form.generator,
+                    )?;
+                    return Ok(Transition::Open(entry));
+                }
+            }
+            _ => {}
+        }
+        Ok(Transition::None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn menu(root: &std::path::Path) -> Menu {
+        Menu::new(
+            &Assets::new(root),
+            &Paths::discover(Some(root)),
+            &Presets::default(),
+            &Settings::default(),
+            Bindings::default(),
+            false,
+        )
+    }
+
+    #[test]
+    fn catalog_lifecycle_guards_pending_deletions_and_unknown_files() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut m = menu(dir.path());
+        let s = crate::Settings::default();
+        let damaged = m.catalog.root().join("unrecognized");
+        std::fs::create_dir_all(&damaged)?;
+        std::fs::write(damaged.join("level.dat"), "invalid")?;
+        use Action::*;
+        for action in [
+            Play,
+            NewWorld,
+            Name("  南島  ".into()),
+            Seed("abc".into()),
+            Continue,
+            Select(3),
+            Continue,
+        ] {
+            m.act(action, &s)?;
+        }
+        let Transition::Open(entry) = m.act(Continue, &s)? else {
+            panic!()
+        };
+        assert_eq!(entry.level.seed, zc_worldgen::parse_seed("abc"));
+        assert_eq!(entry.level.generator, GeneratorId::OverworldV2);
+        assert_eq!(entry.level.name, "南島");
+        let keep = m.catalog.create("Keep", 0, GeneratorId::Flat)?;
+        m.library()?;
+        let index = m.worlds.iter().position(|w| w.dir == entry.dir).unwrap();
+        for action in [
+            Select(index),
+            Rename,
+            RenameText("moved".into()),
+            Confirm,
+            Delete,
+            Select(1 - index),
+            Confirm,
+        ] {
+            m.act(action, &s)?;
+        }
+        assert!(keep.dir.is_dir() && !entry.dir.exists());
+        m.act(ClearWorlds, &s)?;
+        m.act(Cancel, &s)?;
+        assert!(keep.dir.is_dir());
+        m.act(ClearWorlds, &s)?;
+        m.act(Confirm, &s)?;
+        assert!(damaged.is_dir() && !keep.dir.is_dir());
+        Ok(())
+    }
+
+    #[test]
+    fn changes_can_be_discarded_and_settings_return_to_pause() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut m = menu(dir.path());
+        let s = crate::Settings::default();
+        m.screen = Screen::Paused;
+        for a in [
+            Action::Settings,
+            Action::Tab(1),
+            Action::Adjust(0, 1),
+            Action::Cancel,
+        ] {
+            m.act(a, &s)?;
+        }
+        assert_ne!(m.draft.settings, s);
+        assert_eq!(m.screen, Screen::Paused);
+        m.act(Action::Settings, &s)?;
+        assert_eq!(m.draft.settings, s);
+        Ok(())
+    }
+}

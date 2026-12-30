@@ -1,0 +1,19 @@
+[package]
+name = "zc-worldgen"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+zc-voxel.workspace = true
+clap.workspace = true
+anyhow.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+crc32fast.workspace = true

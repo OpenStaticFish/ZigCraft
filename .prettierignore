@@ -1,4 +1,8 @@
-zig-out/
-.zig-cache/
+target/
+dist/
+benchmark-results/
+.devenv/
 result
 node_modules/
+# Keep the original benchmark interchange sample byte-for-byte for Rust compatibility tests.
+tools/benchmark/tests/fixtures/zig-low.json

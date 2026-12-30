@@ -46,9 +46,17 @@ runs:
         name: devenv
         skipPush: true
 
-    - name: Install devenv
+    - name: Install devenv from the locked nixpkgs revision
       shell: bash
-      run: nix profile add nixpkgs#devenv
+      run: |
+        set -euo pipefail
+        if ! command -v jq >/dev/null; then
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends jq
+        fi
+        revision=$(jq -er '.nodes[.nodes[.root].inputs.nixpkgs].locked.rev' devenv.lock)
+        [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+        nix profile add "github:NixOS/nixpkgs/$revision#devenv"
 
     - name: Verify devenv installation
       shell: bash

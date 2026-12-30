@@ -1,5 +1,5 @@
 name: Run With Log
-description: Run a command with a timeout, tee output to a log, and summarize duration
+description: Run a command with a hard timeout, tee output to a log and summarize duration
 
 inputs:
   name:
@@ -21,20 +21,18 @@ runs:
   steps:
     - name: Run command with log
       shell: bash
+      env:
+        STEP_NAME: ${{ inputs.name }}
+        STEP_COMMAND: ${{ inputs.command }}
+        DEADLINE: ${{ inputs.timeout }}
+        STEP_LOG: ${{ inputs.log-file }}
       run: |
         set -euo pipefail
-        START=$(date +%s)
-        COMMAND_FILE="$RUNNER_TEMP/run-with-log-${GITHUB_ACTION}.sh"
-        cat > "$COMMAND_FILE" <<'RUN_WITH_LOG_COMMAND'
-        ${{ inputs.command }}
-        RUN_WITH_LOG_COMMAND
-        chmod +x "$COMMAND_FILE"
-
-        echo "${{ inputs.name }} start: $(date -u +%Y-%m-%dT%H:%M:%SZ)" | tee "${{ inputs.log-file }}"
-        timeout --preserve-status "${{ inputs.timeout }}" bash "$COMMAND_FILE" 2>&1 | tee -a "${{ inputs.log-file }}"
-        END=$(date +%s)
+        start=$(date +%s)
+        echo "$STEP_NAME start: $(date -u +%Y-%m-%dT%H:%M:%SZ)" | tee "$STEP_LOG"
+        timeout -k 30s "$DEADLINE" bash -euo pipefail -c "$STEP_COMMAND" 2>&1 | tee -a "$STEP_LOG"
         {
-          echo "### ${{ inputs.name }}"
-          echo "- Duration: $((END - START))s"
-          echo "- Runner: ${{ runner.name }} (${{ runner.os }})"
+          echo "### $STEP_NAME"
+          echo "- Duration: $(($(date +%s) - start))s"
+          echo "- Runner: $RUNNER_NAME ($RUNNER_OS)"
         } >> "$GITHUB_STEP_SUMMARY"

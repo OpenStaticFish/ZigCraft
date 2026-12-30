@@ -1,31 +1,24 @@
-name: Setup Lavapipe Vulkan
-description: Export Vulkan environment variables for Mesa Lavapipe and validation layers
+name: Set up Lavapipe Vulkan
+description: Use the same Mesa driver and validation layers as the Rust graphics shell
 
 runs:
   using: composite
   steps:
-    - name: Resolve Vulkan paths
+    - name: Select the pinned software Vulkan device
       shell: bash
       run: |
         set -euo pipefail
-        # The driver is loaded into the game process and must match its glibc.
-        rev=$(jq -er '.nodes[.nodes.root.inputs.nixpkgs].locked.rev' devenv.lock)
-        LVP_PATH=$(nix build --no-link --print-out-paths "github:NixOS/nixpkgs/$rev#mesa")/share/vulkan/icd.d/lvp_icd.x86_64.json
-        test -r "$LVP_PATH"
-        # Keep the separately distributed validation layer on the cached channel.
-        LAYER_PATH=$(nix build --no-link --print-out-paths nixpkgs#vulkan-validation-layers)/share/vulkan/explicit_layer.d
-        {
-          echo "VK_ICD_FILENAMES=$LVP_PATH"
-          echo "VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation"
-          echo "VK_LAYER_PATH=$LAYER_PATH"
-          echo "VK_LAYER_SETTINGS_PATH=$GITHUB_WORKSPACE/.github/vulkan/vk_layer_settings.txt"
-          echo "VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_BEST_PRACTICES_EXT"
-          echo "VK_LAYER_LOGGING=stderr"
-        } >> "$GITHUB_ENV"
-        {
-          echo "### Lavapipe Vulkan validation"
-          echo "- ICD: $LVP_PATH"
-          echo "- Layer path: $LAYER_PATH"
-          echo "- Layer: VK_LAYER_KHRONOS_validation"
-          echo "- Best practices: enabled"
-        } >> "$GITHUB_STEP_SUMMARY"
+        devenv shell --profile graphics -- bash -euo pipefail -c '
+          test -r "$ZIGCRAFT_LAVAPIPE_ICD"
+          test -r "$VK_ADD_LAYER_PATH/VkLayer_khronos_validation.json"
+          {
+            echo "VK_DRIVER_FILES=$ZIGCRAFT_LAVAPIPE_ICD"
+            echo "VK_ICD_FILENAMES=$ZIGCRAFT_LAVAPIPE_ICD"
+            echo "VK_LAYER_PATH=$VK_ADD_LAYER_PATH"
+            echo "VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation"
+            echo "VK_LAYER_SETTINGS_PATH=$GITHUB_WORKSPACE/.github/vulkan/vk_layer_settings.txt"
+            echo "VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_BEST_PRACTICES_EXT"
+            echo "VK_LAYER_LOGGING=stderr"
+            echo "SDL_AUDIO_DRIVER=dummy"
+          } >> "$GITHUB_ENV"
+        '

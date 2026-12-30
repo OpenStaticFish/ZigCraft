@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "terrain_vertex.glsl"
 
 layout(location = 0) in vec3 aPos;
 layout(location = 1) in uint aColor;
@@ -23,119 +25,23 @@ layout(location = 12) out vec4 vClipPosCurrent;
 layout(location = 13) out vec4 vClipPosPrev;
 layout(location = 15) out float vCloud;
 
-layout(set = 0, binding = 0) uniform GlobalUniforms {
-    mat4 view_proj;
-    mat4 view_proj_prev;
-    vec4 cam_pos;
-    vec4 sun_dir;
-    vec4 sun_color;
-    vec4 fog_color;
-    vec4 reserved0;
-    vec4 params;
-    vec4 lighting;
-    vec4 render_flags;
-    vec4 shadow_params;
-    vec4 pbr_params;
-    vec4 volumetric_params;
-    vec4 viewport_size;
-    vec4 lpv_params;
-    vec4 lpv_origin;
-} global;
-
-struct InstanceData {
-    mat4 model;
-};
-
-layout(set = 0, binding = 5) readonly buffer InstanceBuffer {
-    InstanceData instances[];
-} instance_buf;
-
-layout(push_constant) uniform ModelUniforms {
-    mat4 model;
-    vec4 color_override;
-} model_data;
-
-vec3 decodeColor(uint c) {
-    return vec3(
-        float(c & 0xFFu) / 255.0,
-        float((c >> 8u) & 0xFFu) / 255.0,
-        float((c >> 16u) & 0xFFu) / 255.0
-    );
-}
-
-vec3 decodeNormal(uint packed) {
-    vec2 oct = unpackSnorm2x16(packed);
-    float px = oct.x;
-    float py = oct.y;
-    float pz = 1.0 - abs(px) - abs(py);
-    if (pz < 0.0) {
-        float orig_px = px;
-        px = (1.0 - abs(py)) * (px >= 0.0 ? 1.0 : -1.0);
-        py = (1.0 - abs(orig_px)) * (py >= 0.0 ? 1.0 : -1.0);
-    }
-    return normalize(vec3(px, py, pz));
-}
-
 void main() {
-    mat4 model;
-    vec3 color_override;
-
-    // Color alpha is reserved as the indirect-draw sentinel.
-    if (model_data.color_override.w < 0.0) {
-        InstanceData inst = instance_buf.instances[gl_InstanceIndex];
-        model = inst.model;
-        color_override = vec3(1.0);
-    } else {
-        model = model_data.model;
-        color_override = model_data.color_override.xyz;
-    }
-
+    mat4 model = terrainModel();
     vec4 worldPos = model * vec4(aPos, 1.0);
-    vec4 clipPos = global.view_proj * worldPos;
-    vec4 clipPosPrev = global.view_proj_prev * worldPos;
+    gl_Position = terrainClip(global.view_proj, worldPos);
+    vClipPosCurrent = gl_Position;
+    vClipPosPrev = terrainClip(global.view_proj_prev, worldPos);
 
-    gl_Position = clipPos;
-    gl_Position.y = -gl_Position.y;
-
-    vClipPosCurrent = vec4(clipPos.x, -clipPos.y, clipPos.z, clipPos.w);
-    vClipPosPrev = vec4(clipPosPrev.x, -clipPosPrev.y, clipPosPrev.z, clipPosPrev.w);
-
-    vec3 decodedColor = decodeColor(aColor);
-    vec3 decodedNormal = decodeNormal(aNormal);
-
-    uint tile_id_u16 = aPackedMeta & 0xFFFFu;
-    float skylight = float((aPackedMeta >> 16u) & 0xFFu) / 255.0;
-    float ao = float((aPackedMeta >> 24u) & 0xFFu) / 255.0;
-
-    vec3 blocklight = vec3(
-        float(aBlockLight & 0xFFu) / 255.0,
-        float((aBlockLight >> 8u) & 0xFFu) / 255.0,
-        float((aBlockLight >> 16u) & 0xFFu) / 255.0
-    );
-    float cloud = float((aBlockLight >> 24u) & 0xFFu) / 255.0;
-
-    vColor = decodedColor * color_override;
-    vNormal = decodedNormal;
+    terrainBasis(aNormal, model, vNormal, vTangent, vBitangent);
+    vColor = terrainTint(aColor);
     vTexCoord = aTexCoord;
-    vTileID = int(tile_id_u16);
+    vTileID = int(aPackedMeta & 0xFFFFu);
+    vSkyLight = float((aPackedMeta >> 16u) & 0xFFu) / 255.0;
+    vAO = float((aPackedMeta >> 24u) & 0xFFu) / 255.0;
+    vBlockLight = decodeColor(aBlockLight);
+    vCloud = float((aBlockLight >> 24u) & 0xFFu) / 255.0;
     vDistance = length(worldPos.xyz);
-    vSkyLight = skylight;
-    vBlockLight = blocklight;
-    vCloud = cloud;
-
     vFragPosWorld = worldPos.xyz;
-    // clipPos.w is the positive forward view distance with our reverse-Z projection.
-    vViewDepth = clipPos.w;
-    vAO = ao;
-    vec3 absNormal = abs(decodedNormal);
-    if (absNormal.y > 0.9) {
-        vTangent = vec3(1.0, 0.0, 0.0);
-        vBitangent = vec3(0.0, 0.0, decodedNormal.y > 0.0 ? 1.0 : -1.0);
-    } else if (absNormal.x > 0.9) {
-        vTangent = vec3(0.0, 0.0, decodedNormal.x > 0.0 ? -1.0 : 1.0);
-        vBitangent = vec3(0.0, 1.0, 0.0);
-    } else {
-        vTangent = vec3(decodedNormal.z > 0.0 ? 1.0 : -1.0, 0.0, 0.0);
-        vBitangent = vec3(0.0, 1.0, 0.0);
-    }
+    // Clip W is positive forward distance with the reverse-Z projection.
+    vViewDepth = gl_Position.w;
 }

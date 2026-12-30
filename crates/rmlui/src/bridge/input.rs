@@ -1,0 +1,181 @@
+//! Translate public input events into synchronous bridge calls. The bridge
+//! accepts SDL logical coordinates, while the client model uses framebuffer
+//! pixels. Mouse-button events also carry the target position in replays.
+
+use super::{Frame, ffi};
+use crate::{Action, Page};
+use anyhow::Result;
+use sdl3::sys::{events::*, keycode::*};
+use std::{ffi::CString, ptr::null_mut};
+use zc_platform::{ButtonId, InputEvent, InputFrame, PadButton, Window};
+
+impl Frame<'_> {
+    fn event(&mut self, event: SDL_Event) {
+        // SAFETY: all event constructors are private to this module and
+        // initialize the union member matching its SDL type tag. The bridge
+        // consumes it synchronously and Frame retains the optional window.
+        unsafe {
+            ffi::zigcraft_rmlui_process_sdl_event(
+                self.runtime.engine.as_ptr(),
+                self.context(),
+                self.window.map_or(null_mut(), Window::raw),
+                &event,
+            );
+        }
+    }
+
+    pub(super) fn update_scale(&mut self, multiplier: f32) {
+        let [w, h] = self.runtime.extent;
+        let scale = (self.window.map_or(1., Window::display_scale) * multiplier)
+            .min(w as f32 / 320.)
+            .min(h as f32 / 180.)
+            .max(0.1);
+        if self.runtime.scale != scale {
+            // SAFETY: this frame exclusively borrows a live context. No
+            // callback or native pointer outlives the synchronous update.
+            unsafe {
+                ffi::zigcraft_rmlui_context_scale(self.context(), scale);
+            }
+            self.runtime.scale = scale;
+        }
+    }
+
+    fn pointer(&mut self, x: f32, y: f32) {
+        let density = self.window.map_or(1., Window::pixel_density).max(0.01);
+        if !x.is_finite() || !y.is_finite() {
+            return;
+        }
+        self.event(SDL_Event {
+            motion: SDL_MouseMotionEvent {
+                r#type: SDL_EVENT_MOUSE_MOTION,
+                x: x.clamp(-1e7, 1e7) / density,
+                y: y.clamp(-1e7, 1e7) / density,
+                ..Default::default()
+            },
+        });
+    }
+
+    pub fn input(&mut self, page: &Page, input: &InputFrame) -> Result<Vec<Action>> {
+        let modifiers = [
+            (input.ctrl(), SDL_KMOD_CTRL),
+            (input.shift(), SDL_KMOD_SHIFT),
+            (input.alt(), SDL_KMOD_ALT),
+            (input.cmd(), SDL_KMOD_GUI),
+        ]
+        .into_iter()
+        .fold(
+            0,
+            |bits, (active, flag)| if active { bits | flag.0 } else { bits },
+        );
+        let mut actions = Vec::new();
+        for event in &input.events {
+            match event {
+                InputEvent::Button {
+                    button: ButtonId::Key(code),
+                    down,
+                    repeat,
+                    ..
+                } => {
+                    let key = SDL_Keycode(*code);
+                    let shortcut = if key == SDLK_ESCAPE {
+                        page.escape()
+                    } else if key == SDLK_RETURN || key == SDLK_KP_ENTER {
+                        page.enter()
+                    } else {
+                        None
+                    };
+                    if let Some(action) = shortcut {
+                        if *down && !repeat {
+                            actions.push(action);
+                        }
+                        continue;
+                    }
+                    self.event(SDL_Event {
+                        key: SDL_KeyboardEvent {
+                            r#type: if *down {
+                                SDL_EVENT_KEY_DOWN
+                            } else {
+                                SDL_EVENT_KEY_UP
+                            },
+                            key,
+                            r#mod: SDL_Keymod(modifiers),
+                            down: *down,
+                            repeat: *repeat,
+                            ..Default::default()
+                        },
+                    });
+                }
+                InputEvent::Button {
+                    button: ButtonId::Mouse(button),
+                    down,
+                    pointer,
+                    ..
+                } => {
+                    self.pointer(pointer.x, pointer.y);
+                    self.event(SDL_Event {
+                        button: SDL_MouseButtonEvent {
+                            r#type: if *down {
+                                SDL_EVENT_MOUSE_BUTTON_DOWN
+                            } else {
+                                SDL_EVENT_MOUSE_BUTTON_UP
+                            },
+                            button: *button,
+                            down: *down,
+                            clicks: 1,
+                            ..Default::default()
+                        },
+                    });
+                }
+                InputEvent::Button {
+                    button: ButtonId::Pad(button),
+                    down: true,
+                    repeat: false,
+                    ..
+                } => {
+                    let action = match button {
+                        PadButton::South => page.enter(),
+                        PadButton::East | PadButton::Back | PadButton::Start => page.escape(),
+                        _ => None,
+                    };
+                    actions.extend(action);
+                }
+                InputEvent::Pointer(p) => self.pointer(p.x, p.y),
+                InputEvent::Scroll(lines) if lines.is_finite() => self.event(SDL_Event {
+                    wheel: SDL_MouseWheelEvent {
+                        r#type: SDL_EVENT_MOUSE_WHEEL,
+                        x: lines.x,
+                        y: lines.y,
+                        ..Default::default()
+                    },
+                }),
+                InputEvent::Text(text) => {
+                    let text = CString::new(text.as_str())?;
+                    self.event(SDL_Event {
+                        text: SDL_TextInputEvent {
+                            r#type: SDL_EVENT_TEXT_INPUT,
+                            text: text.as_ptr(),
+                            ..Default::default()
+                        },
+                    });
+                }
+                InputEvent::PointerGone | InputEvent::Focus(false) => self.event(SDL_Event {
+                    window: SDL_WindowEvent {
+                        r#type: SDL_EVENT_WINDOW_MOUSE_LEAVE,
+                        ..Default::default()
+                    },
+                }),
+                // SDL emits a separate committed Text event for IME input.
+                _ => {}
+            }
+            actions.extend(
+                self.runtime
+                    .drawing
+                    .borrow_mut()
+                    .clicks
+                    .drain(..)
+                    .filter_map(|id| page.click(&id)),
+            );
+        }
+        Ok(actions)
+    }
+}

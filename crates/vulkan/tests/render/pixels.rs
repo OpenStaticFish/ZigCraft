@@ -1,0 +1,766 @@
+//! Small synthetic captures isolate shader outputs from game content. Tests
+//! compare pixels in the final sRGB image after all enabled effects.
+use super::*;
+use glam::{Mat4, Quat};
+
+fn fixture() -> Result<(Renderer<Vulkan>, Frame)> {
+    let renderer = Renderer::new(Vulkan::new(None, options())?);
+    let frame = Frame {
+        capture: true,
+        settings: Settings {
+            sky: false,
+            shadows: false,
+            shadow_resolution: 256,
+            fog: false,
+            shadow_pcf_samples: 1,
+            ..Default::default()
+        },
+        sky: Sky {
+            sun_dir: Vec3::Z,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    Ok((renderer, frame))
+}
+
+fn capture(renderer: &mut Renderer<Vulkan>, frame: &Frame) -> Result<Capture> {
+    let output = renderer.render(frame)?;
+    assert_eq!(renderer.backend().validation_errors(), 0);
+    Ok(output.capture.unwrap())
+}
+
+fn center(renderer: &mut Renderer<Vulkan>, frame: &Frame) -> Result<[u8; 3]> {
+    let [r, g, b, _] = pixel(&capture(renderer, frame)?, 160, 90);
+    Ok([r, g, b])
+}
+
+fn changed_pixels(a: &Capture, b: &Capture) -> usize {
+    assert_eq!([a.width, a.height], [b.width, b.height]);
+    a.rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(b.rgba.as_chunks::<4>().0.iter())
+        .filter(|(x, y)| x[..3] != y[..3])
+        .count()
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn debug_views_read_the_packed_channels_and_all_four_cascades() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    r.set_texture(TextureId::ATLAS, 16, 16, &[15, 255, 20, 255].repeat(256))?;
+    let mut verts = quad();
+    for v in &mut verts {
+        v.packed_meta = 0x40ff0000;
+        v.blocklight = 0x000010ff;
+    }
+    let mesh = r.upload_mesh(&verts)?;
+    f.draws
+        .push(Draw::new(mesh, Vec3::NEG_Z * 3., Layer::Opaque));
+    let mut result = [[0; 3]; 14];
+    for channel in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13] {
+        f.settings.debug_channel = channel;
+        result[channel as usize] = center(&mut r, &f)?;
+    }
+    let grey = |[r, g, b]: [u8; 3]| r.abs_diff(g).max(g.abs_diff(b)) <= 2;
+    assert!(grey(result[1]) && result[1][0] < 10, "{result:?}");
+    assert!(result[2][0] > result[2][1]);
+    assert!(result[3][0] > 40);
+    assert!(result[4][1] > result[4][0]);
+    assert!(grey(result[5]) && result[5][0] > 160);
+    assert!(result[6][1] > result[6][0]);
+    assert!(result[7][0] > result[7][2]);
+    assert!(result[8][2] > result[8][0]);
+    assert!(result[9][0] > result[9][1] && result[9][0] > result[9][2]);
+    assert!(grey(result[10]) && result[10][0] > 160);
+    assert!(grey(result[12]) && result[12][0] > 160);
+    assert!(grey(result[13]) && result[13][0] < result[12][0]);
+
+    f.settings.debug_channel = 2;
+    for (depth, dominant) in [(4., 0), (12., 1), (27., 2), (85., 2)] {
+        f.draws[0].model = Mat4::from_scale_rotation_translation(
+            Vec3::splat(depth * 0.25),
+            Quat::IDENTITY,
+            Vec3::NEG_Z * depth,
+        );
+        let rgb = center(&mut r, &f)?;
+        assert_eq!(rgb[dominant], *rgb.iter().max().unwrap(), "{depth} {rgb:?}");
+        if depth > 20. {
+            assert_eq!(rgb[0] > rgb[1], depth > 40.);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn indirect_streams_keep_shadow_terrain_and_water_inputs_distinct() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    let mut verts = quad();
+    for v in &mut verts {
+        v.blocklight = 0x0000ff00;
+    }
+    let green = r.upload_mesh(&verts)?;
+    for v in &mut verts {
+        v.blocklight = 0x00ff0000;
+    }
+    let blue = r.upload_mesh(&verts)?;
+    f.settings.debug_channel = 9;
+    f.settings.shadows = true;
+    f.settings.shadow_indirect = false;
+    f.settings.water_level = 0.;
+    for (mesh, x, z, layer) in [
+        (green, -1.2, -4., Layer::Opaque),
+        (blue, 1.2, -4., Layer::Opaque),
+        (green, 400., -4., Layer::Opaque),
+        (blue, 0., 4., Layer::Opaque),
+        (green, 0., -6., Layer::Water),
+    ] {
+        f.draws.push(Draw::new(mesh, Vec3::new(x, 0., z), layer));
+    }
+    let direct = capture(&mut r, &f)?;
+    assert!(pixel(&direct, 120, 90)[1] > pixel(&direct, 120, 90)[2]);
+    assert!(pixel(&direct, 200, 90)[2] > pixel(&direct, 200, 90)[1]);
+    for cull in [false, true] {
+        f.settings.indirect = true;
+        f.settings.shadow_indirect = true;
+        f.settings.gpu_culling = cull;
+        let indirect = capture(&mut r, &f)?;
+        assert_eq!(changed_pixels(&direct, &indirect), 0);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn water_uses_true_scene_depth_and_scissored_planar_reflection() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    let mut water = quad();
+    for v in &mut water {
+        v.normal = 0x7fff0000;
+    }
+    let surface = r.upload_mesh(&water)?;
+    let wall = r.upload_mesh(&quad())?;
+    f.settings.water_level = 0.;
+    f.settings.reflections = false;
+    f.draws
+        .push(Draw::new(wall, Vec3::NEG_Z * 5.5, Layer::Opaque));
+    f.draws
+        .push(Draw::new(surface, Vec3::NEG_Z * 5., Layer::Water));
+    let shallow = center(&mut r, &f)?;
+    f.draws[0].model = Mat4::from_translation(Vec3::NEG_Z * 40.);
+    let deep = center(&mut r, &f)?;
+    assert!(
+        shallow[1] > deep[1] + 10,
+        "shallow {shallow:?} deep {deep:?}"
+    );
+    f.camera.near = 0.5;
+    assert_eq!(center(&mut r, &f)?, deep);
+    f.draws[0].model = Mat4::from_translation(Vec3::NEG_Z * 5.5);
+    assert_eq!(center(&mut r, &f)?, shallow);
+    f.draws[0].tint = Vec3::new(6., 0., 0.);
+    f.settings.resolution_scale = 0.75;
+    let off = capture(&mut r, &f)?;
+    f.settings.reflections = true;
+    let scissored = capture(&mut r, &f)?;
+    assert!(changed_pixels(&off, &scissored) > 50);
+    f.settings.reflection_scissor = false;
+    let full = capture(&mut r, &f)?;
+    assert_eq!(changed_pixels(&full, &scissored), 0);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn temporal_reprojection_blends_edges_then_rejects_stale_history() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    let mesh = r.upload_mesh(&quad())?;
+    f.draws
+        .push(Draw::new(mesh, Vec3::NEG_Z * 3., Layer::Opaque));
+    f.settings.taa = true;
+    f.settings.taa_velocity_rejection = 0.25;
+    let first = capture(&mut r, &f)?;
+    let second = capture(&mut r, &f)?;
+    assert!(changed_pixels(&first, &second) > 30);
+    f.reset_history = true;
+    let reset = capture(&mut r, &f)?;
+    assert_eq!(changed_pixels(&first, &reset), 0);
+    f.reset_history = false;
+    f.draws.clear();
+    let cleared = capture(&mut r, &f)?;
+    assert!(
+        cleared
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|p| p[..3] == [0, 0, 0])
+    );
+    f.settings.resolution_scale = 0.5;
+    f.draws
+        .push(Draw::new(mesh, Vec3::NEG_Z * 3., Layer::Opaque));
+    let scaled = capture(&mut r, &f)?;
+    f.reset_history = true;
+    assert_eq!(changed_pixels(&scaled, &capture(&mut r, &f)?), 0);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn attachment_lifetimes_survive_temporal_water_and_shadow_transitions() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    let wall = r.upload_mesh(&quad())?;
+    let mut water = quad();
+    for v in &mut water {
+        v.normal = 0x7fff0000;
+    }
+    let surface = r.upload_mesh(&water)?;
+    f.settings.water_level = 0.;
+    f.settings.shadows = true;
+    f.draws
+        .push(Draw::new(wall, Vec3::NEG_Z * 5.5, Layer::Opaque));
+    f.draws
+        .push(Draw::new(surface, Vec3::NEG_Z * 5., Layer::Water));
+    let original = f.settings;
+    let depth_only = capture(&mut r, &f)?;
+    f.settings.taa = true;
+    let first = capture(&mut r, &f)?;
+    let second = capture(&mut r, &f)?;
+
+    // Keep two submissions in flight while the same disposable outputs
+    // are reused. Change scale with water out of view before restoring it.
+    f.capture = false;
+    f.settings.taa = false;
+    f.settings.ssao = true;
+    f.settings.bloom = true;
+    f.settings.msaa_samples = 4;
+    r.render(&f)?;
+    r.render(&f)?;
+    let water = f.draws.pop().unwrap();
+    f.settings.resolution_scale = 0.5;
+    r.render(&f)?;
+    f.draws.push(water);
+    f.capture = true;
+    f.settings.geometry_prepass = false;
+    f.settings.taa = true;
+    f.settings.shadow_map_preview = Some(3);
+    capture(&mut r, &f)?;
+
+    f.settings = original;
+    assert_eq!(changed_pixels(&depth_only, &capture(&mut r, &f)?), 0);
+    f.settings.taa = true;
+    assert_eq!(changed_pixels(&first, &capture(&mut r, &f)?), 0);
+    assert_eq!(changed_pixels(&second, &capture(&mut r, &f)?), 0);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn shadow_preview_is_bounded_and_ui_remains_in_front() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    let mesh = r.upload_mesh(&quad())?;
+    let mut wall = Draw::new(mesh, Vec3::ZERO, Layer::Opaque);
+    wall.model =
+        Mat4::from_scale_rotation_translation(Vec3::splat(4.), Quat::IDENTITY, Vec3::NEG_Z * 3.);
+    f.draws.push(wall);
+    f.settings.shadow_map_preview = Some(0);
+    f.ui.rect([300., 5., 10., 10.], [1., 0., 0., 1.]);
+    let first = capture(&mut r, &f)?;
+    let gray = pixel(&first, 290, 30);
+    assert_eq!(gray[0], gray[1]);
+    assert_eq!(gray[0], gray[2]);
+    assert!(gray[0] > 0 && gray[0] < 100, "{gray:?}");
+    assert_eq!(pixel(&first, 303, 8), [255, 0, 0, 255]);
+    for index in 1..4 {
+        f.settings.shadow_map_preview = Some(index);
+        let next = capture(&mut r, &f)?;
+        assert_eq!(pixel(&first, 160, 90), pixel(&next, 160, 90));
+        assert!(changed_pixels(&first, &next) > 10);
+    }
+    f.settings.shadow_map_preview = Some(4);
+    assert!(matches!(r.render(&f), Err(RenderError::Invalid(_))));
+    f.settings.shadow_map_preview = None;
+    assert!(changed_pixels(&first, &capture(&mut r, &f)?) > 0);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn lpv_updates_at_the_configured_interval_and_clears_after_removal() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    let mut verts = quad();
+    for v in &mut verts {
+        v.packed_meta = 0xff000000;
+    }
+    let mesh = r.upload_mesh(&verts)?;
+    f.draws
+        .push(Draw::new(mesh, Vec3::NEG_Z * 2., Layer::Opaque));
+    f.settings.lpv = true;
+    f.settings.lpv_grid_size = 8;
+    f.settings.lpv_cell_size = 1.;
+    f.settings.lpv_iterations = 3;
+    f.settings.lpv_update_interval_frames = 3;
+    let dark = center(&mut r, &f)?;
+    f.lights.push(Light {
+        position: Vec3::NEG_Z * 2.5,
+        color: Vec3::X,
+        radius: 5.,
+        intensity: 6.,
+    });
+    let lit = r.render(&f)?;
+    assert!(lit.stats.lpv_updated);
+    let lit = lit.capture.unwrap();
+    let [red, green, blue, _] = pixel(&lit, 160, 90);
+    assert!(
+        red > green && red > blue && red > dark[0],
+        "{red} {green} {blue} {dark:?}"
+    );
+    for expected in [false, false, true] {
+        let out = r.render(&f)?;
+        assert_eq!(out.stats.lpv_updated, expected);
+        assert_eq!(changed_pixels(&lit, &out.capture.unwrap()), 0);
+    }
+    // The LPV volume is independent of the scaled scene attachments. A
+    // resolution transition must neither clear the volume nor recompute it.
+    for scale in [0.75, 1.] {
+        f.settings.resolution_scale = scale;
+        let out = r.render(&f)?;
+        assert!(!out.stats.lpv_updated);
+        let [r, g, b, _] = pixel(&out.capture.unwrap(), 160, 90);
+        assert!(r > g && r > b && r > dark[0]);
+    }
+    f.camera.position.x += 1.;
+    assert!(r.render(&f)?.stats.lpv_updated);
+    f.camera.position.x -= 1.;
+    f.lpv_occlusion = vec![1; 8 * 8 * 8];
+    assert_eq!(center(&mut r, &f)?, dark);
+    f.lpv_occlusion.clear();
+    f.settings.lpv_iterations = 32;
+    assert!(r.render(&f)?.stats.lpv_updated);
+    f.lights.clear();
+    assert_eq!(center(&mut r, &f)?, dark);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn postprocessing_and_materials_change_the_requested_pixels() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    let mesh = r.upload_mesh(&quad())?;
+    let mut wall = Draw::new(mesh, Vec3::ZERO, Layer::Opaque);
+    wall.model = Mat4::from_rotation_translation(Quat::from_rotation_z(0.31), Vec3::NEG_Z * 3.);
+    f.draws.push(wall);
+    f.sky.sun_intensity = 9.;
+    let base = capture(&mut r, &f)?;
+    let settings = f.settings;
+    for (label, modified) in [
+        (
+            "FXAA",
+            Settings {
+                fxaa: true,
+                ..settings
+            },
+        ),
+        (
+            "Bloom",
+            Settings {
+                bloom: true,
+                bloom_intensity: 0.8,
+                ..settings
+            },
+        ),
+        (
+            "Film grain",
+            Settings {
+                film_grain: 0.7,
+                ..settings
+            },
+        ),
+        (
+            "Vignette",
+            Settings {
+                vignette: 1.,
+                ..settings
+            },
+        ),
+        (
+            "Exposure",
+            Settings {
+                exposure: 0.1,
+                ..settings
+            },
+        ),
+        (
+            "Volumetrics",
+            Settings {
+                volumetric: true,
+                volumetric_density: 0.8,
+                ..settings
+            },
+        ),
+        (
+            "Reduced resolution",
+            Settings {
+                resolution_scale: 0.625,
+                ..settings
+            },
+        ),
+    ] {
+        f.settings = modified;
+        let changed = changed_pixels(&base, &capture(&mut r, &f)?);
+        assert!(changed > 5, "{label} changed {changed} pixels");
+    }
+    f.settings = settings;
+    f.settings.fog = true;
+    f.sky.fog_density = 0.8;
+    f.sky.fog_color = Vec3::Z;
+    let fog = center(&mut r, &f)?;
+    assert!(fog[2] > fog[0]);
+    f.settings = settings;
+    r.set_texture(
+        TextureId::COLOR_LUT,
+        32,
+        1024,
+        &[255, 0, 0, 255].repeat(32 * 1024),
+    )?;
+    f.settings.color_grading = 1.;
+    assert_eq!(center(&mut r, &f)?, [255, 0, 0]);
+    f.settings = settings;
+    // Moderate albedo leaves room for the GGX specular response.
+    f.sky.sun_intensity = 1.;
+    r.set_texture(TextureId::ATLAS, 16, 16, &[90, 90, 90, 255].repeat(256))?;
+    let base = capture(&mut r, &f)?;
+    r.set_texture(TextureId::ROUGHNESS, 16, 16, &[40, 40, 40, 255].repeat(256))?;
+    r.set_texture(TextureId::NORMAL, 16, 16, &[255, 128, 128, 255].repeat(256))?;
+    f.settings.pbr = true;
+    let rough = capture(&mut r, &f)?;
+    f.settings.pbr_quality = 2;
+    let normal = capture(&mut r, &f)?;
+    assert!(changed_pixels(&base, &rough) > 100);
+    assert!(changed_pixels(&rough, &normal) > 100);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn ssao_kernel_and_prepass_switch_control_occlusion() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    let mesh = r.upload_mesh(&quad())?;
+    f.sky.sun_intensity = 0.;
+    f.draws
+        .push(Draw::new(mesh, Vec3::NEG_Z * 3., Layer::Opaque));
+    f.draws
+        .push(Draw::new(mesh, Vec3::new(1., 0., -2.5), Layer::Opaque));
+    let baseline = capture(&mut r, &f)?;
+    f.settings.ssao = true;
+    f.settings.ssao_radius = 1.2;
+    f.settings.ssao_samples = 8;
+    let low = capture(&mut r, &f)?;
+    f.settings.ssao_samples = 64;
+    let high = capture(&mut r, &f)?;
+    assert!(changed_pixels(&low, &baseline) > 20);
+    assert!(changed_pixels(&high, &low) > 20);
+    f.settings.geometry_prepass = false;
+    f.settings.taa = true;
+    assert_eq!(changed_pixels(&baseline, &capture(&mut r, &f)?), 0);
+    f.settings.geometry_prepass = true;
+    assert!(changed_pixels(&baseline, &capture(&mut r, &f)?) > 20);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn ssao_tracks_world_normals_while_turning_the_camera() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.ssao = true;
+    f.settings.ssao_samples = 64;
+    f.settings.ssao_radius = 1.2;
+    f.sky.sun_intensity = 0.;
+    let mesh = r.upload_mesh(&quad())?;
+    f.draws
+        .push(Draw::new(mesh, Vec3::NEG_Z * 3., Layer::Opaque));
+    f.draws
+        .push(Draw::new(mesh, Vec3::new(1., 0., -2.5), Layer::Opaque));
+    let original = capture(&mut r, &f)?;
+    let mut rotated = quad();
+    for vertex in &mut rotated {
+        let [x, y, z] = vertex.pos;
+        vertex.pos = [z, y, -x];
+        vertex.normal = 0x0000_7fff; // +X in the same octahedral ABI
+    }
+    let mesh = r.upload_mesh(&rotated)?;
+    f.draws[0] = Draw::new(mesh, Vec3::NEG_X * 3., Layer::Opaque);
+    f.draws[1] = Draw::new(mesh, Vec3::new(-2.5, 0., -1.), Layer::Opaque);
+    f.camera.forward = Vec3::NEG_X;
+    f.sky.sun_dir = Vec3::X;
+    let corrected = capture(&mut r, &f)?;
+    f.settings.projection_mode = ProjectionMode::Reference;
+    let previous = capture(&mut r, &f)?;
+    // A 90-degree rotation of both camera and scene preserves view-space
+    // occlusion up to 8-bit normal quantization.
+    let normal_error = changed_pixels(&original, &corrected);
+    let world_space_error = changed_pixels(&original, &previous);
+    assert!(world_space_error > 100);
+    assert!(
+        normal_error * 5 < world_space_error,
+        "{normal_error} vs {world_space_error}"
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn sky_and_cloud_layers_follow_light_and_texture_inputs() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.sky = true;
+    f.sky.sun_dir = Vec3::NEG_Z;
+    let day = capture(&mut r, &f)?;
+    f.sky.sky_color = Vec3::new(0.003, 0.005, 0.02);
+    f.sky.horizon_color = Vec3::new(0.003, 0.005, 0.02);
+    f.sky.sun_dir = Vec3::Z;
+    f.sky.sun_color = Vec3::ZERO;
+    f.sky.sun_intensity = 0.;
+    f.sky.time = 0.;
+    let night = capture(&mut r, &f)?;
+    assert!(pixel(&day, 160, 90)[0] > pixel(&night, 160, 90)[0] + 60);
+    assert!(changed_pixels(&day, &night) > 50_000);
+    f.sky.moon_intensity = 1.;
+    let moon = capture(&mut r, &f)?;
+    assert!(pixel(&moon, 160, 90)[2] > pixel(&night, 160, 90)[2] + 60);
+    assert_eq!(pixel(&moon, 12, 60), pixel(&night, 12, 60));
+
+    // The high blocklight byte marks a cloud. It must render even when the
+    // nominal tile has completely transparent alpha in the terrain atlas.
+    r.set_texture(TextureId::ATLAS, 16, 16, &[0; 1024])?;
+    let mut cloud = quad();
+    for vertex in &mut cloud {
+        vertex.blocklight = 0xff00_0000;
+    }
+    f.draws.push(Draw::new(
+        r.upload_mesh(&cloud)?,
+        Vec3::NEG_Z * 4.,
+        Layer::Cloud,
+    ));
+    let cloudy = capture(&mut r, &f)?;
+    assert!(changed_pixels(&moon, &cloudy) > 500);
+    f.settings.clouds = false;
+    assert_eq!(changed_pixels(&moon, &capture(&mut r, &f)?), 0);
+    f.draws[0] = Draw::new(r.upload_mesh(&quad())?, Vec3::NEG_Z * 4., Layer::Opaque);
+    assert_eq!(changed_pixels(&moon, &capture(&mut r, &f)?), 0);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn entity_outline_and_camera_space_hand_have_distinct_depth_rules() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    let mesh = r.upload_mesh(&quad())?;
+    f.camera.position = Vec3::new(400., 110., -410.);
+    let camera = f.camera.position;
+    let mut entity = Draw::new(mesh, camera + Vec3::NEG_Z * 2., Layer::Entity);
+    entity.tint = Vec3::Y;
+    f.draws.push(entity);
+    let actor = capture(&mut r, &f)?;
+    let [red, green, blue, _] = pixel(&actor, 160, 90);
+    assert!(green > red && green > blue);
+
+    let mut line = quad();
+    line[0].pos = [-0.65, 0., 0.];
+    line[1].pos = [0.65, 0., 0.];
+    let mut outline = Draw::new(
+        r.upload_mesh(&line[..2])?,
+        camera + Vec3::NEG_Z * 3.,
+        Layer::Outline,
+    );
+    outline.tint = Vec3::X;
+    f.draws.push(outline);
+    assert_eq!(changed_pixels(&actor, &capture(&mut r, &f)?), 0);
+    f.draws[1].model = Mat4::from_translation(camera + Vec3::NEG_Z * 1.8);
+    let outlined = capture(&mut r, &f)?;
+    let lines = changed_pixels(&actor, &outlined);
+    assert!((50..200).contains(&lines), "{lines}");
+
+    // A further hand still covers both actor and outline after its depth clear.
+    let mut hand = Draw::new(mesh, Vec3::NEG_Z * 5., Layer::Hand);
+    hand.tint = Vec3::Z;
+    f.draws.push(hand);
+    let [red, green, blue] = center(&mut r, &f)?;
+    assert!(blue > red && blue > green);
+    f.camera.position += 10. * Vec3::X;
+    assert_eq!(center(&mut r, &f)?, [red, green, blue]);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn msaa_resolves_diagonal_edges_and_ui_blends_at_display_resolution() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    let mut model = Draw::new(r.upload_mesh(&quad())?, Vec3::NEG_Z * 4., Layer::Opaque);
+    model.model *= Mat4::from_rotation_z(0.46);
+    f.draws.push(model);
+    let single = capture(&mut r, &f)?;
+    if r.capabilities().msaa_samples > 1 {
+        f.settings.msaa_samples = 64;
+        let multi = capture(&mut r, &f)?;
+        let changed = changed_pixels(&single, &multi);
+        assert!((35..900).contains(&changed), "{changed}");
+        assert_eq!(pixel(&single, 160, 90), pixel(&multi, 160, 90));
+    }
+    f.settings.resolution_scale = 0.5;
+    f.ui.rect([0., 0., 24., 24.], [0., 1., 0., 1.]);
+    let mut clipped = Ui::default();
+    clipped.rect([0., 0., 24., 24.], UiVertex::linear_rgba([255, 0, 0, 128]));
+    f.ui.draw(TextureId::WHITE, &clipped.vertices, Some([4, 5, 8, 9]));
+    let output = capture(&mut r, &f)?;
+    for (x, y) in [(3, 6), (4, 4), (12, 13), (11, 14)] {
+        assert_eq!(pixel(&output, x, y), [0, 255, 0, 255]);
+    }
+    let [red, green, blue, _] = pixel(&output, 11, 13);
+    assert!((186..=189).contains(&red) && (186..=189).contains(&green) && blue == 0);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn offscreen_casters_cover_each_receiver_in_direct_and_indirect_shadow_draws() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.debug_channel = 1;
+    f.settings.shadows = true;
+    f.settings.shadow_strength = 1.;
+    f.settings.shadow_resolution = 512;
+    f.sky.sun_dir = Vec3::new(1., 0., 1.).normalize();
+    let mesh = r.upload_mesh(&quad())?;
+    for depth in [4., 12., 27., 75.] {
+        f.draws.clear();
+        let mut receiver = Draw::new(mesh, Vec3::NEG_Z * depth, Layer::Opaque);
+        receiver.model *= Mat4::from_scale(Vec3::splat(depth * 0.4));
+        f.draws.push(receiver);
+        let clear = center(&mut r, &f)?;
+        let mut caster = Draw::new(mesh, Vec3::new(depth - 1., 0., -1.), Layer::Opaque);
+        caster.model *= Mat4::from_scale(Vec3::splat(depth * 0.18));
+        f.draws.push(caster);
+        for indirect in [false, true] {
+            f.settings.shadow_indirect = indirect;
+            f.settings.indirect = indirect;
+            f.settings.gpu_culling = indirect;
+            let out = r.render(&f)?;
+            assert_eq!(out.stats.meshes_visible, 1);
+            let shadow = pixel(&out.capture.unwrap(), 160, 90);
+            assert!(
+                clear[0] < 16 && shadow[0] > 140,
+                "depth={depth} indirect={indirect}, clear={clear:?} shadow={shadow:?}"
+            );
+        }
+    }
+    assert_eq!(r.backend().validation_errors(), 0);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn rotating_entities_and_hands_transform_normals_and_texture_axes() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    let mesh = r.upload_mesh(&quad())?;
+    f.settings.debug_channel = 7; // Direct sunlight only.
+    f.sky.sun_intensity = 4.;
+    r.set_texture(TextureId::NORMAL, 16, 16, &[218, 128, 218, 255].repeat(256))?;
+    for layer in [Layer::Entity, Layer::Hand] {
+        let origin = Vec3::NEG_Z * 3.;
+        f.draws.clear();
+        f.draws.push(Draw::new(mesh, origin, layer));
+        f.settings.projection_mode = ProjectionMode::Standard;
+        f.settings.pbr = false;
+        f.sky.sun_dir = Vec3::X;
+        let unlit = center(&mut r, &f)?;
+        f.draws[0].model *= Mat4::from_rotation_y(std::f32::consts::FRAC_PI_3);
+        let rotated = center(&mut r, &f)?;
+        assert!(
+            rotated[0].saturating_sub(unlit[0]) > 40,
+            "{layer:?} {unlit:?} {rotated:?}"
+        );
+        f.settings.projection_mode = ProjectionMode::Reference;
+        assert_eq!(center(&mut r, &f)?, unlit);
+
+        // Rotating around the face normal leaves it fixed, but a normal map
+        // pointing partly along the local tangent must now face the +Y light.
+        f.settings.pbr = true;
+        f.settings.pbr_quality = 2;
+        f.sky.sun_dir = Vec3::Y;
+        f.draws[0].model =
+            Mat4::from_translation(origin) * Mat4::from_rotation_z(std::f32::consts::FRAC_PI_2);
+        let archived = center(&mut r, &f)?;
+        f.settings.projection_mode = ProjectionMode::Standard;
+        let mapped = center(&mut r, &f)?;
+        assert!(
+            mapped[0].saturating_sub(archived[0]) > 40,
+            "{layer:?} {archived:?} {mapped:?}"
+        );
+    }
+    // The hand remains camera-relative as the player turns. A world light
+    // behind the turned camera now points along the hand's local +Z normal.
+    f.settings.pbr = false;
+    f.camera.forward = Vec3::NEG_X;
+    f.sky.sun_dir = Vec3::X;
+    f.draws[0].model = Mat4::from_translation(Vec3::NEG_Z * 3.);
+    let lit = center(&mut r, &f)?;
+    f.settings.projection_mode = ProjectionMode::Reference;
+    let unlit = center(&mut r, &f)?;
+    assert!(lit[0].saturating_sub(unlit[0]) > 40);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn textureless_geometry_ignores_atlas_cutouts_in_shadow_and_depth_passes() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    let mut atlas = [255u8; 16 * 16 * 4];
+    atlas[7] = 0; // Tile one is transparent. Tile zero stays opaque.
+    r.set_texture(TextureId::ATLAS, 16, 16, &atlas)?;
+    let solid = r.upload_mesh(&quad())?;
+    let mut vertices = quad();
+    for vertex in &mut vertices {
+        vertex.packed_meta |= 1;
+    }
+    let cutout = r.upload_mesh(&vertices)?;
+    f.settings.debug_channel = 1;
+    f.settings.shadows = true;
+    f.settings.shadow_strength = 1.;
+    f.settings.shadow_resolution = 512;
+    f.sky.sun_dir = Vec3::new(1., 0., 1.).normalize();
+    f.draws
+        .push(Draw::new(solid, Vec3::NEG_Z * 4., Layer::Opaque));
+    f.draws
+        .push(Draw::new(cutout, Vec3::new(3., 0., -1.), Layer::Opaque));
+    for indirect in [false, true] {
+        f.settings.projection_mode = ProjectionMode::Standard;
+        f.settings.shadow_indirect = indirect;
+        f.settings.textures = true;
+        let clear = center(&mut r, &f)?;
+        f.settings.textures = false;
+        let shadow = center(&mut r, &f)?;
+        assert!(clear[0] < 16 && shadow[0] > 140, "{clear:?} {shadow:?}");
+        f.settings.projection_mode = ProjectionMode::Reference;
+        assert_eq!(center(&mut r, &f)?, clear);
+    }
+
+    // A closer, visually solid quad should contribute to occlusion. The old
+    // textureless prepass discarded its depth based on the hidden atlas.
+    f.settings.projection_mode = ProjectionMode::Standard;
+    f.settings.shadows = false;
+    f.settings.debug_channel = 0;
+    f.sky.sun_intensity = 0.;
+    f.draws[0].model = Mat4::from_translation(Vec3::NEG_Z * 3.);
+    f.draws[1].model = Mat4::from_translation(Vec3::new(1., 0., -2.5));
+    let baseline = capture(&mut r, &f)?;
+    f.settings.ssao = true;
+    f.settings.ssao_radius = 1.2;
+    f.settings.ssao_samples = 64;
+    let depth = capture(&mut r, &f)?;
+    assert!(changed_pixels(&baseline, &depth) > 20);
+    f.settings.projection_mode = ProjectionMode::Reference;
+    let archived = capture(&mut r, &f)?;
+    assert!(changed_pixels(&depth, &archived) > 20);
+    Ok(())
+}

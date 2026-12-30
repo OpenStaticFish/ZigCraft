@@ -13,7 +13,7 @@ on:
         default: ""
 
 concurrency:
-  group: kcov-${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'push' && github.sha || github.ref }}-${{ inputs.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'push' && github.sha || github.ref }}-${{ inputs.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -22,78 +22,83 @@ jobs:
     permissions:
       contents: read
 
-  kcov:
+  llvm-coverage:
     needs: coverage-changes
     if: needs.coverage-changes.outputs.coverage == 'true'
     permissions:
       contents: read
-      id-token: write
-      issues: write
-      pull-requests: write
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 60
+    outputs:
+      report-id: ${{ steps.report.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
 
-      - name: Setup devenv
-        uses: ./.github/actions/setup-devenv
+      - name: Install the compiler's matching LLVM tools
+        run: devenv shell --profile coverage -- rustup component add llvm-tools-preview
 
-      - name: Setup Zig cache
-        uses: ./.github/actions/setup-zig-cache
-        with:
-          cache-key-prefix: zig-ci-coverage
-
-      - name: Run kcov line coverage
+      - name: Collect Rust line coverage
+        id: instrument
+        continue-on-error: true
         run: |
-          set -euo pipefail
-          mkdir -p coverage/kcov
-          # kcov currently provides the stable line-coverage signal for Zig tests;
-          # branch coverage and required thresholds are deferred until a baseline exists.
-          set +e
-          devenv shell --profile unit -- kcov \
-            --include-path=src,modules,libs \
-            --exclude-path=.zig-cache,zig-cache,assets,docs \
-            coverage/kcov \
-            zig build test
-          kcov_status=$?
-          set -e
-          if [ "$kcov_status" -ne 0 ]; then
-            echo "::warning::kcov exited with status $kcov_status; rerunning tests without instrumentation to distinguish coverage tooling failures from test failures"
-            devenv shell --profile unit -- zig build test
-          fi
+          mkdir -p coverage
+          devenv shell --profile coverage -- cargo llvm-cov --locked --workspace --all-features --lcov --output-path coverage/lcov.info
+          test -s coverage/lcov.info
+          grep -Eq '^SF:.+\.rs$' coverage/lcov.info
+
+      - name: Distinguish instrumentation failure from a test failure
+        if: steps.instrument.outcome == 'failure'
+        run: |
+          echo "::warning::Coverage collection failed. Retrying the same tests without instrumentation."
+          devenv shell --profile unit -- cargo test --locked --workspace --all-features
 
       - name: Upload coverage artifact
+        if: steps.instrument.outcome == 'success'
         id: report
         uses: actions/upload-artifact@v7
         continue-on-error: true
         with:
-          name: kcov-report
-          path: coverage/kcov
+          name: rust-coverage
+          path: coverage/lcov.info
           if-no-files-found: error
           retention-days: 14
 
       - name: Upload to Codecov
+        if: steps.instrument.outcome == 'success'
         uses: codecov/codecov-action@v5
         continue-on-error: true
         with:
-          directory: coverage/kcov
+          files: coverage/lcov.info
+          disable_search: true
           flags: unit
-          name: zigcraft-kcov
+          name: zigcraft-rust
           fail_ci_if_error: false
           token: ${{ secrets.CODECOV_TOKEN }}
 
+  # Keep PR write privileges separate from the job executing repository code.
+  comment:
+    needs: llvm-coverage
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      needs.llvm-coverage.outputs.report-id != ''
+    permissions:
+      pull-requests: write
+    runs-on: ubuntu-latest
+    steps:
       - name: Comment non-blocking coverage status
-        if: >-
-          github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
-          steps.report.outcome == 'success' && steps.report.outputs.artifact-id != ''
         continue-on-error: true
         uses: actions/github-script@v8
         with:
           script: |
-            const marker = '<!-- zigcraft-kcov-status -->';
-            const body = `${marker}\n### kcov coverage\n\nLine coverage ran for this PR and uploaded a non-blocking report artifact named \`kcov-report\`. Codecov upload is configured as non-blocking while the project captures a stable baseline.`;
+            const marker = '<!-- zigcraft-rust-coverage -->';
+            const body = [marker, '### Rust coverage', '',
+              'The `rust-coverage` artifact contains LCOV line data for this PR. Codecov reporting is advisory.'
+            ].join('\n');
             const { owner, repo } = context.repo;
             const issue_number = context.issue.number;
             const comments = await github.paginate(github.rest.issues.listComments, {

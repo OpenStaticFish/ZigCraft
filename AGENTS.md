@@ -2,64 +2,109 @@
 
 ## Toolchain and commands
 
-- Use Zig 0.16.0 through devenv. Wrap every Zig build/test/format command in `devenv shell`; CI uses the narrower `--profile unit` and `--profile graphics` profiles.
-- Build/run:
-  ```bash
-  devenv shell zig build
-  devenv shell zig build run
-  devenv shell zig build -Doptimize=ReleaseFast
-  ```
-- Format all Zig code, not only `src/` (the local hook is less strict than CI):
-  ```bash
-  devenv shell zig fmt src/ modules/
-  devenv shell zig fmt --check src/ modules/
-  ```
-- `zig build test` is the broad suite: aggregate/module tests, fuzz roots, shader compilation/validation, SPIR-V size checks, and shadow ABI checks.
-  ```bash
-  devenv shell zig build test
-  devenv shell zig build test -Dtest-filter="name"
-  # Equivalent runtime-filter form:
-  devenv shell zig build test -- --test-filter "name"
-  ```
-- Graphics/runtime verification is separate:
-  ```bash
-  devenv shell zig build test-integration -Dskip-present=true
-  devenv shell zig build test-robustness
-  ```
-- `-Dskip-present=true` only suppresses presentation; SDL/Vulkan initialization still needs a display/compositor and driver. Use the repo skills `headless-crash-test`, `headless-screenshot`, `headless-benchmark`, or `headless-graphics-verification`, and always bound game/graphics commands with a timeout.
-- For deterministic startup checks, combine `-Dskip-present`, `-Dauto-world=<normal|overworld|overworld-v2|flat|test>`, and `-Dstartup-diagnostic-seconds=N`. `-Dchunk-debug-mode` disables water, caves, and decorations; selectively restore `water,watergen,waterrender,caves,decorations` with `-Dchunk-debug-enable=`.
+Use the checked-in Rust toolchain and Cargo.lock through devenv. Run from
+the workspace root. Keep builds and tests local when requested.
+
+```sh
+devenv shell -- cargo build --locked
+devenv shell -- cargo build --locked --release
+devenv shell -- cargo fmt --all
+devenv shell -- cargo fmt --all -- --check
+devenv shell --profile unit -- cargo xtask check --all-features
+devenv shell --profile unit -- cargo test --locked -p zc-game movement
+```
+
+- `cargo xtask check` inspects dependencies, formatting, Clippy, tests and
+  deterministic fuzz cases. Full workspace tests include shader compilation,
+  SPIR-V validation, size budgets and shadow layout checks. Use
+  `--cpu-only` for simulation and tools or `--release` for optimized tests.
+- Use `cargo xtask doctor --rmlui` for toolchain and native library checks.
+  To build both menu frontends use `cargo build --locked --features rmlui`.
+  Choose the retained UI with the runtime switch `--ui rmlui`.
+- Use the repository skills `headless-crash-test`, `headless-screenshot`,
+  `headless-benchmark` and `headless-graphics-verification` as appropriate.
+  Bound all game and graphics processes with a timeout. Offscreen Vulkan
+  needs a driver. Actual presentation tests use an isolated Weston session.
+- For startup diagnostics use `--skip-present --defaults --data-dir <tmp>
+  --auto-world normal --startup-diagnostic-seconds 10`. Other worlds are
+  `overworld-v2`, `flat` and `test`. `--chunk-debug-mode` disables water, caves
+  and decorations. Use `--chunk-debug-enable watergen,waterrender,caves,decorations`
+  to restore selected parts.
+
+## Local verification
+
+```sh
+timeout 1200s devenv shell --profile graphics -- cargo xtask graphics all --rmlui
+timeout 600s devenv shell --profile graphics -- cargo xtask graphics dpi --rmlui
+timeout 600s devenv shell --profile graphics -- cargo xtask replay --validation
+timeout 600s devenv shell --profile unit -- cargo xtask soak --rounds 12
+```
+
+- Match verification to the change. For rendering, shader, runtime and
+  platform work, run formatting, the broad suite, a release build and the
+  relevant graphics checks. Verify shader changes using the lighting scenes.
+- Run `cargo xtask graphics integration` for the GPU tests and two-process
+  save replay. The `robustness`, `smoke`, `ui`, `actors`, `weather` and `presentation`
+  suites can also be run separately. Keep test data in temporary directories.
+- Install the pre-push hook with `./scripts/setup-hooks.sh`. It runs
+  `cargo xtask check --all-features`. It omits GPU and optimized tests.
+- See [local commands](docs/commands.md) for launch options and migration
+  details and [Rust CI](docs/ci-test-guardrails.md) for hosted checks.
 
 ## Benchmarks and generated artifacts
 
-- The benchmark harness is a separate build step; do not pass benchmark presets to ordinary `run` and assume benchmarking is active:
-  ```bash
-  devenv shell zig build benchmark -Doptimize=ReleaseFast \
-    -Dbenchmark-preset=low -Dbenchmark-scenario=traversal \
-    -Dbenchmark-duration=60 -Dbenchmark-output=zig-out/benchmark-low.json
-  ```
-  Scenarios are `stationary`, `traversal`, `rapid-turn`, and `teleport-eviction`. Prefer the `headless-benchmark` skill for bounded runs.
-- Focused CPU-only tools: `devenv shell zig build worldgen-report` and `devenv shell zig build worldgen-climate-snapshot`. Pass climate snapshot arguments after `--`, e.g. `devenv shell zig build worldgen-climate-snapshot -- --seed 42 ...`.
-- Building/tests compile GLSL and write tracked `*.spv` files beside sources in `assets/shaders/vulkan/`. After intentional shader-size changes, run `./scripts/update_spirv_baseline.sh`; `docs/shaders/spirv-sizes.json` and shadow runtime SPIR-V parity are test-enforced.
-- New/changed textures go through `./scripts/process_textures.sh <pack> 512`; preserve licensing/attribution for placeholder assets.
+```sh
+timeout 600s devenv shell --profile graphics -- cargo xtask benchmark \
+  --preset low --scenario traversal --duration 60 --evidence \
+  --output benchmark-results/low.json
+devenv shell -- cargo xtask worldgen report
+devenv shell -- cargo xtask worldgen climate --seed 42
+```
+
+- Keep benchmarking separate from normal play. The release harness uses
+  stationary, traversal, rapid-turn and teleport-eviction. Run one at a
+  time on a quiet machine with matched settings and full GPU coverage.
+  Keep SLO failures and logs separate from accepted measurements.
+- Compiled shaders live in Cargo's build output. Review any intentional
+  size change, run `cargo xtask shaders update` and verify with
+  `cargo xtask shaders check`. Keep GPU layouts and the four-cascade
+  shadow block consistent across Rust and GLSL.
+- Process texture sources with `cargo xtask assets process <pack> 512`,
+  then `cargo xtask assets check --all --include-untracked`. Keep attribution.
+  The placeholder packs and resulting development package are for local use.
 
 ## Architecture boundaries
 
-- `src/main.zig` and `src/game/app.zig` wire the executable. Reusable session/player/settings/benchmark logic belongs in `modules/game-core`; screens belong in `modules/game-ui`.
-- `engine-rhi` owns rendering contracts and opaque handles; `engine-graphics` owns the Vulkan backend, render passes, resources, and pipelines. Vulkan is currently the only backend, so interface changes usually require both the RHI vtable/contracts and Vulkan implementation.
-- `world-core` owns shared block/chunk/coordinate types; world generation is split across `world-worldgen-*` packages; `world-meshing` owns chunk mesh/storage; `world-runtime` coordinates streaming, lighting, GPU meshing, mutation, and rendering; `world-persistence` owns saves/regions.
-- Never call RHI/SDL from worker jobs. Pin chunks while background jobs hold them and synchronize shared mesh/chunk state with the project mutex abstraction.
-- Convert global coordinates with `worldToChunk`/`worldToLocal` from `world-core`; chunk coordinates are floor-divided, so ad-hoc truncating division is wrong for negative positions.
-- GPU-shared structs and shader blocks are ABI contracts. Use explicit layouts (`extern`/packed as appropriate), assert sizes/offsets, and update CPU, GLSL, descriptors, and backend bindings together.
+- `apps/zigcraft` constructs the native host and owns startup and shutdown.
+  Gameplay rules, player physics, actors and inventory live in `zc-game`.
+  The client owns menu flow, preferences, world view extraction and input
+  routing. Platform code owns SDL, audio and crash diagnostics.
+- `zc-environment` separates time, weather, atmosphere and cloud geometry.
+  Simulation advances on fixed ticks. Rendering consumes snapshots.
+- `zc-voxel` owns IDs, light, chunks and spatial queries. Use
+  `BlockPos::chunk`, `BlockPos::local` or `ChunkPos::from_world` for floor
+  division at negative coordinates. Preserve generator IDs in saves.
+- `zc-worldgen` owns generators and reports. `zc-world` manages residency,
+  light propagation, edits and streaming. `zc-meshing` emits CPU geometry.
+  `zc-world-store` owns catalog, metadata, region codecs and the writer.
+  Flush before switching sessions. Validate changes on copies of saves.
+- Workers hold immutable snapshots with revisions. Drop stale results on
+  edits or eviction. Keep all device and SDL calls on the owning thread.
+  Use `cargo xtask check --boundaries` to verify crate dependencies.
 
 ## Graphics hazards
 
-- Dedicated transfer queues cannot upload exclusive graphics buffers safely with semaphore synchronization alone; queue-family release/acquire ownership transfers are required. Until implemented, keep these uploads on the graphics family.
-- A descriptor set update affects all previously recorded commands that bind that set when execution happens. Terrain/water or direct/indirect streams that need different buffers require immutable/per-layer descriptor sets, not sequential updates to one set.
-
-## Verification and CI
-
-- Match verification to the change, but graphics/RHI/shader/runtime work normally requires: format check, `zig build test`, ReleaseFast build, integration/robustness as relevant, and the appropriate headless graphics skill. CI additionally runs Debug and ReleaseSafe tests and Lavapipe/Weston integration smoke tests.
-- Install the repo pre-push hook with `./scripts/setup-hooks.sh`, but do not treat it as CI parity: it formats only `src/` and omits ReleaseSafe and graphics jobs.
+- `zc-render-api` defines typed frame and resource contracts.
+  `zc-renderer` owns visibility, camera history, pass planning and resource
+  generations. `zc-vulkan` owns the backend and all native handles.
+- Use explicit GPU layouts, assert sizes and offsets, and update GLSL,
+  descriptors and host bindings together. Keep unsafe native operations
+  isolated and explain their invariants.
+- Keep uploads on the graphics queue family. A dedicated transfer family
+  requires explicit release and acquire barriers for exclusive buffers.
+- Never update a descriptor set to switch streams already recorded in a
+  command buffer. Use immutable per-stream sets and retire resources after
+  their final submission completes.
 
 ## Git workflow
 

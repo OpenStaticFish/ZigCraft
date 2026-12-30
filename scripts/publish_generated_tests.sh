@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Publish only the validated index on a fresh pinned checkout; execute no Zig.
+# Publish only the validated index on a fresh pinned checkout; never execute the proposed tests here.
 set -euo pipefail
 
 branch="feature/opencode-test-writer-$GITHUB_RUN_ID"
@@ -33,8 +33,8 @@ fi
     cat <<EOF
 
 ## Verification
-- Formatting, a focused test, and the full CPU unit suite passed against \`$GITHUB_SHA\`. All proposed tests were discovered.
-- Only test files changed. Integration tests require a display and Vulkan driver and were not run in the CPU validation container.
+- Formatting, the focused Cargo target and all-feature workspace tests passed against \`$GITHUB_SHA\`. All proposed tests were discovered.
+- The change adds one Rust integration test file. The opt-in Vulkan and presentation suites were skipped in the offline container.
 - [Validation job]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)
 EOF
 } > "$RUNNER_TEMP/test-pr-body.md"

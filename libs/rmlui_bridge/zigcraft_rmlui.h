@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Stable C ABI for the RmlUi 6.2 integration. This header intentionally does
-// not expose RmlUi C++ types so it can be imported directly from Zig.
+// not expose RmlUi C++ types. The Rust runtime owns all client handles.
 #ifndef ZIGCRAFT_RMLUI_H
 #define ZIGCRAFT_RMLUI_H
 
@@ -67,6 +67,7 @@ void zigcraft_rmlui_set_sdl_window(ZigCraftRmlUi *rmlui, SDL_Window *window);
 ZigCraftRmlUiContext *zigcraft_rmlui_context_create(ZigCraftRmlUi *rmlui, const char *name, int width, int height);
 void zigcraft_rmlui_context_destroy(ZigCraftRmlUi *rmlui, ZigCraftRmlUiContext *context);
 void zigcraft_rmlui_context_resize(ZigCraftRmlUiContext *context, int width, int height);
+void zigcraft_rmlui_context_scale(ZigCraftRmlUiContext *context, float pixels_per_dp);
 bool zigcraft_rmlui_context_update(ZigCraftRmlUiContext *context);
 bool zigcraft_rmlui_context_render(ZigCraftRmlUiContext *context);
 
