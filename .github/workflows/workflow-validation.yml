@@ -107,7 +107,7 @@ jobs:
         run: python3 scripts/test_opencode_discussion_markdown.py
 
       - name: Test review binding to a Build head
-        run: bash scripts/test_review_binding.sh
+        run: bash scripts/test_opencode_review_binding.sh
 
       - name: Test CI routing
         run: |

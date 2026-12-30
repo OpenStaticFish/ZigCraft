@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Exercise the trusted review entry point without submitting real statuses.
+# Exercise the trusted OpenCode review entry point without submitting real statuses.
 set -euo pipefail
 fixture=$(mktemp -d)
 trap 'rm -rf -- "$fixture"' EXIT
