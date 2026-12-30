@@ -38,7 +38,7 @@ jobs:
     if: needs.changes.outputs.fmt == 'true'
     permissions:
       contents: read
-    runs-on: ubuntu-24.04
+    runs-on: celesto-small
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -57,7 +57,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    runs-on: ubuntu-24.04
+    runs-on: celesto-memory
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -104,7 +104,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    runs-on: ubuntu-24.04
+    runs-on: celesto-memory
     timeout-minutes: 30
     needs: [changes, build]
     strategy:
@@ -130,7 +130,7 @@ jobs:
           name: Unit Test (${{ matrix.optimize }})
           timeout: 25m
           log-file: unit-test-${{ matrix.optimize }}.log
-          command: devenv shell --profile unit -- zig build -Doptimize=${{ matrix.optimize }} test
+          command: devenv shell --profile unit -- zig build -j2 -Doptimize=${{ matrix.optimize }} test
 
       - name: Upload unit test log
         if: failure()
@@ -146,7 +146,7 @@ jobs:
     if: needs.changes.outputs.shaders == 'true'
     permissions:
       contents: read
-    runs-on: ubuntu-24.04
+    runs-on: celesto-small
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -184,7 +184,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    runs-on: ubuntu-24.04
+    runs-on: celesto-memory
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -199,6 +199,13 @@ jobs:
         with:
           cache-key-prefix: zig-ci-graphics
 
+      - name: Ensure jq is available for Lavapipe setup
+        run: |
+          if ! command -v jq >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends jq
+          fi
+
       - name: Start headless Wayland compositor
         uses: ./.github/actions/start-weston
 
@@ -211,7 +218,7 @@ jobs:
           name: Integration Test
           timeout: 25m
           log-file: integration-test.log
-          command: devenv shell --profile graphics -- zig build test-integration -Dskip-present=true
+          command: devenv shell --profile graphics -- zig build -j2 test-integration -Dskip-present=true
         env:
           VK_LAYER_ENABLES: VK_VALIDATION_FEATURE_ENABLE_BEST_PRACTICES_EXT,VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT
 
@@ -221,7 +228,7 @@ jobs:
           name: Presentation Test
           timeout: 5m
           log-file: presentation-test.log
-          command: devenv shell --profile graphics -- zig build test-integration
+          command: devenv shell --profile graphics -- zig build -j2 test-integration
         env:
           VK_LAYER_ENABLES: VK_VALIDATION_FEATURE_ENABLE_BEST_PRACTICES_EXT,VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT
 
@@ -231,7 +238,7 @@ jobs:
           name: World Smoke Test
           timeout: 15m
           log-file: world-smoke-test.log
-          command: devenv shell --profile graphics -- zig build run -Dsmoke-test=true -Dskip-present=true
+          command: devenv shell --profile graphics -- zig build -j2 run -Dsmoke-test=true -Dskip-present=true
         env:
           XDG_RUNTIME_DIR: /tmp/runtime-runner
           WAYLAND_DISPLAY: headless
@@ -241,9 +248,15 @@ jobs:
       - name: Fail on Vulkan validation log errors
         run: |
           set -euo pipefail
-          if rg -n -e 'Vulkan validation error|Validation Error:|VUID-' integration-test.log presentation-test.log world-smoke-test.log; then
+          if grep -En 'Vulkan validation error|Validation Error:|VUID-' integration-test.log presentation-test.log world-smoke-test.log; then
             echo "Vulkan validation errors were found in integration logs." >&2
             exit 1
+          else
+            status=$?
+            if [[ $status -ne 1 ]]; then
+              echo "Could not scan Vulkan integration logs." >&2
+              exit "$status"
+            fi
           fi
           echo "No Vulkan validation errors found in integration logs."
 

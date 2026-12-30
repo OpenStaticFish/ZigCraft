@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   prose-and-config:
-    runs-on: ubuntu-latest
+    runs-on: celesto-small
     permissions:
       contents: read
     steps:

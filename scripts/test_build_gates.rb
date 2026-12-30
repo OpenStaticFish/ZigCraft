@@ -1,6 +1,7 @@
 # Exercise the required jobs' actual shell steps and needs bindings without
 # starting any of the compilers or graphics runners they depend on.
 require "yaml"
+require "tmpdir"
 
 jobs = YAML.safe_load_file(".github/workflows/build.yml", aliases: true).fetch("jobs")
 router = YAML.safe_load_file(".github/workflows/ci-changes.yml", aliases: true)
@@ -68,3 +69,25 @@ routes.each do |route, selected|
   end
 end
 puts "Required gates passed docs, game, shader-only and graphics-only fixtures."
+
+scan = jobs.fetch("integration-test").fetch("steps").find do |step|
+  step["name"] == "Fail on Vulkan validation log errors"
+end.fetch("run")
+Dir.mktmpdir do |dir|
+  logs = %w[integration-test.log presentation-test.log world-smoke-test.log]
+  logs.each { |name| File.write(File.join(dir, name), "ok\n") }
+  check = lambda do |scenario, expected, script = scan|
+    system("bash", "-e", "-c", script, chdir: dir, out: File::NULL, err: File::NULL)
+    abort "Unexpected Vulkan scan result: #{scenario}" unless $?.exitstatus == expected
+  end
+  check.call("clean", 0)
+  check.call("scanner failure", 2, "grep() { return 2; }\n#{scan}")
+  logs.each do |name|
+    path = File.join(dir, name)
+    File.write(path, "VUID-test\n")
+    check.call("validation error in #{name}", 1)
+    File.unlink(path)
+    check.call("missing #{name}", 2)
+    File.write(path, "ok\n")
+  end
+end

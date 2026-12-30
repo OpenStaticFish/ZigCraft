@@ -413,7 +413,11 @@ in
   tasks."zigcraft:build".exec = ''
     set -euo pipefail
     out="''${1:-$PWD/dist}"
-    zig build -Doptimize=Debug -Dtarget=x86_64-linux-gnu --prefix "$out"
+    jobs=()
+    if [[ "''${GITHUB_ACTIONS:-}" == true ]]; then
+      jobs=(-j2)
+    fi
+    zig build "''${jobs[@]}" -Doptimize=Debug -Dtarget=x86_64-linux-gnu --prefix "$out"
     # patchelf bakes the nixpkgs runtime rpath so the binary runs outside a
     # devenv shell. Best-effort: zig emits PIE binaries whose program headers
     # patchelf occasionally cannot rewrite (assertion in

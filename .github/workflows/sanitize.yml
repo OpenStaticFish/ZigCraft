@@ -14,7 +14,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    runs-on: ubuntu-24.04
+    runs-on: celesto-memory
     timeout-minutes: 40
     strategy:
       fail-fast: false
@@ -37,7 +37,7 @@ jobs:
           name: Sanitizer Unit Test (${{ matrix.optimize }})
           timeout: 35m
           log-file: sanitize-${{ matrix.optimize }}.log
-          command: devenv shell --profile unit -- zig build -Dsanitize=address -Doptimize=${{ matrix.optimize }} test
+          command: devenv shell --profile unit -- zig build -j2 -Dsanitize=address -Doptimize=${{ matrix.optimize }} test
 
       - name: Upload sanitizer log
         if: failure()
