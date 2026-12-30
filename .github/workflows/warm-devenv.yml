@@ -1,6 +1,10 @@
 name: Prebuild CI environment
 on:
   workflow_dispatch:
+  pull_request:
+    branches: [dev]
+    paths:
+      - .github/workflows/warm-devenv.yml
   push:
     branches: [dev]
     paths:
@@ -18,10 +22,12 @@ permissions:
 
 jobs:
   warm:
-    if: github.ref == 'refs/heads/dev'
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/dev'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    concurrency: warm-devenv-linux
+    concurrency:
+      group: warm-devenv-linux-${{ github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -29,7 +35,7 @@ jobs:
       - uses: ./.github/actions/setup-devenv
         with:
           game-shell: "true"
-          publish-environment: "true"
+          publish-environment: ${{ github.ref == 'refs/heads/dev' && github.event_name != 'pull_request' }}
       - name: Realize all CI shell dependencies before saving the store
         run: |
           for profile in unit graphics coverage; do
