@@ -72,9 +72,13 @@ jobs:
       - name: Compile the release game and check native dependencies
         run: |
           devenv shell --profile unit -- cargo build --locked --release --timings -p craftination
-          readelf -p .comment target/release/craftination >> "$GITHUB_STEP_SUMMARY"
-          python3 .github/actions/setup-rust/timings.py >> "$GITHUB_STEP_SUMMARY"
           devenv shell --profile unit -- cargo xtask doctor --binary target/release/craftination
+
+      - name: Summarize Cargo timings and linker
+        continue-on-error: true
+        run: |
+          python3 .github/actions/setup-rust/timings.py >> "$GITHUB_STEP_SUMMARY"
+          readelf -p .comment target/release/craftination >> "$GITHUB_STEP_SUMMARY"
 
       - name: Report compiler cache performance
         if: always() && env.RUSTC_WRAPPER != ''
@@ -83,6 +87,7 @@ jobs:
 
       - name: Upload Cargo timing report
         if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
           name: cargo-release-timings
