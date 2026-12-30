@@ -48,13 +48,16 @@ The [affected job](../scripts/ci_affected.py) reads locked Cargo metadata
 and follows workspace path dependencies backwards from each changed source
 package. It includes indirect consumers and optional, target-specific,
 build and dev dependencies. When that graph reaches `craftination`, the
-job also checks the game without default features. World generation source
-changes run the full `cargo xtask fuzz --suite generation` corpus.
+job checks both the shipping defaults and the no-default-features build.
+World generation source changes run the full
+`cargo xtask fuzz --suite generation` corpus.
 
 Integration tests add only their own package. For each selected `tests/`
-directory, the job checks the compiler's dependency files for the current
-test binaries. A Rust file that no integration test includes fails the job.
-Cargo still builds any dependencies needed by the selected targets.
+directory, Rust files must be Cargo test targets or modules reachable from
+one. Nested files must appear in both the test binary's compiler inputs
+and the module tree followed by rustfmt. Use `mod` or `#[path]` for helper
+modules and a non-Rust extension for data fixtures. This checks file
+discovery, not whether individual tests are ignored or conditional.
 
 One runner reuses the debug compiler cache, checks formatting and runs
 all-feature Clippy and debug tests for the selected packages. The `build`

@@ -1,8 +1,11 @@
+import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-from ci_affected import affected_packages, verify_test_sources
+from ci_affected import affected_packages
 from ci_changes import plan
 
 
@@ -125,23 +128,39 @@ class AffectedPackageTests(unittest.TestCase):
     def test_integration_tests_stay_with_their_owner(self):
         self.assertEqual(affected_packages(self.metadata, ["crates/worldgen/tests"]), ["generator"])
 
-    def test_only_modules_in_current_test_targets_count(self):
-        with tempfile.TemporaryDirectory() as directory:
+    def test_integration_test_must_be_a_target_or_a_module_not_data(self):
+        runner = Path(__file__).resolve().with_name("ci_affected.py")
+        # Keep the fixture under the pinned Rust toolchain but outside the
+        # parent Cargo workspace, with no registry or network dependencies.
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
             workspace = Path(directory)
-            root = "crates/voxel/tests"
-            tests = workspace / root
+            crate = workspace / "crates/voxel"
+            tests = crate / "tests"
             (tests / "regressions").mkdir(parents=True)
-            (tests / "registry.rs").touch()
-            (tests / "regressions/coords.rs").touch()
-            target = dict(reason="compiler-artifact", target=dict(kind=["test"]),
-                          executable=str(workspace / "registry-123"))
-            dep_info = workspace / "registry-123.d"
-            dep_info.write_text(f"{root}/registry.rs:\n")
-            (workspace / "stale.d").write_text(f"{root}/regressions/coords.rs:\n")
-            with self.assertRaisesRegex(ValueError, "regressions/coords.rs"):
-                verify_test_sources(workspace, [root], [target])
-            dep_info.write_text(f"{root}/registry.rs:\n{root}/regressions/coords.rs:\n")
-            verify_test_sources(workspace, [root], [target])
+            (workspace / "Cargo.toml").write_text('[workspace]\nmembers = ["crates/voxel"]\nresolver = "3"\n')
+            (crate / "Cargo.toml").write_text('[package]\nname = "fixture"\nversion = "0.1.0"\nedition = "2024"\n')
+            (tests / "regressions/coords.rs").write_text("#[test]\nfn coords() {}\n")
+            harness = tests / "registry.rs"
+            harness.write_text("#[test]\nfn registry() {}\n")
+            env = dict(os.environ, CARGO_NET_OFFLINE="true", CARGO_TARGET_DIR=str(workspace / "target"),
+                       AFFECTED_ROOTS='["crates/voxel/tests"]')
+            env.pop("GITHUB_STEP_SUMMARY", None)
+            subprocess.run(["cargo", "generate-lockfile"], cwd=workspace, env=env, check=True)
+
+            def run(source):
+                harness.write_text(source)
+                return subprocess.run([sys.executable, runner], cwd=workspace, env=env,
+                                      text=True, capture_output=True, timeout=60)
+
+            passed = run('#[path = "regressions/coords.rs"]\nmod coords;\n')
+            self.assertEqual(passed.returncode, 0, passed.stderr)
+            self.assertIn("coords::coords ... ok", passed.stdout)
+            for source in ('const _: &str = include_str!("regressions/coords.rs");\n',
+                           '#[test]\nfn registry() {}\n'):
+                failed = run(source)
+                self.assertNotEqual(failed.returncode, 0)
+                self.assertIn("Expected integration test targets or Rust modules", failed.stderr)
+                self.assertIn("regressions/coords.rs", failed.stderr)
 
     def test_transitive_consumers_even_when_intermediate_tests_changed(self):
         roots = ["crates/worldgen/src", "crates/world/tests", "crates/voxel/tests"]

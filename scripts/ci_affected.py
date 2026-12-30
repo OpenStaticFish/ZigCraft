@@ -51,7 +51,7 @@ def affected_packages(metadata, roots):
 def verify_test_sources(workspace, roots, artifacts):
     """Reject orphaned Rust files, including modules below a test harness."""
     missing = {
-        source.relative_to(workspace)
+        source
         for root in roots
         for source in (workspace / root).rglob("*.rs")
         if source.is_file()
@@ -60,17 +60,32 @@ def verify_test_sources(workspace, roots, artifacts):
         if (artifact["reason"] != "compiler-artifact" or
                 artifact["target"]["kind"] != ["test"] or not artifact["executable"]):
             continue
-        # Read only this Cargo invocation's executables, not stale targets.
-        # rustc emits one empty Make rule per input, including nested modules.
+        target = artifact["target"]
+        entry = Path(target["src_path"])
+        missing.discard(entry)
+        if not missing:
+            break
+        # rustc emits one empty Make rule per input, including data files.
+        # Only inspect dependency files for this invocation's test binaries.
         dep_info = Path(artifact["executable"]).with_suffix(".d")
+        inputs = set()
         for line in dep_info.read_text().splitlines():
             if line.endswith(".rs:"):
-                source = Path(os.path.normpath(line[:-1].replace("\\ ", " ")))
-                if source.is_relative_to(workspace):
-                    source = source.relative_to(workspace)
-                missing.discard(source)
+                inputs.add(workspace / os.path.normpath(line[:-1].replace("\\ ", " ")))
+        if missing.isdisjoint(inputs):
+            continue
+        # The pinned rustfmt follows mod declarations, not include_str! or
+        # include_bytes!. Require both kinds of evidence for the same harness.
+        listing = subprocess.check_output(
+            ["rustfmt", "--edition", target["edition"], "--check", "--verbose", entry],
+            text=True,
+        )
+        modules = {Path(line.removeprefix("Formatting ")) for line in listing.splitlines()
+                   if line.startswith("Formatting ")}
+        missing.difference_update(inputs & modules)
     if missing:
-        raise ValueError(f"No integration test compiled these sources: {sorted(map(str, missing))}")
+        paths = sorted(str(source.relative_to(workspace)) for source in missing)
+        raise ValueError(f"Expected integration test targets or Rust modules: {paths}")
 
 
 def main():
@@ -89,8 +104,9 @@ def main():
         flags.extend(["--package", name])
     subprocess.run(["cargo", "fmt", "--all", "--", "--check"], check=True)
     if "craftination" in selected:
-        subprocess.run(["cargo", "check", "--locked", "-p", "craftination",
-                        "--no-default-features"], check=True)
+        check = ["cargo", "check", "--locked", "-p", "craftination"]
+        subprocess.run(check, check=True)
+        subprocess.run([*check, "--no-default-features"], check=True)
     subprocess.run(["cargo", "clippy", *flags, "--all-targets", "--", "-D", "warnings"], check=True)
     test_roots = TEST_ROOTS.intersection(roots)
     if test_roots:

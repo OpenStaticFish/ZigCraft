@@ -103,7 +103,7 @@ jobs:
 
       - name: Test CI routing
         run: |
-          python3 scripts/test_ci_changes.py
+          devenv shell --profile unit -- python3 scripts/test_ci_changes.py
           ruby scripts/test_ci_diff.rb
 
       - name: Check generated Cargo integration test proposals
