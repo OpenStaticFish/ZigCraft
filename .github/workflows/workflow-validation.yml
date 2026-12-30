@@ -40,7 +40,7 @@ concurrency:
 
 jobs:
   actionlint:
-    runs-on: ubuntu-latest
+    runs-on: celesto-micro
     permissions:
       contents: read
     steps:
@@ -52,7 +52,7 @@ jobs:
           fail_level: error
 
   yaml-parse:
-    runs-on: ubuntu-latest
+    runs-on: celesto-small
     permissions:
       contents: read
     steps:

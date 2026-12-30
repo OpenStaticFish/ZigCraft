@@ -1,2 +1,2 @@
 self-hosted-runner:
-  labels: []
+  labels: [celesto-micro, celesto-small, celesto-memory]

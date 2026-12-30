@@ -18,7 +18,7 @@ concurrency:
 jobs:
   label-pr:
     if: github.event_name == 'pull_request_target'
-    runs-on: ubuntu-latest
+    runs-on: celesto-micro
     steps:
       - name: Label PR
         uses: actions/labeler@v6
@@ -29,7 +29,7 @@ jobs:
 
   label-issue:
     if: github.event_name == 'issues'
-    runs-on: ubuntu-latest
+    runs-on: celesto-micro
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6

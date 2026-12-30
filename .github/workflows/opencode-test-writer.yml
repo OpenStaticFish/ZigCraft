@@ -33,7 +33,7 @@ jobs:
   validate:
     needs: write
     if: needs.write.outputs.tests-artifact != ''
-    runs-on: ubuntu-24.04
+    runs-on: celesto-memory
     timeout-minutes: 65
     permissions:
       contents: read
@@ -60,7 +60,7 @@ jobs:
   publish:
     needs: [write, validate]
     if: needs.validate.outputs.tree != '' && vars.OPENCODE_TEST_WRITER_ENABLED == 'true'
-    runs-on: ubuntu-latest
+    runs-on: celesto-micro
     timeout-minutes: 5
     permissions:
       contents: read
