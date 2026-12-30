@@ -124,8 +124,12 @@ fn run(cmd: &mut Command) -> Result<()> {
 }
 
 fn offscreen(app: &Path, root: &Path, validate: bool) -> Command {
+    offscreen_with_timeout(app, root, validate, "180s")
+}
+
+fn offscreen_with_timeout(app: &Path, root: &Path, validate: bool, timeout: &str) -> Command {
     let mut cmd = Command::new("timeout");
-    cmd.args(["-k", "10s", "180s"])
+    cmd.args(["-k", "10s", timeout])
         .arg(app)
         .args(["--skip-present", "--defaults", "--data-dir"])
         .arg(root)

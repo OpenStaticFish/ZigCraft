@@ -36,6 +36,35 @@ fn preview_camera(play: &mut Play) {
     play.game.environment.clock.set(0.375);
 }
 
+struct FrameClock {
+    start: Instant,
+    last: Instant,
+    replay_frame: Option<u64>,
+}
+
+impl FrameClock {
+    fn new(start: Instant, replay: bool) -> Self {
+        Self {
+            start,
+            last: start,
+            replay_frame: replay.then_some(0),
+        }
+    }
+
+    fn tick(&mut self, now: Instant) -> (f64, f64) {
+        // Replay sends press and release on separate frames. Give UI gestures
+        // the same clock as simulation, including frames spent waiting.
+        if let Some(frame) = &mut self.replay_frame {
+            let elapsed = *frame as f64 * zc_game::TICK;
+            *frame += 1;
+            return (zc_game::TICK, elapsed);
+        }
+        let dt = now.duration_since(self.last).as_secs_f64();
+        self.last = now;
+        (dt, now.duration_since(self.start).as_secs_f64())
+    }
+}
+
 struct Session<'a> {
     args: &'a Options,
     host: &'a mut Host,
@@ -253,7 +282,6 @@ impl Session<'_> {
         self.stream(usize::MAX)?;
         self.set_volumes();
         let start = Instant::now();
-        let mut last = start;
         let mut frames = 0;
         let mut next_diagnostic = 0.;
         let mut recording = args
@@ -261,6 +289,7 @@ impl Session<'_> {
             .as_deref()
             .map(|path| crate::ui_replay::Recording::read(path, &args.replay_output))
             .transpose()?;
+        let mut clock = FrameClock::new(start, recording.is_some());
         let limit = args.frames.or_else(|| args.smoke_test.then_some(120));
         let mut ready = None;
         let mut last_rendered = start;
@@ -302,13 +331,13 @@ impl Session<'_> {
                 {
                     break;
                 }
-                last = Instant::now();
+                clock.last = Instant::now();
                 continue;
             }
             if let Some((w, hgt)) = h.platform.size() {
                 if w == 0 || hgt == 0 || h.platform.input.minimized {
                     std::thread::sleep(Duration::from_millis(16));
-                    last = Instant::now();
+                    clock.last = Instant::now();
                     continue;
                 }
                 if [w, hgt] != h.renderer.extent() {
@@ -324,13 +353,7 @@ impl Session<'_> {
             } else {
                 None
             };
-            let dt = if recording.is_some() {
-                zc_game::TICK
-            } else {
-                now.duration_since(last).as_secs_f64()
-            };
-            let elapsed = now.duration_since(start).as_secs_f64();
-            last = now;
+            let (dt, elapsed) = clock.tick(now);
             self.update(dt, freeze)?;
             loading = loading && !self.preview && self.play.world.terrain_pending();
             let h = &mut self.host;
@@ -419,7 +442,7 @@ impl Session<'_> {
                 }
                 if before != self.ui.menu.screen {
                     tracing::debug!(screen=?self.ui.menu.screen,"screen changed");
-                    last = Instant::now();
+                    clock.last = Instant::now();
                     break;
                 }
             }
@@ -448,5 +471,24 @@ impl Session<'_> {
             elapsed=?start.elapsed(),world=?self.play.world.stats(),"session ended"
         );
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slow_rendering_only_lengthens_live_clicks() {
+        let start = Instant::now();
+        let press = start + Duration::from_secs(2);
+        let release = press + Duration::from_secs(3);
+        let mut replay = FrameClock::new(start, true);
+        assert_eq!(replay.tick(press), (zc_game::TICK, 0.));
+        assert_eq!(replay.tick(release), (zc_game::TICK, zc_game::TICK));
+
+        let mut live = FrameClock::new(start, false);
+        assert_eq!(live.tick(press), (2., 2.));
+        assert_eq!(live.tick(release), (3., 5.));
     }
 }

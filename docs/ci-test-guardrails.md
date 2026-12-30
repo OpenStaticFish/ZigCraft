@@ -74,7 +74,8 @@ available screenshots and crash diagnostics.
 
 ```sh
 devenv shell --profile unit -- cargo xtask shaders check
-timeout 3600s devenv shell --profile graphics -- cargo xtask graphics all --rmlui --compositor pixman
+timeout 3600s devenv shell --profile graphics -- bash -c \
+  'VK_DRIVER_FILES="$ZIGCRAFT_LAVAPIPE_ICD" cargo xtask graphics all --rmlui --compositor pixman'
 ```
 
 Graphics, benchmarking and profiling share the

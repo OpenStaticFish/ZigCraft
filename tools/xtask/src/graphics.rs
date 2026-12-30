@@ -314,7 +314,8 @@ impl Args {
                 fs::write(&recording, serde_json::to_vec(&data)?)?;
                 output = self.output.join(format!("{name}-{height}"));
             }
-            let mut cmd = super::offscreen(app, root, true);
+            // Allow startup and shutdown around the five-minute UI replay limit.
+            let mut cmd = super::offscreen_with_timeout(app, root, true, "360s");
             super::run(
                 isolate(&mut cmd)
                     .args(["--preset", "medium", "--render-distance", "5"])

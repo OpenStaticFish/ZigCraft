@@ -82,9 +82,14 @@ cargo xtask graphics dpi --rmlui --output screenshots/dpi
 cargo xtask graphics dpi --no-default-features --output screenshots/basic-dpi
 ```
 
-The recordings use temporary game data. They cover the world library,
-creating a world, settings, opening inventory and map, pause and returning to
-the title. Both [egui](../tests/replays/menu.json) and
+The recordings use temporary game data. Each replay frame, including a
+wait, advances the simulation and UI clock by 1/60 second. By default a
+click presses and releases on consecutive frames, so a slow software
+renderer cannot turn it into a long press. Each recording has a separate
+five-minute wall-clock limit.
+
+The recordings cover the world library, world creation, settings, inventory,
+the map, pausing and returning to the title. Both [egui](../tests/replays/menu.json) and
 [RmlUi](../tests/replays/menu-rmlui.json) rename the selected world, reopen
 it with the original seed, cancel deletion and finally confirm removal.
 The recordings check the selected name, open dialog and entry count at

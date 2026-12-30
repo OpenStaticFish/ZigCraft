@@ -150,9 +150,11 @@ impl Recording {
         frame: &mut InputFrame,
     ) -> Result<Option<PathBuf>> {
         let index = self.index + 1;
+        // The full menu journey takes over 200 frames on a software GPU.
+        // Keep this wall-clock limit independent of the simulated UI time.
         ensure!(
-            self.start.elapsed() < Duration::from_secs(120),
-            "UI replay exceeded two minutes on frame {index}"
+            self.start.elapsed() < Duration::from_secs(300),
+            "UI replay exceeded five minutes on step {index}"
         );
         // Ignore ambient mouse and controller state when using a real window.
         frame.begin();
