@@ -199,6 +199,13 @@ jobs:
         with:
           cache-key-prefix: zig-ci-graphics
 
+      - name: Ensure jq is available for Lavapipe setup
+        run: |
+          if ! command -v jq >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends jq
+          fi
+
       - name: Start headless Wayland compositor
         uses: ./.github/actions/start-weston
 
