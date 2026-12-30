@@ -47,7 +47,13 @@ engine source, build input or replay, for example, restores broad checks.
 The [affected job](../scripts/ci_affected.py) reads locked Cargo metadata
 and follows workspace path dependencies backwards from each changed source
 package. It includes indirect consumers and optional, target-specific,
-build and dev dependencies. Integration tests add only their own package.
+build and dev dependencies. When that graph reaches `craftination`, the
+job also checks the game without default features. World generation source
+changes run the full `cargo xtask fuzz --suite generation` corpus.
+
+Integration tests add only their own package. For each selected `tests/`
+directory, the job checks the compiler's dependency files for the current
+test binaries. A Rust file that no integration test includes fails the job.
 Cargo still builds any dependencies needed by the selected targets.
 
 One runner reuses the debug compiler cache, checks formatting and runs

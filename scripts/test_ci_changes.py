@@ -1,6 +1,8 @@
+import tempfile
 import unittest
+from pathlib import Path
 
-from ci_affected import affected_packages
+from ci_affected import affected_packages, verify_test_sources
 from ci_changes import plan
 
 
@@ -122,6 +124,24 @@ class AffectedPackageTests(unittest.TestCase):
 
     def test_integration_tests_stay_with_their_owner(self):
         self.assertEqual(affected_packages(self.metadata, ["crates/worldgen/tests"]), ["generator"])
+
+    def test_only_modules_in_current_test_targets_count(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            root = "crates/voxel/tests"
+            tests = workspace / root
+            (tests / "regressions").mkdir(parents=True)
+            (tests / "registry.rs").touch()
+            (tests / "regressions/coords.rs").touch()
+            target = dict(reason="compiler-artifact", target=dict(kind=["test"]),
+                          executable=str(workspace / "registry-123"))
+            dep_info = workspace / "registry-123.d"
+            dep_info.write_text(f"{root}/registry.rs:\n")
+            (workspace / "stale.d").write_text(f"{root}/regressions/coords.rs:\n")
+            with self.assertRaisesRegex(ValueError, "regressions/coords.rs"):
+                verify_test_sources(workspace, [root], [target])
+            dep_info.write_text(f"{root}/registry.rs:\n{root}/regressions/coords.rs:\n")
+            verify_test_sources(workspace, [root], [target])
 
     def test_transitive_consumers_even_when_intermediate_tests_changed(self):
         roots = ["crates/worldgen/src", "crates/world/tests", "crates/voxel/tests"]

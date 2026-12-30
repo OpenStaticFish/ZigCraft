@@ -48,6 +48,31 @@ def affected_packages(metadata, roots):
     return sorted(impacted | tests)
 
 
+def verify_test_sources(workspace, roots, artifacts):
+    """Reject orphaned Rust files, including modules below a test harness."""
+    missing = {
+        source.relative_to(workspace)
+        for root in roots
+        for source in (workspace / root).rglob("*.rs")
+        if source.is_file()
+    }
+    for artifact in artifacts:
+        if (artifact["reason"] != "compiler-artifact" or
+                artifact["target"]["kind"] != ["test"] or not artifact["executable"]):
+            continue
+        # Read only this Cargo invocation's executables, not stale targets.
+        # rustc emits one empty Make rule per input, including nested modules.
+        dep_info = Path(artifact["executable"]).with_suffix(".d")
+        for line in dep_info.read_text().splitlines():
+            if line.endswith(".rs:"):
+                source = Path(os.path.normpath(line[:-1].replace("\\ ", " ")))
+                if source.is_relative_to(workspace):
+                    source = source.relative_to(workspace)
+                missing.discard(source)
+    if missing:
+        raise ValueError(f"No integration test compiled these sources: {sorted(map(str, missing))}")
+
+
 def main():
     roots = json.loads(os.environ["AFFECTED_ROOTS"])
     metadata = json.loads(subprocess.check_output(
@@ -63,8 +88,21 @@ def main():
     for name in selected:
         flags.extend(["--package", name])
     subprocess.run(["cargo", "fmt", "--all", "--", "--check"], check=True)
+    if "craftination" in selected:
+        subprocess.run(["cargo", "check", "--locked", "-p", "craftination",
+                        "--no-default-features"], check=True)
     subprocess.run(["cargo", "clippy", *flags, "--all-targets", "--", "-D", "warnings"], check=True)
+    test_roots = TEST_ROOTS.intersection(roots)
+    if test_roots:
+        # Build once for discovery, then let Cargo run the same test binaries.
+        messages = subprocess.check_output(
+            ["cargo", "test", *flags, "--no-run", "--message-format=json-render-diagnostics"]
+        )
+        verify_test_sources(Path(metadata["workspace_root"]), test_roots,
+                            map(json.loads, messages.splitlines()))
     subprocess.run(["cargo", "test", *flags], check=True)
+    if "crates/worldgen/src" in roots:
+        subprocess.run(["cargo", "xtask", "fuzz", "--suite", "generation"], check=True)
 
 
 if __name__ == "__main__":
