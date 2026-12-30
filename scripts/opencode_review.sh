@@ -4,10 +4,23 @@ set -euo pipefail
 repo="repos/$GITHUB_REPOSITORY"
 event=$GITHUB_EVENT_PATH
 case "$GITHUB_EVENT_NAME" in
-    pull_request_target)
-        number=$(jq -er '.pull_request.number' "$event")
-        head=$(jq -er '.pull_request.head.sha' "$event")
-        base=$(jq -er '.pull_request.base.sha' "$event")
+    workflow_run)
+        head=$(jq -er '.workflow_run.head_sha' "$event")
+        base=$GITHUB_SHA
+        number=${REVIEW_NUMBER:-}
+        if [[ ${1:-} == pending ]]; then
+            # workflow_run.pull_requests can be empty. Resolve the exact
+            # same-repository head through GitHub, never a PR-supplied file.
+            branch=$(jq -er '.workflow_run.head_branch' "$event")
+            number=$(gh api -X GET "$repo/pulls" -f state=open -f base=dev \
+                -f head="${GITHUB_REPOSITORY%/*}:$branch" |
+                jq -r --arg head "$head" --arg repo "$GITHUB_REPOSITORY" '
+                    [.[] | select(.head.sha == $head and .head.repo.full_name == $repo
+                        and .draft == false and .user.login != "dependabot[bot]")] |
+                    if length == 0 then empty elif length == 1 then .[0].number
+                    else error("ambiguous PR head") end')
+            [[ -n $number ]] || { echo "No eligible current PR for this build"; exit 0; }
+        fi
         ;;
     workflow_dispatch)
         number=$(jq -er '.inputs.pr_number' "$event")
@@ -51,8 +64,14 @@ check_target() {
 
 check_target
 status ai-merge-gate pending 'Awaiting pinned diff review'
-[[ ${1:-} != pending ]] || exit 0
-check_base() { jq -e --arg base "$base" '.base.sha == $base' "$tmp/pr" >/dev/null; }
+if [[ ${1:-} == pending ]]; then
+    echo "number=$number" >> "$GITHUB_OUTPUT"
+    exit 0
+fi
+check_base() {
+    jq -e --arg base "$base" '.base.sha == $base' "$tmp/pr" >/dev/null ||
+        { echo "PR base differs from the trusted dev revision; synchronize and retry" >&2; return 1; }
+}
 check_base
 max_diff=$((4 * 1024 * 1024))
 gh api -H 'Accept: application/vnd.github.diff' "$repo/compare/$base...$head" |

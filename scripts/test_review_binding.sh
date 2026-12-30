@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Exercise the trusted review entry point without submitting real statuses.
+set -euo pipefail
+fixture=$(mktemp -d)
+trap 'rm -rf -- "$fixture"' EXIT
+export GITHUB_REPOSITORY=OpenStaticFish/Craftination GITHUB_ACTOR=writer GITHUB_TRIGGERING_ACTOR=writer
+export GITHUB_SERVER_URL=https://github.com GITHUB_RUN_ID=1 GITHUB_RUN_ATTEMPT=1
+export GITHUB_EVENT_NAME=workflow_run GITHUB_EVENT_PATH="$fixture/event" GITHUB_OUTPUT="$fixture/output"
+export GITHUB_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+head=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+echo "{\"workflow_run\":{\"head_sha\":\"$head\",\"head_branch\":\"feature/change\",\"pull_requests\":[]}}" > "$GITHUB_EVENT_PATH"
+cat > "$fixture/gh" <<'EOF'
+#!/usr/bin/env bash
+set -eu
+case "$*" in
+    *'/pulls -f state=open -f base=dev -f head=OpenStaticFish:feature/change') cat "$GITHUB_OUTPUT.list" ;;
+    *'/collaborators/writer/permission') echo '{"permission":"write"}' ;;
+    *'/pulls/42') cat "$GITHUB_OUTPUT.pr" ;;
+    *'/statuses/'*) echo "$*" >> "$GITHUB_OUTPUT.status" ;;
+    *) exit 2 ;;
+esac
+EOF
+chmod +x "$fixture/gh"
+export PATH="$fixture:$PATH"
+jq -n --arg repo "$GITHUB_REPOSITORY" --arg sha "$head" '{
+  number:42,state:"open",draft:false,user:{login:"writer"},
+  base:{ref:"dev",repo:{full_name:$repo}},head:{sha:$sha,repo:{full_name:$repo}}
+}' > "$GITHUB_OUTPUT.pr"
+for edit in '.draft=true' '.head.sha="stale"' '.head.repo.full_name="fork/repo"' '.user.login="dependabot[bot]"'; do
+    jq "[$edit]" "$GITHUB_OUTPUT.pr" > "$GITHUB_OUTPUT.list"
+    bash scripts/opencode_review.sh pending
+    [[ ! -e $GITHUB_OUTPUT && ! -e $GITHUB_OUTPUT.status ]]
+done
+jq '[.]' "$GITHUB_OUTPUT.pr" > "$GITHUB_OUTPUT.list"
+bash scripts/opencode_review.sh pending
+grep -qx 'number=42' "$GITHUB_OUTPUT"
+grep -Fq "/statuses/$head -f context=ai-merge-gate -f state=pending" "$GITHUB_OUTPUT.status"

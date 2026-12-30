@@ -6,6 +6,9 @@ on:
       task:
         required: true
         type: string
+      review_number:
+        required: false
+        type: string
     secrets:
       # Explicitly forward these names; the job environment supplies their values.
       OPENCODE_PROXY_BASE_URL:
@@ -40,7 +43,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           case "$TASK:$GITHUB_EVENT_NAME" in
-            review:pull_request_target|review:workflow_dispatch|triage:issues|slash:issue_comment) ;;
+            review:workflow_run|review:workflow_dispatch|triage:issues|slash:issue_comment) ;;
             audit:schedule|audit:workflow_dispatch|test-writer:schedule|test-writer:workflow_dispatch) ;;
             smoke:workflow_dispatch) ;;
             *) exit 1 ;;
@@ -76,6 +79,7 @@ jobs:
           log-mode: quiet
       - name: Run OpenCode task
         env:
+          REVIEW_NUMBER: ${{ inputs.review_number }}
           OPENCODE_PROXY_BASE_URL: ${{ secrets.OPENCODE_PROXY_BASE_URL }}
           OPENCODE_PROXY_KEY: ${{ secrets.OPENCODE_PROXY_KEY }}
           GH_TOKEN: ${{ github.token }}

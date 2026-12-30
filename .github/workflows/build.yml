@@ -5,6 +5,7 @@ on:
     branches: [dev]
   pull_request:
     branches: [dev]
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
     inputs:
       ref:
@@ -101,12 +102,12 @@ jobs:
           done
 
   unit-test-matrix:
-    if: ${{ !cancelled() && needs.build.result == 'success' && needs.changes.outputs.game == 'true' }}
+    if: needs.changes.outputs.game == 'true'
     permissions:
       contents: read
     runs-on: celesto-memory
     timeout-minutes: 60
-    needs: [changes, build]
+    needs: changes
     strategy:
       fail-fast: false
       matrix:
@@ -180,10 +181,8 @@ jobs:
           done
 
   integration-test:
-    needs: [changes, build, unit-test-matrix]
-    if: >-
-      !cancelled() && needs.build.result == 'success' && needs.changes.outputs.graphics == 'true' &&
-      (needs.changes.outputs.game == 'false' || needs.unit-test-matrix.result == 'success')
+    needs: changes
+    if: needs.changes.outputs.graphics == 'true'
     permissions:
       contents: read
     runs-on: celesto-memory

@@ -6,6 +6,18 @@ pushes to `dev` and manual dispatches. The two stable check names are
 Each selected job must pass. A skipped job counts only when the classifier
 explicitly deselected it.
 
+Compilation, formatting, both unit profiles, shaders and graphics start
+independently after classification. The final gates still wait for every
+selected dependency. This trades some runner time on failing builds for
+shorter feedback on successful ones.
+
+OpenCode listens for a requested Build run on a same-repository PR. It
+resolves the open, non-draft PR by branch and exact head SHA via GitHub,
+checks out only trusted `dev`, and reviews the pinned diff. It does not
+download Build artifacts. Marking a draft ready requests a new Build.
+For a manual retry, dispatch `opencode-pr.yml` on `dev` with `pr_number`
+and `head_sha` after confirming the PR is synchronized.
+
 ## Selecting work
 
 [The shared classifier](../.github/workflows/ci-changes.yml) reads the
