@@ -8,7 +8,7 @@ case "$GITHUB_EVENT_NAME" in
         head=$(jq -er '.workflow_run.head_sha' "$event")
         base=$GITHUB_SHA
         number=${REVIEW_NUMBER:-}
-        if [[ ${1:-} == pending ]]; then
+        if [[ ${1:-} == bind ]]; then
             # workflow_run.pull_requests can be empty. Resolve the exact
             # same-repository head through GitHub, never a PR-supplied file.
             branch=$(jq -er '.workflow_run.head_branch' "$event")
@@ -35,7 +35,7 @@ status() {
     gh api "$repo/statuses/$head" -f context="$1" -f state="$2" -f description="$3" -f target_url="$run" --silent
 }
 
-if [[ ${1:-} == failed ]]; then
+report_failure() {
     # Only finish our own pending gate. Another attempt may have already
     # reviewed the same head while this fallback was waiting in the queue.
     state=$(gh api "$repo/commits/$head/status" | jq -r --arg run "$run" \
@@ -44,8 +44,7 @@ if [[ ${1:-} == failed ]]; then
         status ai-review failure 'Pinned diff review failed'
         status ai-merge-gate failure 'Pinned diff review could not be validated'
     fi
-    exit 0
-fi
+}
 
 tmp=$(mktemp -d)
 diff_dir=
@@ -63,17 +62,20 @@ check_target() {
         and .base.repo.full_name == $repo and .base.ref == "dev"' "$tmp/pr" >/dev/null
 }
 
-check_target
-status ai-merge-gate pending 'Awaiting pinned diff review'
-if [[ ${1:-} == pending ]]; then
-    echo "number=$number" >> "$GITHUB_OUTPUT"
-    exit 0
-fi
 check_base() {
+    [[ $(gh api "$repo/git/ref/heads/dev" --jq .object.sha) == "$base" ]] || return 1
     jq -e --arg base "$base" '.base.sha == $base' "$tmp/pr" >/dev/null ||
         { echo "PR base differs from the trusted dev revision; synchronize and retry" >&2; return 1; }
 }
+check_target
 check_base
+case "${1:-}" in
+    bind) echo "number=$number" >> "$GITHUB_OUTPUT"; exit 0 ;;
+    pending) status ai-merge-gate pending 'Awaiting pinned diff review'; exit 0 ;;
+    failed) report_failure; exit 0 ;;
+    "") ;;
+    *) exit 1 ;;
+esac
 max_diff=$((4 * 1024 * 1024))
 gh api -H 'Accept: application/vnd.github.diff' "$repo/compare/$base...$head" |
     head -c "$((max_diff + 1))" > "$tmp/diff"

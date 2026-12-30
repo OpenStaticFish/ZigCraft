@@ -17,6 +17,7 @@ case "$*" in
     *'/pulls -f state=open -f base=dev -f head=OpenStaticFish:feature/change') cat "$GITHUB_OUTPUT.list" ;;
     *'/collaborators/writer/permission') echo '{"permission":"write"}' ;;
     *'/pulls/42') cat "$GITHUB_OUTPUT.pr" ;;
+    *'/git/ref/heads/dev --jq .object.sha') echo "${LIVE_BASE:-$GITHUB_SHA}" ;;
     *'/compare/'*) exit 23 ;;
     *'/commits/'*'/status') cat "$GITHUB_OUTPUT.gate" ;;
     *'/statuses/'*) echo "$*" >> "$GITHUB_OUTPUT.status" ;;
@@ -31,17 +32,26 @@ jq -n --arg repo "$GITHUB_REPOSITORY" --arg sha "$head" '{
 }' > "$GITHUB_OUTPUT.pr"
 for edit in '.draft=true' '.head.sha="stale"' '.head.repo.full_name="fork/repo"' '.user.login="dependabot[bot]"'; do
     jq "[$edit]" "$GITHUB_OUTPUT.pr" > "$GITHUB_OUTPUT.list"
-    bash scripts/opencode_review.sh pending
+    bash scripts/opencode_review.sh bind
     [[ ! -e $GITHUB_OUTPUT && ! -e $GITHUB_OUTPUT.status ]]
 done
 jq '[.]' "$GITHUB_OUTPUT.pr" > "$GITHUB_OUTPUT.list"
-bash scripts/opencode_review.sh pending
+bash scripts/opencode_review.sh bind
 grep -qx 'number=42' "$GITHUB_OUTPUT"
-grep -Fq "/statuses/$head -f context=ai-merge-gate -f state=pending" "$GITHUB_OUTPUT.status"
+[[ ! -e $GITHUB_OUTPUT.status ]]
 
 # Stop at the mocked diff request; only the pinned base and head may be used.
 REVIEW_NUMBER=$(cut -d= -f2 "$GITHUB_OUTPUT")
 export REVIEW_NUMBER
+for mode in bind pending failed; do
+    if LIVE_BASE=dddddddddddddddddddddddddddddddddddddddd bash scripts/opencode_review.sh "$mode"; then
+        echo "Accepted a superseded dev revision in $mode" >&2
+        exit 1
+    fi
+    [[ ! -e $GITHUB_OUTPUT.status ]]
+done
+bash scripts/opencode_review.sh pending
+grep -Fq "/statuses/$head -f context=ai-merge-gate -f state=pending" "$GITHUB_OUTPUT.status"
 result=0
 bash scripts/opencode_review.sh || result=$?
 [[ $result == 23 ]]
@@ -55,9 +65,10 @@ if bash scripts/opencode_review.sh; then
     exit 1
 fi
 [[ $(tail -1 "$GITHUB_OUTPUT.calls") == "api repos/$GITHUB_REPOSITORY/pulls/42" ]]
-[[ $(wc -l < "$GITHUB_OUTPUT.status") == 2 ]]
+[[ $(wc -l < "$GITHUB_OUTPUT.status") == 1 ]]
 
 # A delayed fallback must not overwrite another attempt or a final verdict.
+jq '.[0]' "$GITHUB_OUTPUT.list" > "$GITHUB_OUTPUT.pr"
 gate="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/1/attempts"
 for entry in '2 success' '2 pending' '1 success' '1 failure' '1 pending'; do
     read -r attempt state <<< "$entry"

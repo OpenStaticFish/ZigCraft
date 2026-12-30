@@ -55,6 +55,12 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
           fetch-depth: 0
+      - name: Claim the live review gate inside the per-PR queue
+        if: inputs.task == 'review'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVIEW_NUMBER: ${{ inputs.review_number }}
+        run: bash scripts/opencode_review.sh pending
       - name: Install pinned OpenCode CLI
         run: |
           mkdir -p "$RUNNER_TEMP/opencode-bin"

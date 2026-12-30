@@ -34,14 +34,13 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
-      statuses: write
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
       - id: bind
-        run: bash scripts/opencode_review.sh pending
+        run: bash scripts/opencode_review.sh bind
         env:
           GH_TOKEN: ${{ github.token }}
 
@@ -67,7 +66,7 @@ jobs:
       task: review
       review_number: ${{ needs.bind.outputs.number }}
 
-  # Covers failures before the runner starts the script, including on a retry.
+  # Close a pending gate if setup or inference failed after claiming it.
   failed:
     if: failure() && needs.bind.result == 'success' && needs.bind.outputs.number != ''
     needs: [bind, review]
@@ -77,6 +76,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+      pull-requests: read
       statuses: write
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
