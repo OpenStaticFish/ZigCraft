@@ -18,9 +18,6 @@ on:
         type: string
 
 permissions: {}
-concurrency:
-  group: opencode-gate-${{ github.event.workflow_run.head_sha || inputs.head_sha }}
-  cancel-in-progress: false
 
 jobs:
   bind:

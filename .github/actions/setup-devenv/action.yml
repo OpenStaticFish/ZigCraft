@@ -72,10 +72,11 @@ runs:
         [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
         nix profile add "github:NixOS/nixpkgs/$revision#devenv"
 
-        # On cold runners devenv can reference rustup's patchelf patch
-        # before registering it. Evaluate the locked derivation with Nix
-        # itself, including source inputs (not just the binary substitute).
-        nix path-info --no-eval-cache --derivation "github:NixOS/nixpkgs/$revision#rustup"
+        # Cold devenv evaluation can miss transitive source paths (including
+        # rustup's patch and Lua's utils.sh). Register the derivations for
+        # all shell packages with Nix, without building their outputs.
+        nixpkgs=$(nix flake prefetch --json "github:NixOS/nixpkgs/$revision" | jq -er .storePath)
+        nix-instantiate --argstr nixpkgs "$nixpkgs" "$GITHUB_ACTION_PATH/ci-inputs.nix"
 
     - name: Verify devenv installation
       shell: bash
