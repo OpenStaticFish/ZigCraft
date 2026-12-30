@@ -30,6 +30,7 @@ jobs:
         github.event.workflow_run.head_repository.full_name == github.repository))
     outputs:
       number: ${{ steps.bind.outputs.number }}
+      merge_sha: ${{ steps.bind.outputs.merge_sha }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -65,16 +66,18 @@ jobs:
     with:
       task: review
       review_number: ${{ needs.bind.outputs.number }}
+      review_merge_sha: ${{ needs.bind.outputs.merge_sha }}
 
   # Close a pending gate if setup or inference failed after claiming it.
   failed:
-    if: failure() && needs.bind.result == 'success' && needs.bind.outputs.number != ''
+    if: (failure() || cancelled()) && needs.bind.result == 'success' && needs.bind.outputs.number != ''
     needs: [bind, review]
     concurrency:
       group: opencode-inference-pr-${{ needs.bind.outputs.number }}
       queue: max
     runs-on: ubuntu-24.04
     permissions:
+      actions: read
       contents: read
       pull-requests: read
       statuses: write
@@ -86,4 +89,5 @@ jobs:
       - run: bash scripts/opencode_review.sh failed
         env:
           REVIEW_NUMBER: ${{ needs.bind.outputs.number }}
+          REVIEW_MERGE_SHA: ${{ needs.bind.outputs.merge_sha }}
           GH_TOKEN: ${{ github.token }}

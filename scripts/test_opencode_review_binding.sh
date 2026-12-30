@@ -7,6 +7,7 @@ export GITHUB_REPOSITORY=OpenStaticFish/Craftination GITHUB_ACTOR=writer GITHUB_
 export GITHUB_SERVER_URL=https://github.com GITHUB_RUN_ID=1 GITHUB_RUN_ATTEMPT=1
 export GITHUB_EVENT_NAME=workflow_run GITHUB_EVENT_PATH="$fixture/event" GITHUB_OUTPUT="$fixture/output"
 export GITHUB_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+export TEST_MERGE=1111111111111111111111111111111111111111
 head=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 echo "{\"workflow_run\":{\"head_sha\":\"$head\",\"head_branch\":\"feature/change\",\"pull_requests\":[]}}" > "$GITHUB_EVENT_PATH"
 cat > "$fixture/gh" <<'EOF'
@@ -19,6 +20,9 @@ case "$*" in
     *'/collaborators/writer/permission') echo '{"permission":"write"}' ;;
     *'/pulls/42'|*'/pulls/43') cat "$GITHUB_OUTPUT.pr" ;;
     *'/git/ref/heads/dev --jq .object.sha') echo "${LIVE_BASE:-$GITHUB_SHA}" ;;
+    *'/git/ref/pull/'*'/merge --jq .object.sha') jq -r .merge_commit_sha "$GITHUB_OUTPUT.pr" ;;
+    *'/git/commits/'*) jq '{parents:[{sha:.base.sha},{sha:.head.sha}]}' "$GITHUB_OUTPUT.pr" ;;
+    *'/actions/runs/1/attempts/2 --jq .status') echo "${ATTEMPT_STATE:-in_progress}" ;;
     *'/compare/'*) exit 23 ;;
     *'/commits/'*'/status') cat "$GITHUB_OUTPUT.gate" ;;
     *'/statuses/'*) echo "$*" >> "$GITHUB_OUTPUT.status" ;;
@@ -28,7 +32,7 @@ EOF
 chmod +x "$fixture/gh"
 export PATH="$fixture:$PATH"
 jq -n --arg repo "$GITHUB_REPOSITORY" --arg sha "$head" '{
-  number:42,state:"open",draft:false,user:{login:"writer"},
+  number:42,state:"open",draft:false,user:{login:"writer"},merge_commit_sha:env.TEST_MERGE,
   base:{ref:"dev",sha:env.GITHUB_SHA,repo:{full_name:$repo}},head:{sha:$sha,repo:{full_name:$repo}}
 }' > "$GITHUB_OUTPUT.pr"
 for edit in '.draft=true' '.head.sha="stale"' '.head.repo.full_name="fork/repo"' '.user.login="dependabot[bot]"'; do
@@ -42,8 +46,10 @@ grep -qx 'number=42' "$GITHUB_OUTPUT"
 [[ ! -e $GITHUB_OUTPUT.status ]]
 
 # Stop at the mocked diff request; only the pinned base and head may be used.
-REVIEW_NUMBER=$(cut -d= -f2 "$GITHUB_OUTPUT")
-export REVIEW_NUMBER
+REVIEW_NUMBER=$(sed -n 's/^number=//p' "$GITHUB_OUTPUT")
+REVIEW_MERGE_SHA=$(sed -n 's/^merge_sha=//p' "$GITHUB_OUTPUT")
+export REVIEW_NUMBER REVIEW_MERGE_SHA
+[[ $REVIEW_MERGE_SHA == "$TEST_MERGE" ]]
 for mode in bind pending; do
     if LIVE_BASE=dddddddddddddddddddddddddddddddddddddddd bash scripts/opencode_review.sh "$mode"; then
         echo "Accepted a superseded dev revision in $mode" >&2
@@ -52,7 +58,7 @@ for mode in bind pending; do
     [[ ! -e $GITHUB_OUTPUT.status ]]
 done
 bash scripts/opencode_review.sh pending
-grep -Fq "/statuses/$head -f context=ai-merge-gate -f state=pending" "$GITHUB_OUTPUT.status"
+grep -Fq "/statuses/$TEST_MERGE -f context=ai-merge-gate -f state=pending" "$GITHUB_OUTPUT.status"
 result=0
 bash scripts/opencode_review.sh || result=$?
 [[ $result == 23 ]]
@@ -97,6 +103,13 @@ for entry in '2 success' '2 pending' '1 success' '1 failure' '1 pending'; do
     fi
 done
 
+# A cancelled owner cannot finish its pending claim after a failed retry.
+jq -n --arg url "$gate/2$target" \
+    '{statuses:[{context:"ai-merge-gate", target_url:$url, state:"pending"}]}' > "$GITHUB_OUTPUT.gate"
+: > "$GITHUB_OUTPUT.status"
+ATTEMPT_STATE=completed bash scripts/opencode_review.sh failed
+grep -Fq 'context=ai-merge-gate -f state=failure' "$GITHUB_OUTPUT.status"
+
 # Setup can fail before publishing pending. Neither a different review
 # target nor a legacy status proves this exact PR/base/head was reviewed.
 for suffix in "" "#review-42-$head-$head" "#review-43-$GITHUB_SHA-$head" "#review-42-$GITHUB_SHA-$GITHUB_SHA"; do
@@ -111,15 +124,25 @@ echo '{"statuses":[]}' > "$GITHUB_OUTPUT.gate"
 bash scripts/opencode_review.sh failed
 grep -Fq 'context=ai-merge-gate -f state=failure' "$GITHUB_OUTPUT.status"
 
-# A second branch on another page shares the commit. Neither review can
-# claim the shared gate or publish its own verdict while both are eligible.
-jq '[.], [(.number=43)]' "$GITHUB_OUTPUT.pr" > "$GITHUB_OUTPUT.list"
+# PR 42 already passed before PR 43 opened with the same branch head.
+# The new PR must claim its own merge commit, leaving 42's result intact.
+second=2222222222222222222222222222222222222222
+jq -n --arg url "$gate/1$target" \
+    '{statuses:[{context:"ai-merge-gate", target_url:$url, state:"success"}]}' > "$GITHUB_OUTPUT.gate"
+jq --arg second "$second" '[.], [(.number=43 | .merge_commit_sha=$second)]' "$GITHUB_OUTPUT.pr" > "$GITHUB_OUTPUT.list"
 for REVIEW_NUMBER in 42 43; do
     jq -s --argjson n "$REVIEW_NUMBER" '.[][] | select(.number == $n)' "$GITHUB_OUTPUT.list" > "$GITHUB_OUTPUT.pr"
+    REVIEW_MERGE_SHA=$(jq -r .merge_commit_sha "$GITHUB_OUTPUT.pr")
     for mode in pending failed ""; do
         : > "$GITHUB_OUTPUT.status"
         if bash scripts/opencode_review.sh "$mode"; then exit 1; fi
-        grep -Fq 'context=ai-merge-gate -f state=failure -f description=Multiple eligible PRs' "$GITHUB_OUTPUT.status"
+        grep -Fq "/statuses/$REVIEW_MERGE_SHA -f context=ai-merge-gate -f state=failure -f description=Multiple eligible PRs" "$GITHUB_OUTPUT.status"
         [[ $(wc -l < "$GITHUB_OUTPUT.status") == 1 ]]
     done
 done
+jq '[.]' "$GITHUB_OUTPUT.pr" > "$GITHUB_OUTPUT.list"
+: > "$GITHUB_OUTPUT.status"
+bash scripts/opencode_review.sh pending
+grep -Fq "/statuses/$second -f context=ai-merge-gate -f state=pending" "$GITHUB_OUTPUT.status"
+if REVIEW_MERGE_SHA=$TEST_MERGE bash scripts/opencode_review.sh pending; then exit 1; fi
+[[ $(wc -l < "$GITHUB_OUTPUT.status") == 1 ]]

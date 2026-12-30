@@ -9,6 +9,9 @@ on:
       review_number:
         required: false
         type: string
+      review_merge_sha:
+        required: false
+        type: string
     secrets:
       # Explicitly forward these names; the job environment supplies their values.
       OPENCODE_PROXY_BASE_URL:
@@ -60,6 +63,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REVIEW_NUMBER: ${{ inputs.review_number }}
+          REVIEW_MERGE_SHA: ${{ inputs.review_merge_sha }}
         run: bash scripts/opencode_review.sh pending
       - name: Install pinned OpenCode CLI
         run: |
@@ -86,6 +90,7 @@ jobs:
       - name: Run OpenCode task
         env:
           REVIEW_NUMBER: ${{ inputs.review_number }}
+          REVIEW_MERGE_SHA: ${{ inputs.review_merge_sha }}
           OPENCODE_PROXY_BASE_URL: ${{ secrets.OPENCODE_PROXY_BASE_URL }}
           OPENCODE_PROXY_KEY: ${{ secrets.OPENCODE_PROXY_KEY }}
           GH_TOKEN: ${{ github.token }}

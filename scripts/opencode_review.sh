@@ -33,7 +33,9 @@ esac
 target="#review-$number-$base-$head"
 run="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT$target"
 status() {
-    gh api "$repo/statuses/$head" -f context="$1" -f state="$2" -f description="$3" -f target_url="$run" --silent
+    # Required checks on the test merge take precedence over head statuses.
+    # Never publish a reusable success on the branch head.
+    gh api "$repo/statuses/$merge" -f context="$1" -f state="$2" -f description="$3" -f target_url="$run" --silent
 }
 
 require_unique_head() {
@@ -56,10 +58,11 @@ require_unique_head() {
 report_failure() {
     # A checkout failure can precede our claim. A status for this commit
     # alone is insufficient: it may cover a different PR or older base.
-    local ownership
-    ownership=$(gh api "$repo/commits/$head/status" | jq -r --arg run "$run" --arg target "$target" '
+    local ownership owner attempt_state
+    ownership=$(gh api "$repo/commits/$merge/status" | jq -r --arg run "$run" --arg target "$target" '
         first(.statuses[] | select(.context == "ai-merge-gate")) // {} |
         if .target_url == $run and .state == "pending" then "owned"
+        elif .state == "pending" and ((.target_url // "") | endswith($target)) then .target_url
         elif (.target_url // "") | endswith($target) then "preserve"
         else "unclaimed" end')
     if ! check_base; then
@@ -70,6 +73,13 @@ report_failure() {
     fi
     require_unique_head
     [[ $ownership != preserve ]] || return 0
+    if [[ $ownership != owned && $ownership != unclaimed ]]; then
+        owner=${ownership#"$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/"}
+        owner=${owner%"$target"}
+        [[ $owner =~ ^[0-9]+/attempts/[0-9]+$ ]] || return 1
+        attempt_state=$(gh api "$repo/actions/runs/$owner" --jq .status)
+        [[ $attempt_state == completed ]] || return 0
+    fi
     status ai-review failure 'Pinned diff review failed'
     status ai-merge-gate failure 'Pinned diff review could not be validated'
 }
@@ -94,8 +104,15 @@ check_base() {
     [[ $(gh api "$repo/git/ref/heads/dev" --jq .object.sha) == "$base" ]] || return 1
     jq -e --arg base "$base" '.base.sha == $base' "$tmp/pr" >/dev/null ||
         { echo "PR base differs from the trusted dev revision; synchronize and retry" >&2; return 1; }
+    [[ $(jq -r .merge_commit_sha "$tmp/pr") == "$merge" ]] || return 1
+    [[ $(gh api "$repo/git/ref/pull/$number/merge" --jq .object.sha) == "$merge" ]] || return 1
+    gh api "$repo/git/commits/$merge" |
+        jq -e --arg base "$base" --arg head "$head" '[.parents[].sha] == [$base, $head]' >/dev/null
 }
 check_target
+merge=${REVIEW_MERGE_SHA:-}
+if [[ ${1:-} == bind ]]; then merge=$(jq -er .merge_commit_sha "$tmp/pr"); fi
+[[ $merge =~ ^[a-f0-9]{40}$ && $merge != "$head" && $merge != "$base" ]]
 if [[ ${1:-} == failed ]]; then
     report_failure
     exit 0
@@ -103,7 +120,7 @@ fi
 check_base
 if [[ ${1:-} != bind ]]; then require_unique_head; fi
 case "${1:-}" in
-    bind) echo "number=$number" >> "$GITHUB_OUTPUT"; exit 0 ;;
+    bind) printf 'number=%s\nmerge_sha=%s\n' "$number" "$merge" >> "$GITHUB_OUTPUT"; exit 0 ;;
     pending) status ai-merge-gate pending 'Awaiting pinned diff review'; exit 0 ;;
     "") ;;
     *) exit 1 ;;
