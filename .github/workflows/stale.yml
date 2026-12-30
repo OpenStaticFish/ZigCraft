@@ -24,7 +24,7 @@ concurrency:
 
 jobs:
   stale:
-    runs-on: celesto-micro
+    runs-on: ubuntu-latest
     steps:
       - name: Mark and close stale issues and PRs
         uses: actions/stale@v10

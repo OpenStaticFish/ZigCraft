@@ -27,7 +27,7 @@ jobs:
     if: >-
       github.repository == 'OpenStaticFish/ZigCraft' &&
       github.event.repository.default_branch == 'dev' && github.ref == 'refs/heads/dev'
-    runs-on: celesto-small
+    runs-on: ubuntu-24.04
     environment: opencode-proxy
     timeout-minutes: 45
     env:

@@ -30,7 +30,7 @@ jobs:
       id-token: write
       issues: write
       pull-requests: write
-    runs-on: celesto-memory
+    runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -56,12 +56,12 @@ jobs:
             --include-path=src,modules,libs \
             --exclude-path=.zig-cache,zig-cache,assets,docs \
             coverage/kcov \
-            zig build -j2 test
+            zig build test
           kcov_status=$?
           set -e
           if [ "$kcov_status" -ne 0 ]; then
             echo "::warning::kcov exited with status $kcov_status; rerunning tests without instrumentation to distinguish coverage tooling failures from test failures"
-            devenv shell --profile unit -- zig build -j2 test
+            devenv shell --profile unit -- zig build test
           fi
 
       - name: Upload coverage artifact
