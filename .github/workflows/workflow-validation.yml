@@ -80,12 +80,17 @@ jobs:
       - name: Check OpenCode provider config
         run: jq -e '.providers.zigcraft.models[.model | split("/")[1]] != null' .github/opencode/provider.json
 
-      - name: Require isolated caches for untrusted input
+      - name: Validate cache isolation and the per-PR review queue
         run: |
           ruby -ryaml <<'RUBY'
           {"opencode" => "slash", "opencode-pr" => "review", "opencode-triage" => "triage"}.each do |file, job|
             data = YAML.safe_load_file(".github/workflows/#{file}.yml", aliases: true)
             abort "Missing cache isolation in #{file}" unless data.dig("jobs", job, "cache-mode") == "none"
+            next unless job == "review"
+
+            queue = data.dig("jobs", job, "concurrency")
+            expected = "opencode-inference-pr-$" + "{{ needs.bind.outputs.number }}"
+            abort "Review must preserve queued PR heads" unless queue == {"group" => expected, "queue" => "max"}
           end
           RUBY
 
