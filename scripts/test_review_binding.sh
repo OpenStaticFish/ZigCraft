@@ -12,6 +12,7 @@ echo "{\"workflow_run\":{\"head_sha\":\"$head\",\"head_branch\":\"feature/change
 cat > "$fixture/gh" <<'EOF'
 #!/usr/bin/env bash
 set -eu
+echo "$*" >> "$GITHUB_OUTPUT.calls"
 case "$*" in
     *'/pulls -f state=open -f base=dev -f head=OpenStaticFish:feature/change') cat "$GITHUB_OUTPUT.list" ;;
     *'/collaborators/writer/permission') echo '{"permission":"write"}' ;;
@@ -35,3 +36,15 @@ jq '[.]' "$GITHUB_OUTPUT.pr" > "$GITHUB_OUTPUT.list"
 bash scripts/opencode_review.sh pending
 grep -qx 'number=42' "$GITHUB_OUTPUT"
 grep -Fq "/statuses/$head -f context=ai-merge-gate -f state=pending" "$GITHUB_OUTPUT.status"
+
+# A push between binding and inference must stop at the live PR lookup.
+REVIEW_NUMBER=$(cut -d= -f2 "$GITHUB_OUTPUT")
+export REVIEW_NUMBER
+jq '.[0] | .head.sha="cccccccccccccccccccccccccccccccccccccccc"' "$GITHUB_OUTPUT.list" > "$GITHUB_OUTPUT.pr"
+: > "$GITHUB_OUTPUT.calls"
+if bash scripts/opencode_review.sh; then
+    echo "Accepted a superseded PR head" >&2
+    exit 1
+fi
+[[ $(tail -1 "$GITHUB_OUTPUT.calls") == "api repos/$GITHUB_REPOSITORY/pulls/42" ]]
+[[ $(wc -l < "$GITHUB_OUTPUT.status") == 1 ]]

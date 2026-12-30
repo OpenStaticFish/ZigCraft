@@ -52,6 +52,9 @@ jobs:
     cache-mode: none
     needs: bind
     if: needs.bind.outputs.number != ''
+    concurrency:
+      group: opencode-inference-pr-${{ needs.bind.outputs.number }}
+      cancel-in-progress: false
     permissions:
       contents: read
       issues: read
