@@ -66,11 +66,28 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/setup-rust
+        with:
+          compiler-cache: release-game
 
       - name: Compile the release game and check native dependencies
         run: |
-          devenv shell --profile unit -- cargo build --locked --release -p craftination
+          devenv shell --profile unit -- cargo build --locked --release --timings -p craftination
+          readelf -p .comment target/release/craftination >> "$GITHUB_STEP_SUMMARY"
+          python3 .github/actions/setup-rust/timings.py >> "$GITHUB_STEP_SUMMARY"
           devenv shell --profile unit -- cargo xtask doctor --binary target/release/craftination
+
+      - name: Report compiler cache performance
+        if: always() && env.RUSTC_WRAPPER != ''
+        continue-on-error: true
+        run: '"$RUSTC_WRAPPER" --stop-server'
+
+      - name: Upload Cargo timing report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: cargo-release-timings
+          path: target/cargo-timings/cargo-timing.html
+          retention-days: 7
 
       # The development texture packs cannot be redistributed.
       - name: Stage the Linux build-only binary
@@ -119,6 +136,8 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/setup-rust
+        with:
+          compiler-cache: unit-${{ matrix.profile }}
 
       - name: Check the game without optional UI features
         if: matrix.profile == 'debug'
@@ -134,6 +153,11 @@ jobs:
         env:
           # Keep overflow checks in optimized tests while exercising release-only code.
           CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: "true"
+
+      - name: Report compiler cache performance
+        if: always() && env.RUSTC_WRAPPER != ''
+        continue-on-error: true
+        run: '"$RUSTC_WRAPPER" --stop-server'
 
       - name: Upload unit test log
         if: failure()
@@ -194,6 +218,8 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/setup-rust
+        with:
+          compiler-cache: graphics
 
       - uses: ./.github/actions/setup-lavapipe
 
@@ -209,6 +235,11 @@ jobs:
         env:
           VK_LAYER_ENABLES: VK_VALIDATION_FEATURE_ENABLE_BEST_PRACTICES_EXT,VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT
           ZIGCRAFT_MINIDUMP_DIR: ${{ github.workspace }}/craftination-minidumps
+
+      - name: Report compiler cache performance
+        if: always() && env.RUSTC_WRAPPER != ''
+        continue-on-error: true
+        run: '"$RUSTC_WRAPPER" --stop-server'
 
       - name: Fail on Vulkan validation log errors
         uses: ./.github/actions/check-vulkan-log

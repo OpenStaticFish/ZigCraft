@@ -1,0 +1,36 @@
+name: Prebuild CI environment
+on:
+  workflow_dispatch:
+  push:
+    branches: [dev]
+    paths:
+      - devenv.nix
+      - devenv.yaml
+      - devenv.lock
+      - libs/rmlui_bridge/**
+      - .github/actions/setup-devenv/**
+      - .github/workflows/warm-devenv.yml
+  schedule:
+    - cron: '31 3 * * 1,4'
+
+permissions:
+  contents: read
+
+jobs:
+  warm:
+    if: github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    concurrency: warm-devenv-linux
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-devenv
+        with:
+          publish-environment: "true"
+      - name: Realize all CI shell dependencies before saving the store
+        run: |
+          for profile in unit graphics coverage; do
+            devenv shell --profile "$profile" -- true
+          done

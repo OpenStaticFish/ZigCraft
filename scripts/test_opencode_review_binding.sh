@@ -17,6 +17,7 @@ case "$*" in
     *'/pulls -f state=open -f base=dev -f head=OpenStaticFish:feature/change') cat "$GITHUB_OUTPUT.list" ;;
     *'/collaborators/writer/permission') echo '{"permission":"write"}' ;;
     *'/pulls/42') cat "$GITHUB_OUTPUT.pr" ;;
+    *'/compare/'*) exit 23 ;;
     *'/statuses/'*) echo "$*" >> "$GITHUB_OUTPUT.status" ;;
     *) exit 2 ;;
 esac
@@ -25,7 +26,7 @@ chmod +x "$fixture/gh"
 export PATH="$fixture:$PATH"
 jq -n --arg repo "$GITHUB_REPOSITORY" --arg sha "$head" '{
   number:42,state:"open",draft:false,user:{login:"writer"},
-  base:{ref:"dev",repo:{full_name:$repo}},head:{sha:$sha,repo:{full_name:$repo}}
+  base:{ref:"dev",sha:env.GITHUB_SHA,repo:{full_name:$repo}},head:{sha:$sha,repo:{full_name:$repo}}
 }' > "$GITHUB_OUTPUT.pr"
 for edit in '.draft=true' '.head.sha="stale"' '.head.repo.full_name="fork/repo"' '.user.login="dependabot[bot]"'; do
     jq "[$edit]" "$GITHUB_OUTPUT.pr" > "$GITHUB_OUTPUT.list"
@@ -37,9 +38,15 @@ bash scripts/opencode_review.sh pending
 grep -qx 'number=42' "$GITHUB_OUTPUT"
 grep -Fq "/statuses/$head -f context=ai-merge-gate -f state=pending" "$GITHUB_OUTPUT.status"
 
-# A push between binding and inference must stop at the live PR lookup.
+# Stop at the mocked diff request; only the pinned base and head may be used.
 REVIEW_NUMBER=$(cut -d= -f2 "$GITHUB_OUTPUT")
 export REVIEW_NUMBER
+result=0
+bash scripts/opencode_review.sh || result=$?
+[[ $result == 23 ]]
+[[ $(tail -1 "$GITHUB_OUTPUT.calls") == "api -H Accept: application/vnd.github.diff repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...$head" ]]
+
+# A push between binding and inference must stop at the live PR lookup.
 jq '.[0] | .head.sha="cccccccccccccccccccccccccccccccccccccccc"' "$GITHUB_OUTPUT.list" > "$GITHUB_OUTPUT.pr"
 : > "$GITHUB_OUTPUT.calls"
 if bash scripts/opencode_review.sh; then
@@ -47,4 +54,4 @@ if bash scripts/opencode_review.sh; then
     exit 1
 fi
 [[ $(tail -1 "$GITHUB_OUTPUT.calls") == "api repos/$GITHUB_REPOSITORY/pulls/42" ]]
-[[ $(wc -l < "$GITHUB_OUTPUT.status") == 1 ]]
+[[ $(wc -l < "$GITHUB_OUTPUT.status") == 2 ]]
