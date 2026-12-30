@@ -1,5 +1,6 @@
 """Select Build jobs from a NUL-delimited git diff --no-renames --name-only."""
 
+import json
 import os
 import sys
 from fnmatch import fnmatchcase
@@ -38,14 +39,26 @@ FULL_SUITE_INPUTS = {
     "devenv.nix", "devenv.yaml", "devenv.lock", "Cargo.toml", "Cargo.lock",
     "rust-toolchain.toml", "rustfmt.toml", ".rustfmt.toml", "clippy.toml", ".clippy.toml",
     ".github/workflows/build.yml", ".github/workflows/ci-changes.yml",
-    "scripts/ci_changes.py", "scripts/ci_changed_paths.rb",
+    "scripts/ci_changes.py", "scripts/ci_changed_paths.rb", "scripts/ci_affected.py",
 }
 
+# Only these production packages can defer the graphics and release runs.
+# Changes to the engine, shared types, saves or the test harness stay broad.
+SOURCE_PACKAGES = {"crates/game", "crates/worldgen", "tools/benchmark"}
+TEST_PACKAGES = SOURCE_PACKAGES | {
+    "crates/assets", "crates/meshing", "crates/voxel", "crates/world",
+    "crates/world-store", "crates/environment",
+}
+SOURCE_ROOTS = {f"{package}/src" for package in SOURCE_PACKAGES}
+TEST_ROOTS = {f"{package}/tests" for package in TEST_PACKAGES}
 
-def classify(paths, full=False):
+
+def plan(paths, event, full=False):
     game = fmt = graphics = full
     shaders = full
     coverage = False
+    focused = event == "pull_request" and not full
+    roots = set()
     for path in paths:
         if (path in FULL_SUITE_INPUTS or path.startswith(TOOLCHAIN_INPUTS)
                 or path.endswith(("/Cargo.toml", "/build.rs"))):
@@ -61,14 +74,30 @@ def classify(paths, full=False):
         elif not any(fnmatchcase(path, pattern) for pattern in REPO_ONLY):
             game = True
             fmt |= path.endswith(".rs")
+            # Only emit allowlisted directory names, never raw filenames.
+            parts = path.split("/", 3)
+            root = "/".join(parts[:3])
+            if len(parts) == 4 and path.endswith(".rs") and root in SOURCE_ROOTS | TEST_ROOTS:
+                roots.add(root)
+            else:
+                focused = False
         # Shader modules are compiled in Cargo's output directory. Check all
         # shader inputs, including the compiler, reflection and ABI tests.
         if path.startswith(("assets/shaders/", "crates/shaders/")):
             shaders = True
-    return dict(game=game, fmt=fmt, graphics=graphics or game, shaders=shaders, coverage=coverage or game)
+    # Explicit graphics, shader, toolchain or coverage inputs require broad
+    # checks even alongside an otherwise eligible Rust edit.
+    if focused and roots and not (graphics or shaders or coverage):
+        return dict(game=False, fmt=False, graphics=False, shaders=False,
+                    coverage=False, affected=True), sorted(roots)
+    return dict(game=game, fmt=fmt, graphics=graphics or game,
+                shaders=shaders or (game and event == "push"),
+                coverage=coverage or game, affected=False), []
 
 
 if __name__ == "__main__":
-    paths = os.fsdecode(sys.stdin.buffer.read()).split("\0")
-    for job, selected in classify(filter(None, paths), full=sys.argv[1:] == ["--all"]).items():
+    paths = filter(None, os.fsdecode(sys.stdin.buffer.read()).split("\0"))
+    checks, roots = plan(paths, os.getenv("GITHUB_EVENT_NAME"), full=sys.argv[1:] == ["--all"])
+    for job, selected in checks.items():
         print(f"{job}={str(selected).lower()}")
+    print(f"roots={json.dumps(roots)}")

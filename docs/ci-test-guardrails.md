@@ -1,7 +1,7 @@
 # Rust CI and test guardrails
 
 [Build](../.github/workflows/build.yml) runs on pull requests to `dev`,
-pushes to `dev` and manual dispatches. The two stable check names are
+pushes to `dev`, nightly at 02:17 UTC and on manual dispatch. The two stable check names are
 `build` and `unit-test`. Both require the change classifier to succeed.
 Each selected job must pass. A skipped job counts only when the classifier
 explicitly deselected it.
@@ -15,11 +15,14 @@ shorter feedback on successful ones.
 
 [The shared classifier](../.github/workflows/ci-changes.yml) reads the
 full diff, including both sides of a rename. For pull requests it compares
-the head with the merge base. A manual dispatch selects all checks.
+the head with the merge base, even after a follow-up push. Nightly and
+manual Build runs select all Linux checks. Game changes pushed to `dev`
+run the full Linux suite, including shader validation, and workspace coverage.
 
 | Change | Checks selected by Build and Coverage |
 | --- | --- |
-| Rust source | Formatting, release build, unit matrix, graphics and coverage |
+| Eligible Rust PR (below) | One job for workspace formatting, affected-package Clippy and debug tests |
+| Other Rust PR | Formatting, release build, unit matrix, graphics and coverage |
 | Cargo manifests, lockfile, build scripts, toolchain or shared setup | The above plus dedicated shader validation |
 | GLSL or shader crate | Game checks plus shader validation, with formatting for Rust source |
 | SPIR-V size baseline alone | Shader validation |
@@ -32,6 +35,31 @@ game checks. The [diff reader](../scripts/ci_changed_paths.rb) ignores
 comments, formatting and literal runner-label changes in the three routed
 workflows. The [routing rules](../scripts/ci_changes.py) keep repository
 checks such as lint, security and workflow validation independent.
+
+### Affected packages on pull requests
+
+The fast path accepts Rust files under `src/` in `crates/game`,
+`crates/worldgen` and `tools/benchmark`. It also accepts Rust integration
+tests under `tests/` in those packages and in `crates/{assets,environment,meshing,voxel,world,world-store}`.
+Documentation can accompany these edits. A change to a shared fixture,
+engine source, build input or replay, for example, restores broad checks.
+
+The [affected job](../scripts/ci_affected.py) reads locked Cargo metadata
+and follows workspace path dependencies backwards from each changed source
+package. It includes indirect consumers and optional, target-specific,
+build and dev dependencies. Integration tests add only their own package.
+Cargo still builds any dependencies needed by the selected targets.
+
+One runner reuses the debug compiler cache, checks formatting and runs
+all-feature Clippy and debug tests for the selected packages. The `build`
+gate requires that job to pass and `unit-test` requires `build`. Release,
+graphics, workspace-wide tests and coverage run after merge. To reproduce
+a gameplay change or a test-only edit locally:
+
+```sh
+AFFECTED_ROOTS='["crates/game/src"]' devenv shell --profile unit -- python3 scripts/ci_affected.py
+AFFECTED_ROOTS='["crates/voxel/tests"]' devenv shell --profile unit -- python3 scripts/ci_affected.py
+```
 
 ## Toolchain and build
 
@@ -60,7 +88,7 @@ in the compiler statistics with the `cargo-release-timings` HTML artifact.
 The compile summary lists the slowest units and the actual linker; pinned
 Linux x86-64 Rust already uses bundled LLD.
 
-The `build` gate checks formatting and the Linux release binary, including
+On the full route, `build` checks formatting and the Linux release binary, including
 native dependencies and asset discovery. The uploaded binary is for build
 inspection. It needs native libraries and game data. The placeholder texture
 packs are restricted to local use. A manual dispatch can additionally build

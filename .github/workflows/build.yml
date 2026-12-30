@@ -5,6 +5,8 @@ on:
     branches: [dev]
   pull_request:
     branches: [dev]
+  schedule:
+    - cron: "17 2 * * *"
   workflow_dispatch:
     inputs:
       ref:
@@ -32,6 +34,29 @@ jobs:
     uses: ./.github/workflows/ci-changes.yml
     permissions:
       contents: read
+
+  affected:
+    needs: changes
+    if: needs.changes.outputs.affected == 'true'
+    runs-on: celesto-memory
+    permissions:
+      contents: read
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
+        with:
+          compiler-cache: unit-debug
+      - name: Format, lint and test affected packages
+        env:
+          AFFECTED_ROOTS: ${{ needs.changes.outputs.roots }}
+        run: devenv shell --profile unit -- python3 scripts/ci_affected.py
+      - name: Report compiler cache performance
+        if: always() && env.RUSTC_WRAPPER != ''
+        continue-on-error: true
+        run: '"$RUSTC_WRAPPER" --stop-server'
 
   fmt:
     needs: changes
@@ -106,7 +131,7 @@ jobs:
           retention-days: 7
 
   build:
-    needs: [changes, fmt, compile]
+    needs: [changes, fmt, compile, affected]
     if: always()
     runs-on: ubuntu-latest
     permissions: {}
@@ -116,9 +141,10 @@ jobs:
           CHANGES: ${{ needs.changes.result }}
           FMT: ${{ needs.changes.outputs.fmt }}:${{ needs.fmt.result }}
           COMPILE: ${{ needs.changes.outputs.game }}:${{ needs.compile.result }}
+          AFFECTED: ${{ needs.changes.outputs.affected }}:${{ needs.affected.result }}
         run: |
           test "$CHANGES" = success
-          for check in "$FMT" "$COMPILE"; do
+          for check in "$FMT" "$COMPILE" "$AFFECTED"; do
             case "$check" in true:success|false:skipped) ;; *) echo "Unexpected build result $check"; exit 1 ;; esac
           done
 
