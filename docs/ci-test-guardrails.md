@@ -11,21 +11,6 @@ independently after classification. The final gates still wait for every
 selected dependency. This trades some runner time on failing builds for
 shorter feedback on successful ones.
 
-OpenCode listens for a requested Build run on a same-repository PR. It
-resolves the open, non-draft PR by branch and exact head SHA via GitHub,
-checks out only trusted `dev`, and reviews the pinned diff. It does not
-download Build artifacts. Marking a draft ready requests a new Build.
-For a manual retry, dispatch `opencode-pr.yml` on `dev` with `pr_number`
-and `head_sha` after confirming the PR is synchronized.
-
-The required review status is posted on the PR's GitHub test merge
-commit, never on its reusable head. The listener pins `refs/pull/N/merge`
-and checks both parents against the reviewed base and head before publishing.
-If two eligible PRs to
-`dev` share a head commit, the gate blocks both. Give each a distinct
-head or close the duplicate, then dispatch a fresh review. If `dev`
-advances during review, synchronize and request a new review.
-
 ## Selecting work
 
 [The shared classifier](../.github/workflows/ci-changes.yml) reads the
