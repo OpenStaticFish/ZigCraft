@@ -72,6 +72,11 @@ runs:
         [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
         nix profile add "github:NixOS/nixpkgs/$revision#devenv"
 
+        # On cold runners devenv can reference rustup's patchelf patch
+        # before registering it. Evaluate the locked derivation with Nix
+        # itself, including source inputs (not just the binary substitute).
+        nix path-info --no-eval-cache --derivation "github:NixOS/nixpkgs/$revision#rustup"
+
     - name: Verify devenv installation
       shell: bash
       run: devenv version

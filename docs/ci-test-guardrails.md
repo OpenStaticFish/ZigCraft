@@ -60,8 +60,9 @@ installing devenv; misses build normally. Only the warm-up job publishes it.
 Cargo parallelism respects CPU affinity, cgroup v2 quotas and available
 memory (2 GiB reserved plus 2 GiB per worker, minimum one). Build uses
 separate 512 MiB sccache directories for release, each unit profile and
-graphics. Actions snapshots are immutable per toolchain and dependency key;
-warm runs reuse matching objects, not complete targets. Compare cache hits
+graphics. Each week's first successful build seeds an immutable snapshot
+from the previous compatible toolchain and dependency key. Later runs reuse
+matching objects, not complete targets. Compare cache hits
 in the compiler statistics with the `cargo-release-timings` HTML artifact.
 The compile summary lists the slowest units and the actual linker; pinned
 Linux x86-64 Rust already uses bundled LLD.
