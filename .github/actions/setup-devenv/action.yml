@@ -2,6 +2,9 @@ name: Setup devenv
 description: Install Nix (primary/fallback), devenv CLI, and restore the devenv shell cache
 
 inputs:
+  game-shell:
+    description: Restore the game environment and register its Nix inputs
+    default: "false"
   cache-key-prefix:
     description: Prefix for the cache primary key
     required: false
@@ -52,6 +55,7 @@ runs:
     # Restore before installing profiles so a store import cannot invalidate
     # paths already referenced by the newly installed devenv CLI.
     - name: Restore prebuilt Nix environment
+      if: inputs.game-shell == 'true'
       id: store
       continue-on-error: true
       uses: nix-community/cache-nix-action@v7
@@ -62,6 +66,8 @@ runs:
 
     - name: Install devenv from the locked nixpkgs revision
       shell: bash
+      env:
+        GAME_SHELL: ${{ inputs.game-shell }}
       run: |
         set -euo pipefail
         if ! command -v jq >/dev/null; then
@@ -71,6 +77,7 @@ runs:
         revision=$(jq -er '.nodes[.nodes[.root].inputs.nixpkgs].locked.rev' devenv.lock)
         [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
         nix profile add "github:NixOS/nixpkgs/$revision#devenv"
+        if [[ "$GAME_SHELL" != true ]]; then exit 0; fi
 
         # Cold devenv evaluation can miss transitive source paths (including
         # rustup's patch and Lua's utils.sh). Register the derivations for

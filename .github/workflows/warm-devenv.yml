@@ -28,6 +28,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-devenv
         with:
+          game-shell: "true"
           publish-environment: "true"
       - name: Realize all CI shell dependencies before saving the store
         run: |

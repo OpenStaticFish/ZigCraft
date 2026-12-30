@@ -9,6 +9,8 @@ runs:
   using: composite
   steps:
     - uses: ./.github/actions/setup-devenv
+      with:
+        game-shell: "true"
 
     # Only dependency downloads are shared across different jobs.
     - name: Cache Cargo downloads
