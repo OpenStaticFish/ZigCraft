@@ -85,7 +85,7 @@ jobs:
   build:
     needs: [changes, fmt, compile]
     if: always()
-    runs-on: celesto-micro
+    runs-on: ubuntu-latest
     permissions: {}
     steps:
       - name: Verify selected build checks
@@ -158,7 +158,7 @@ jobs:
 
   unit-test:
     permissions: {}
-    runs-on: celesto-micro
+    runs-on: ubuntu-latest
     needs: [changes, build, unit-test-matrix, shader-validation, integration-test]
     if: always()
     steps:
