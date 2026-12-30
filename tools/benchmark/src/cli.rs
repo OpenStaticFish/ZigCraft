@@ -187,7 +187,7 @@ pub struct Workload {
     /// Optional per-frame CPU times and matched GPU timestamps in CSV.
     #[arg(long)]
     pub trace: Option<PathBuf>,
-    /// Export per-frame Perfetto and ZigCraft Tracy-frame interchange files.
+    /// Export per-frame Perfetto and Craftination Tracy-frame interchange files.
     #[arg(long)]
     pub profile_dir: Option<PathBuf>,
 }

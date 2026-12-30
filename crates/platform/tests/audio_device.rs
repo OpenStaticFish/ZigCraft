@@ -8,10 +8,10 @@ use zc_platform::audio::Audio;
 fn missing_device_falls_back_and_dummy_output_can_reopen() -> anyhow::Result<()> {
     let sdl = sdl3::init()?;
     for (driver, enabled) in [
-        ("zigcraft-unavailable", false),
+        ("craftination-unavailable", false),
         ("dummy", true),
         ("dummy", true),
-        ("zigcraft-unavailable", false),
+        ("craftination-unavailable", false),
     ] {
         assert!(set_with_priority(
             "SDL_AUDIO_DRIVER",

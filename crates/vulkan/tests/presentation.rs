@@ -16,7 +16,7 @@ fn private_compositor_present_resize_and_vsync() {
     let sdl = sdl3::init().unwrap();
     let video = sdl.video().unwrap();
     let mut window = video
-        .window("ZigCraft Vulkan WSI test", 320, 180)
+        .window("Craftination Vulkan WSI test", 320, 180)
         .vulkan()
         .resizable()
         .build()

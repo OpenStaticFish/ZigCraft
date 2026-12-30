@@ -107,7 +107,7 @@ class DiscussionPublisherTests(unittest.TestCase):
                 """],
                 env={
                     **os.environ,
-                    "GITHUB_REPOSITORY": "OpenStaticFish/ZigCraft",
+                    "GITHUB_REPOSITORY": "OpenStaticFish/Craftination",
                     "GITHUB_EVENT_PATH": str(files / "event"),
                     "GITHUB_SHA": "a" * 40,
                     "TMPDIR": directory,
@@ -128,7 +128,7 @@ class DiscussionPublisherTests(unittest.TestCase):
     def test_slash_reply_is_not_posted_if_access_is_revoked_during_preview(self):
         with tempfile.TemporaryDirectory() as directory:
             files = Path(directory)
-            issue_url = "https://api.github.com/repos/OpenStaticFish/ZigCraft/issues/1005"
+            issue_url = "https://api.github.com/repos/OpenStaticFish/Craftination/issues/1005"
             user = {"id": 7, "login": "maintainer", "type": "User"}
             issue = {"id": 10, "number": 1005, "url": issue_url, "state": "open",
                      "title": "Issue", "body": "", "labels": [], "user": user}
@@ -165,7 +165,7 @@ class DiscussionPublisherTests(unittest.TestCase):
                 """],
                 env={
                     **os.environ,
-                    "GITHUB_REPOSITORY": "OpenStaticFish/ZigCraft",
+                    "GITHUB_REPOSITORY": "OpenStaticFish/Craftination",
                     "GITHUB_EVENT_PATH": str(files / "event"),
                     "GITHUB_EVENT_NAME": "issue_comment",
                     "GITHUB_RUN_ATTEMPT": "1",

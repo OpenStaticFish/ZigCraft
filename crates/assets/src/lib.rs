@@ -27,13 +27,13 @@ fn checkout_assets(directory: &Path) -> Option<PathBuf> {
         .take(3)
         .find(|p| p.file_name().is_some_and(|name| name == "target"))?;
     let root = target.parent()?;
-    (root.join("Cargo.toml").is_file() && root.join("apps/zigcraft/Cargo.toml").is_file())
+    (root.join("Cargo.toml").is_file() && root.join("apps/craftination/Cargo.toml").is_file())
         .then(|| root.join("assets"))
 }
 
 fn locate(directory: &Path, working: &Path) -> Option<PathBuf> {
     [
-        directory.join("../share/zigcraft/assets"),
+        directory.join("../share/craftination/assets"),
         directory.join("assets"),
         working.join("assets"),
     ]
@@ -72,7 +72,7 @@ impl Assets {
                 return Ok(Self::new(candidate.canonicalize()?));
             }
         }
-        anyhow::bail!("could not locate ZigCraft assets, pass --assets <directory>")
+        anyhow::bail!("could not locate Craftination assets, pass --assets <directory>")
     }
 
     pub fn packs(&self) -> Result<Vec<String>> {
@@ -194,11 +194,11 @@ mod tests {
         let release = root.join("target/release");
         let assets = assets_at(root)?;
         assert_eq!(locate(&release, &cwd), None);
-        fs::create_dir_all(root.join("apps/zigcraft"))?;
+        fs::create_dir_all(root.join("apps/craftination"))?;
         fs::write(root.join("Cargo.toml"), "")?;
-        fs::write(root.join("apps/zigcraft/Cargo.toml"), "")?;
+        fs::write(root.join("apps/craftination/Cargo.toml"), "")?;
         assert_eq!(locate(&release, &cwd).as_ref(), Some(&assets));
-        let pinned = root.join("target/x86_64-unknown-linux-gnu/release/.zigcraft-run-abc");
+        let pinned = root.join("target/x86_64-unknown-linux-gnu/release/.craftination-run-abc");
         assert_eq!(locate(&pinned, &cwd).as_ref(), Some(&assets));
         assert_eq!(locate(&root.join("dist/bin"), &cwd), None);
         Ok(())
@@ -212,7 +212,7 @@ mod tests {
         assert_eq!(locate(&bin, tree.path()), Some(working));
         let adjacent = assets_at(&bin)?;
         assert_eq!(locate(&bin, tree.path()), Some(adjacent));
-        let bundle = assets_at(&tree.path().join("app/share/zigcraft"))?;
+        let bundle = assets_at(&tree.path().join("app/share/craftination"))?;
         assert_eq!(
             locate(&bin, tree.path()).unwrap().canonicalize()?,
             bundle.canonicalize()?

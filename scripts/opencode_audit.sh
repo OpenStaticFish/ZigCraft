@@ -51,5 +51,5 @@ if grep -qx true "$work/duplicate"; then
     exit 0
 fi
 printf '\n<!-- opencode-audit:%s -->\n<!-- opencode-audit-run:%s -->\n' "$marker" "$GITHUB_RUN_ID" >> "$work/body"
-bash scripts/ensure_label.sh automated-audit 'Automated ZigCraft audit findings' 1D76DB
+bash scripts/ensure_label.sh automated-audit 'Automated Craftination audit findings' 1D76DB
 gh issue create --title "$title" --label automated-audit --body-file "$work/body"

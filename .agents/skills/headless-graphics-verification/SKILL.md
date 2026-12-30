@@ -1,6 +1,6 @@
 ---
 name: headless-graphics-verification
-description: Verify ZigCraft Vulkan, shaders, render passes, graphics settings, UI, screenshots, swapchain and offscreen work.
+description: Verify Craftination Vulkan, shaders, render passes, graphics settings, UI, screenshots, swapchain and offscreen work.
 ---
 
 ## Local checks

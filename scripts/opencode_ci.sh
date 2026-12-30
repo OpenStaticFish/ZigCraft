@@ -6,7 +6,7 @@ agent=inspect
 if [[ "$TASK" == test-writer ]]; then agent=test-writer; fi
 export OPENCODE_CONFIG="$GITHUB_WORKSPACE/.github/opencode/provider.json"
 unset GH_TOKEN GITHUB_TOKEN ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_RUNTIME_TOKEN
-opencode --standalone run --title "ZigCraft CI: $TASK" --agent "$agent" --format json "$@" |
+opencode --standalone run --title "Craftination CI: $TASK" --agent "$agent" --format json "$@" |
     jq -ner '
       reduce inputs as $e ({text:"", done:false};
         if $e.type == "error" then error("OpenCode request failed")

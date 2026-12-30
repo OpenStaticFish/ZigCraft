@@ -83,7 +83,7 @@ enum Task {
     },
     /// Take a screenshot or the full lighting comparison matrix.
     Capture {
-        #[arg(long, default_value = "screenshots/zigcraft.png")]
+        #[arg(long, default_value = "screenshots/craftination.png")]
         output: PathBuf,
         #[arg(long,value_parser=["lighting"])]
         matrix: Option<String>,
@@ -322,7 +322,7 @@ fn main() -> Result<()> {
         } => {
             let app = game(release)?;
             if matrix.is_some() {
-                let out = if output == Path::new("screenshots/zigcraft.png") {
+                let out = if output == Path::new("screenshots/craftination.png") {
                     Path::new("screenshots/lighting")
                 } else {
                     output.as_path()

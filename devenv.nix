@@ -16,7 +16,7 @@ let
     buildInputs = [ pkgs.freetype ];
 
     # The upstream top-level target normally pulls the optional debugger
-    # library too. ZigCraft consumes only Core through the C ABI bridge.
+    # library too. Craftination consumes only Core through the C ABI bridge.
     postPatch = ''
       substituteInPlace Source/CMakeLists.txt --replace-fail 'add_subdirectory("Debugger")' ""
       substituteInPlace CMakeLists.txt --replace-fail 'target_link_libraries(rmlui INTERFACE rmlui_core rmlui_debugger)' 'target_link_libraries(rmlui INTERFACE rmlui_core)'
@@ -61,7 +61,7 @@ let
       libdir=$out/lib
       includedir=$out/include
 
-      Name: ZigCraft RmlUi bridge
+      Name: Craftination RmlUi bridge
       Description: C ABI bridge for RmlUi 6.2 Core and SDL3
       Version: 6.2
       Requires: sdl3 freetype2
@@ -80,7 +80,7 @@ let
 
   # A private headless compositor has no keyboard seat for GTK. Keep
   # libdecor's Cairo plugin isolated from normal interactive windows.
-  headlessDecor = pkgs.runCommand "zigcraft-headless-decor" { } ''
+  headlessDecor = pkgs.runCommand "craftination-headless-decor" { } ''
     mkdir -p $out
     ln -s ${pkgs.libdecor}/lib/libdecor/plugins-1/libdecor-cairo.so $out/
   '';
@@ -131,13 +131,13 @@ in
     RUSTFLAGS = "-Lnative=${pkgs.glibc}/lib";
   };
 
-  tasks."zigcraft:build".exec = ''
+  tasks."craftination:build".exec = ''
     set -euo pipefail
-    cargo build --locked --release -p zigcraft
+    cargo build --locked --release -p craftination
   '';
 
   enterShell = ''
-    echo "ZigCraft • $(rustc --version) • SDL $(pkg-config --modversion sdl3)"
+    echo "Craftination • $(rustc --version) • SDL $(pkg-config --modversion sdl3)"
   '';
 
   profiles = {

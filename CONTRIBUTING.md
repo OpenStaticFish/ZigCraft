@@ -1,6 +1,6 @@
-# Contributing to ZigCraft
+# Contributing to Craftination
 
-Thank you for your interest in contributing to ZigCraft! This is primarily a solo, AI-assisted project, but well-scoped contributions are welcome. This document covers the development workflow, coding conventions, and how to get started.
+Thank you for your interest in contributing to Craftination! This is primarily a solo, AI-assisted project, but well-scoped contributions are welcome. This document covers the development workflow, coding conventions, and how to get started.
 
 ---
 
@@ -259,8 +259,8 @@ of a particular dependency.
 
 ## Getting Help
 
-- 📖 [Issues](https://github.com/OpenStaticFish/ZigCraft/issues) - Report bugs or request features
-- 💬 [Discussions](https://github.com/OpenStaticFish/ZigCraft/discussions) - Ask questions
+- 📖 [Issues](https://github.com/OpenStaticFish/Craftination/issues) - Report bugs or request features
+- 💬 [Discussions](https://github.com/OpenStaticFish/Craftination/discussions) - Ask questions
 - 📚 [AGENTS.md](AGENTS.md) - Agent coding guidelines
 
 ---

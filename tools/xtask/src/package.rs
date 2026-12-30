@@ -9,21 +9,21 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-const ASSETS: &str = "share/zigcraft/assets";
-const LICENSES: &str = "share/licenses/zigcraft";
+const ASSETS: &str = "share/craftination/assets";
+const LICENSES: &str = "share/licenses/craftination";
 const LOCAL_NOTICE: &str = r#"# Local development only
 
 Do not distribute this installation. The default and pbr-test texture packs
 include development work with incomplete redistribution terms. Some default
 textures come from third-party packs including Classic Faithful 64x Jappa.
-Keep the original notice in share/zigcraft/assets/textures/README.md.
+Keep the original notice in share/craftination/assets/textures/README.md.
 
-Run bin/zigcraft on this Linux host. The installation directory can move.
+Run bin/craftination on this Linux host. The installation directory can move.
 The native libraries, dynamic loader and graphics driver remain on the host.
 Keep the libraries listed in manifest.json available, including any Nix store
-paths. Run bin/zigcraft --check-assets for a display-independent check.
+paths. Run bin/craftination --check-assets for a display-independent check.
 
-The project license is in share/licenses/zigcraft/LICENSE. See that directory
+The project license is in share/licenses/craftination/LICENSE. See that directory
 for dependency metadata and additional notices. Review licenses and replace
 placeholder content before preparing any public build.
 "#;
@@ -39,7 +39,7 @@ v7, LGPL-2.1-or-later. Its noise helpers are BSD-style licensed.
 https://github.com/luanti-org/luanti/blob/master/src/mapgen/mapgen_v7.cpp
 
 The local build uses SDL3 and the Vulkan loader. Optional RmlUi builds also
-use the ZigCraft RmlUi bridge, RmlUi and FreeType. The operating system
+use the Craftination RmlUi bridge, RmlUi and FreeType. The operating system
 provides the shared libraries listed in manifest.json.
 
 crates.json records the Cargo dependency graph's declared licenses.
@@ -50,7 +50,7 @@ records help with attribution. They do not certify distribution rights.
 #[derive(clap::Args)]
 pub struct Args {
     /// New installation directory. Existing paths are left untouched.
-    #[arg(short, long, default_value = "dist/zigcraft-linux")]
+    #[arg(short, long, default_value = "dist/craftination-linux")]
     output: PathBuf,
     /// Build with the native RmlUi bridge, or require it in a supplied binary.
     #[arg(long)]
@@ -80,7 +80,7 @@ fn existing_release() -> Result<PathBuf> {
     if let Some(target) = env::var_os("CARGO_BUILD_TARGET") {
         dir.push(target);
     }
-    Ok(dir.join("release/zigcraft"))
+    Ok(dir.join("release/craftination"))
 }
 
 fn notice(path: &Path) -> bool {
@@ -219,7 +219,7 @@ fn metadata(rmlui: bool) -> Result<Value> {
         "--offline",
         "--format-version=1",
         "--manifest-path",
-        "apps/zigcraft/Cargo.toml",
+        "apps/craftination/Cargo.toml",
         "--filter-platform",
         host,
     ]);
@@ -371,10 +371,10 @@ pub fn run(args: Args) -> Result<()> {
         .context("output needs a parent directory")?;
     fs::create_dir_all(parent)?;
     let stage = tempfile::Builder::new()
-        .prefix(".zigcraft-package-")
+        .prefix(".craftination-package-")
         .tempdir_in(parent)?;
     let root = stage.path();
-    let game = root.join("bin/zigcraft");
+    let game = root.join("bin/craftination");
     let native = install_binary(&source, &game)?;
     let files = assets(&root.join(ASSETS))?;
     let check = verify_assets(&game, &root.join(ASSETS), args.rmlui)?;
@@ -384,7 +384,7 @@ pub fn run(args: Args) -> Result<()> {
         "schema_version":1,
         "redistributable":false,
         "build":mode,
-        "executable":"bin/zigcraft",
+        "executable":"bin/craftination",
         "asset_probe":check,
         "asset_files":files,
         "host_runtime":native,
@@ -404,7 +404,7 @@ pub fn run(args: Args) -> Result<()> {
     println!(
         "Local development only. Keep the host libraries. Do not distribute placeholder packs."
     );
-    println!("{}", destination.join("bin/zigcraft").display());
+    println!("{}", destination.join("bin/craftination").display());
     Ok(())
 }
 

@@ -1474,7 +1474,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "zigcraft"
+name = "craftination"
 version = "0.1.0"
 dependencies = [
  "anyhow",

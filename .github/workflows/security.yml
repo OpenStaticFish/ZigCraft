@@ -94,6 +94,6 @@ jobs:
         with:
           path: .
           format: cyclonedx-json
-          output-file: zigcraft.cdx.json
+          output-file: craftination.cdx.json
           upload-artifact: true
           dependency-snapshot: true

@@ -17,7 +17,7 @@ jobs:
   audit:
     if: >-
       vars.OPENCODE_AUDIT_ENABLED == 'true' &&
-      github.repository == 'OpenStaticFish/ZigCraft' && github.ref == 'refs/heads/dev' &&
+      github.repository == 'OpenStaticFish/Craftination' && github.ref == 'refs/heads/dev' &&
       github.event.repository.default_branch == 'dev'
     permissions:
       contents: read

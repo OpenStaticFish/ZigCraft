@@ -1,11 +1,11 @@
 ---
 name: pr-autopilot
-description: Fully automate ZigCraft pull request follow-through after creating a PR. Use when asked to watch a PR, react to AI code-review comments, fix CI/test failures, keep updating the branch, and auto-merge only when the PR is green and approved/mergeable.
+description: Fully automate Craftination pull request follow-through after creating a PR. Use when asked to watch a PR, react to AI code-review comments, fix CI/test failures, keep updating the branch, and auto-merge only when the PR is green and approved/mergeable.
 ---
 
 ## Role
 
-You are responsible for taking a ZigCraft pull request from creation to a green, mergeable state without stopping early.
+You are responsible for taking a Craftination pull request from creation to a green, mergeable state without stopping early.
 
 Use this skill after creating a PR, or when the user explicitly asks you to monitor and complete an existing PR.
 
@@ -68,7 +68,7 @@ For failed checks:
 5. Run the smallest relevant local verification first, then broader verification when the fix is likely complete.
 6. Commit and push the fix to the PR branch.
 
-For ZigCraft, default verification includes:
+For Craftination, default verification includes:
 
 ```bash
 devenv shell -- cargo fmt --all

@@ -63,7 +63,7 @@ jobs:
           VALIDATION: ${{ steps.validation.outcome }}
         run: |
           {
-            echo '## ZigCraft profiling'
+            echo '## Craftination profiling'
             echo "Capture and trace verification finished with status $OUTCOME."
             echo "Vulkan validation finished with status $VALIDATION."
             echo 'The profiling artifact includes the benchmark report, CSV frames, slow-frame summary and Perfetto and Tracy JSON when available.'

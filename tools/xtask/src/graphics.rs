@@ -54,7 +54,7 @@ pub struct Args {
     output: PathBuf,
 }
 
-const SOCKET: &str = "zigcraft-private";
+const SOCKET: &str = "craftination-private";
 struct Weston {
     runtime: TempDir,
     child: Child,
@@ -390,7 +390,7 @@ impl Args {
         let mut cmd = Command::new("timeout");
         display.configure(isolate(&mut cmd));
         super::run(
-            cmd.env("SDL_AUDIO_DRIVER", "zigcraft-unavailable")
+            cmd.env("SDL_AUDIO_DRIVER", "craftination-unavailable")
                 .env("RUST_LOG", "info")
                 .args(["-k", "10s", "150s"])
                 .arg(app)

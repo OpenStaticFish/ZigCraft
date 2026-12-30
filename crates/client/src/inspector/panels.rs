@@ -86,7 +86,7 @@ impl Panels {
         }
         let mut open = true;
         let [w, h] = ui.io().display_size;
-        ui.window("ZigCraft inspector")
+        ui.window("Craftination inspector")
             .opened(&mut open)
             .position([w * 0.5, h * 0.5], Condition::FirstUseEver)
             .position_pivot([0.5, 0.5])

@@ -1,4 +1,4 @@
-# ZigCraft benchmark measurements
+# Craftination benchmark measurements
 
 The game executable owns the render loop. This crate supplies the camera
 paths, ordered frame sampling, resource limits and schema-4 interchange. The
@@ -12,7 +12,7 @@ warmup. The following example takes a short local measurement from an
 already built executable.
 
 ```sh
-timeout 120s target/release/zigcraft benchmark --preset low --scenario traversal \
+timeout 120s target/release/craftination benchmark --preset low --scenario traversal \
   --duration 5 --world normal --output target/benchmarks/low/traversal.json
 ```
 

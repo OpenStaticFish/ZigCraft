@@ -118,8 +118,8 @@ impl Host {
             layers.push(c"VK_LAYER_KHRONOS_validation".as_ptr());
         }
         let app_info = vk::ApplicationInfo::default()
-            .application_name(c"ZigCraft")
-            .engine_name(c"ZigCraft")
+            .application_name(c"Craftination")
+            .engine_name(c"Craftination")
             .api_version(api_version);
         let create = vk::InstanceCreateInfo::default()
             .application_info(&app_info)

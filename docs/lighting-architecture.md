@@ -1,6 +1,6 @@
 # Lighting architecture
 
-ZigCraft stores skylight and RGB block light in `zc_voxel::PackedLight`.
+Craftination stores skylight and RGB block light in `zc_voxel::PackedLight`.
 The gameplay clock, atmospheric scattering and weather live in
 [zc-environment](../crates/environment/README.md). Moving the sun changes
 the appearance of skylight in the shader without relighting voxel storage.

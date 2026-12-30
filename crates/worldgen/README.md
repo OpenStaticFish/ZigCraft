@@ -1,4 +1,4 @@
-# ZigCraft world generation
+# Craftination world generation
 
 `zc-worldgen` generates a 16 × 256 × 16 chunk from a seed, generator ID,
 generation options and chunk coordinates. A generator is immutable and safe to
@@ -132,7 +132,7 @@ cargo run --release -p zc-worldgen --bin worldgen-climate-snapshot -- --output t
 cargo run --release -p zc-worldgen --bin worldgen-climate-snapshot -- --format ppm --field humidity --output target/humidity.ppm
 ```
 
-The fixtures come from ZigCraft commit `6346dc24` using Zig 0.16.0.
+The fixtures come from Craftination commit `6346dc24` using Zig 0.16.0.
 [Chunk checksums](tests/chunks.txt) list generator index, unsigned seed,
 chunk X and Z, followed by CRC32s of blocks, biomes, little-endian heights
 and packed light. The generator checks the first three payloads. The last

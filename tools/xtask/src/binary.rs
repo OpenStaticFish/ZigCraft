@@ -26,7 +26,7 @@ impl Deref for Game {
 impl Game {
     fn pin(source: &Path) -> Result<Self> {
         let directory = tempfile::Builder::new()
-            .prefix(".zigcraft-run-")
+            .prefix(".craftination-run-")
             .tempdir_in(source.parent().context("game has no parent directory")?)?;
         let path = directory
             .path()
@@ -69,16 +69,16 @@ impl Features {
         let dir =
             env::var_os("CARGO_TARGET_DIR").map_or_else(|| PathBuf::from("target"), PathBuf::from);
         fs::create_dir_all(&dir)?;
-        let lock = fs::File::create(dir.join(".zigcraft-xtask-build.lock"))?;
+        let lock = fs::File::create(dir.join(".craftination-xtask-build.lock"))?;
         lock.lock()?;
         let mut cargo = Command::new(env!("CARGO"));
         cargo.args([
             "build",
             "--locked",
             "-p",
-            "zigcraft",
+            "craftination",
             "--bin",
-            "zigcraft",
+            "craftination",
             "--message-format=json-render-diagnostics",
         ]);
         if self.no_default_features {
@@ -103,13 +103,13 @@ impl Features {
         for line in result.stdout.split(|&b| b == b'\n') {
             if let Ok(message) = serde_json::from_slice::<Value>(line)
                 && message["reason"] == "compiler-artifact"
-                && message["target"]["name"] == "zigcraft"
+                && message["target"]["name"] == "craftination"
                 && let Some(path) = message["executable"].as_str()
             {
                 return Game::pin(Path::new(path));
             }
         }
-        anyhow::bail!("Cargo did not emit a ZigCraft executable")
+        anyhow::bail!("Cargo did not emit a Craftination executable")
     }
 }
 
@@ -120,7 +120,7 @@ mod tests {
     #[test]
     fn concurrent_tasks_retain_their_own_build_and_release_it_on_drop() -> Result<()> {
         let target = tempfile::tempdir()?;
-        let path = target.path().join("zigcraft");
+        let path = target.path().join("craftination");
         fs::write(&path, b"rmlui")?;
         let menu = Game::pin(&path)?;
         fs::write(&path, b"default")?;

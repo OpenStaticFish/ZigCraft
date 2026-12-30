@@ -1,4 +1,4 @@
-//! CPU-only ZigCraft world storage. An absent slot is distinct from a corrupt
+//! CPU-only Craftination world storage. An absent slot is distinct from a corrupt
 //! one. A writer commits whole snapshots, a reader always sees a complete file.
 #![forbid(unsafe_code)]
 

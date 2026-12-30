@@ -43,7 +43,7 @@ fn markdown(root: &Path, files: &str) -> Result<String> {
     }
     ensure!(!groups.is_empty(), "no tracked text sources found");
     let mut output = String::from(
-        "# ZigCraft source report\n\nTracked text files, including blank lines and comments.\n\n| Language | Files | Lines |\n| --- | ---: | ---: |\n",
+        "# Craftination source report\n\nTracked text files, including blank lines and comments.\n\n| Language | Files | Lines |\n| --- | ---: | ---: |\n",
     );
     let mut totals = (0, 0);
     for (language, entries) in &groups {

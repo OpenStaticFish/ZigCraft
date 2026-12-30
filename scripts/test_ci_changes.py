@@ -25,7 +25,7 @@ class ChangeRoutingTests(unittest.TestCase):
         self.assert_jobs(["docs/shaders/spirv-sizes.json"], "shaders")
 
     def test_every_workspace_root_triggers_formatting_and_runtime(self):
-        for path in ("crates/world/src/lighting.rs", "apps/zigcraft/src/main.rs",
+        for path in ("crates/world/src/lighting.rs", "apps/craftination/src/main.rs",
                      "tools/benchmark/tests/runner.rs", "tools/xtask/src/benchmark.rs"):
             with self.subTest(path=path):
                 self.assert_jobs([path], "fmt", "game", "graphics", "coverage")

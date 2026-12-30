@@ -16,7 +16,7 @@ submissions retire, the benchmark runner writes four files.
 | `fixed-world-profile.json` | Schema 4 benchmark metrics, workload, configuration and completion evidence |
 | `trace.csv` | One row per sampled CPU frame, with the submission ID, host phases, workload, queues, memory and matched GPU duration |
 | `perfetto-trace.json` | Trace-event JSON for Perfetto. Inspect a CPU frame's arguments for its GPU measurements |
-| `tracy-frame.json` | ZigCraft's JSON interchange format `zigcraft-tracy-frame-v1`. A reader for this format is required |
+| `tracy-frame.json` | Craftination's JSON interchange format `zigcraft-tracy-frame-v1`. A reader for this format is required |
 
 Trace event timestamps and durations are in microseconds relative to the
 sampled window. CPU and GPU clocks have independent origins. GPU durations

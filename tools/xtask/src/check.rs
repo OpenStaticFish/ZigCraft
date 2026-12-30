@@ -101,8 +101,8 @@ fn verify(graph: &BTreeMap<String, BTreeSet<String>>) -> Result<()> {
             }
             match target {
                 "ash" => ensure!(name == "zc-vulkan", "{}", error()),
-                "zc-vulkan" | "zc-client" => ensure!(name == "zigcraft", "{}", error()),
-                "zc-benchmark" => ensure!(matches!(name, "zigcraft" | "xtask"), "{}", error()),
+                "zc-vulkan" | "zc-client" => ensure!(name == "craftination", "{}", error()),
+                "zc-benchmark" => ensure!(matches!(name, "craftination" | "xtask"), "{}", error()),
                 "egui" | "imgui" | "zc-rmlui" => ensure!(name == "zc-client", "{}", error()),
                 _ => {}
             }
@@ -202,9 +202,9 @@ mod tests {
             ("zc-game", "zc-renderer"),
             ("zc-renderer", "ash"),
             ("zc-client", "zc-vulkan"),
-            ("zigcraft", "ash"),
+            ("craftination", "ash"),
             ("zc-client", "zc-benchmark"),
-            ("zigcraft", "imgui"),
+            ("craftination", "imgui"),
             ("zc-vulkan", "zc-client"),
         ] {
             graph.entry(name.into()).or_default().insert(dep.into());

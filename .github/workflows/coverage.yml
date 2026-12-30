@@ -75,7 +75,7 @@ jobs:
           files: coverage/lcov.info
           disable_search: true
           flags: unit
-          name: zigcraft-rust
+          name: craftination-rust
           fail_ci_if_error: false
           token: ${{ secrets.CODECOV_TOKEN }}
 
@@ -95,7 +95,7 @@ jobs:
         uses: actions/github-script@v8
         with:
           script: |
-            const marker = '<!-- zigcraft-rust-coverage -->';
+            const marker = '<!-- craftination-rust-coverage -->';
             const body = [marker, '### Rust coverage', '',
               'The `rust-coverage` artifact contains LCOV line data for this PR. Codecov reporting is advisory.'
             ].join('\n');

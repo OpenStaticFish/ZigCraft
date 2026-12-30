@@ -68,18 +68,18 @@ jobs:
 
       - name: Compile the release game and check native dependencies
         run: |
-          devenv shell --profile unit -- cargo build --locked --release -p zigcraft
-          devenv shell --profile unit -- cargo xtask doctor --binary target/release/zigcraft
+          devenv shell --profile unit -- cargo build --locked --release -p craftination
+          devenv shell --profile unit -- cargo xtask doctor --binary target/release/craftination
 
       # The development texture packs cannot be redistributed.
       - name: Stage the Linux build-only binary
-        run: install -Dm755 target/release/zigcraft dist/zigcraft-linux
+        run: install -Dm755 target/release/craftination dist/craftination-linux
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v7
         with:
-          name: zigcraft
-          path: dist/zigcraft-linux
+          name: craftination
+          path: dist/craftination-linux
           if-no-files-found: error
           retention-days: 7
 
@@ -121,7 +121,7 @@ jobs:
 
       - name: Check the game without optional UI features
         if: matrix.profile == 'debug'
-        run: devenv shell --profile unit -- cargo check --locked -p zigcraft --no-default-features
+        run: devenv shell --profile unit -- cargo check --locked -p craftination --no-default-features
 
       - name: Run Clippy, crate boundary checks, tests and fuzz cases
         uses: ./.github/actions/run-with-log
@@ -209,7 +209,7 @@ jobs:
           command: devenv shell --profile graphics -- cargo xtask graphics all --rmlui --compositor pixman --output screenshots/graphics
         env:
           VK_LAYER_ENABLES: VK_VALIDATION_FEATURE_ENABLE_BEST_PRACTICES_EXT,VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT
-          ZIGCRAFT_MINIDUMP_DIR: ${{ github.workspace }}/zigcraft-minidumps
+          ZIGCRAFT_MINIDUMP_DIR: ${{ github.workspace }}/craftination-minidumps
 
       - name: Fail on Vulkan validation log errors
         uses: ./.github/actions/check-vulkan-log
@@ -232,7 +232,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: integration-minidumps
-          path: zigcraft-minidumps/**/*.dmp
+          path: craftination-minidumps/**/*.dmp
           if-no-files-found: ignore
           retention-days: 14
 
@@ -246,11 +246,11 @@ jobs:
       matrix:
         include:
           - os: windows-latest
-            artifact_name: zigcraft-windows
-            binary_path: target/release/zigcraft.exe
+            artifact_name: craftination-windows
+            binary_path: target/release/craftination.exe
           - os: macos-latest
-            artifact_name: zigcraft-macos-build-only
-            binary_path: target/release/zigcraft
+            artifact_name: craftination-macos-build-only
+            binary_path: target/release/craftination
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
@@ -295,7 +295,7 @@ jobs:
           echo "PKG_CONFIG_PATH=$(brew --prefix sdl3)/lib/pkgconfig" >> "$GITHUB_ENV"
 
       - name: Build without the optional native UI integrations
-        run: cargo build --locked --release -p zigcraft --no-default-features
+        run: cargo build --locked --release -p craftination --no-default-features
 
       - name: Upload platform binary
         uses: actions/upload-artifact@v7

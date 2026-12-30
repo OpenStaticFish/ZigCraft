@@ -5,7 +5,7 @@
   "snapshots": false,
   "providers": {
     "zigcraft": {
-      "name": "ZigCraft private proxy",
+      "name": "Craftination private proxy",
       "env": ["OPENCODE_PROXY_KEY"],
       "package": "@opencode/ai/providers/openai-compatible/responses",
       "settings": { "baseURL": "{env:OPENCODE_PROXY_BASE_URL}", "transport": "http" },

@@ -1,4 +1,4 @@
-//! ZigCraft chunk versions 2 and 3. The checksum covers the payload only.
+//! Craftination chunk versions 2 and 3. The checksum covers the payload only.
 //! Keep the serialized representation independent of native layout and endianness.
 
 use crate::{Error, Result};

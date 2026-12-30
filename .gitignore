@@ -16,7 +16,7 @@ benchmark_results*.json
 screenshot.ppm
 screenshot.png
 screenshots/
-zigcraft-minidumps/
+craftination-minidumps/
 !assets/screenshots/
 !assets/screenshots/*.png
 .vscode/

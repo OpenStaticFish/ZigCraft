@@ -1,4 +1,4 @@
-//! Overworld V2, adapted from ZigCraft's Luanti v7 port.
+//! Overworld V2, adapted from Craftination's Luanti v7 port.
 //!
 //! Terrain equations, default noise parameters, rivers, mountain density and
 //! cave intersections derive from Luanti's mapgen v7, LGPL-2.1-or-later.
