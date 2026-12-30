@@ -28,16 +28,31 @@ runs:
       if: inputs.compiler-cache != ''
       id: generation
       shell: bash
-      run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+      env:
+        PREFIX: rust-objects-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.compiler-cache }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', '.cargo/config.toml', 'devenv.lock', 'devenv.nix') }}-
+        PUBLISH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
+      run: |
+        {
+          echo "prefix=$PREFIX"
+          echo "key=$PREFIX$(date -u +%G-W%V)"
+          echo "publish=$PUBLISH"
+        } >> "$GITHUB_OUTPUT"
 
-    - name: Restore job-specific Rust compiler cache
-      if: inputs.compiler-cache != ''
+    - name: Restore compiler objects without publishing PR-local archives
+      if: steps.generation.outputs.publish == 'false'
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ runner.temp }}/craftination-sccache
+        key: ${{ steps.generation.outputs.key }}
+        restore-keys: ${{ steps.generation.outputs.prefix }}
+
+    - name: Restore and refresh shared compiler objects on successful dev pushes
+      if: steps.generation.outputs.publish == 'true'
       uses: actions/cache@v4
       with:
         path: ${{ runner.temp }}/craftination-sccache
-        key: rust-objects-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.compiler-cache }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', '.cargo/config.toml', 'devenv.lock', 'devenv.nix') }}-${{ steps.generation.outputs.week }}
-        restore-keys: |
-          rust-objects-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.compiler-cache }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', '.cargo/config.toml', 'devenv.lock', 'devenv.nix') }}-
+        key: ${{ steps.generation.outputs.key }}
+        restore-keys: ${{ steps.generation.outputs.prefix }}
 
     - name: Resolve the pinned toolchain
       shell: bash
