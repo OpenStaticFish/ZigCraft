@@ -88,6 +88,31 @@ Use the dedicated `benchmark` subcommand for measured work. Drop the old
 `render-distance` and `world`. The [benchmark guide](benchmarks/README.md)
 covers evidence, baseline and comparison options.
 
+## Checking desktop audio
+
+Walking currently emits no cue. A successful nearby block placement or break
+emits a short impact (pitch 0.8 or 1.3 respectively). Master and Effects
+default to 0.8 each, giving 0.64 gain before distance and stereo pan relative
+to the player's eye. Either slider at zero silences both edits.
+
+Check the `SDL default audio output` startup line and the desktop's per-app
+route and mute state. The system default may be a monitor rather than the
+headphones used by another app. With `ZIGCRAFT_LOG_LEVEL=debug`, look for
+`block impact` followed by `SDL playback` with queued and submitted frames.
+On `audio disabled`, check the named driver/operation, restore the default
+device and restart. `--no-audio` and windowless runs skip device creation.
+
+For a listening check, launch normally with `--defaults`, walk, then place
+and break a block a few steps ahead. Switch worlds and repeat. Relaunch
+without `--defaults` to compare saved levels on the same device. Record the
+device, levels and which actions were audible. To isolate SDL from gameplay,
+the following opt-in test plays the two impacts twice, clearing the queue
+between pairs. Queue drain alone cannot establish audibility.
+
+```sh
+devenv shell -- cargo test --locked -p zc-platform --lib listen_on_default_output -- --ignored --nocapture
+```
+
 ## Environment compatibility
 
 The names below all have the `ZIGCRAFT_` prefix. Prefer explicit arguments

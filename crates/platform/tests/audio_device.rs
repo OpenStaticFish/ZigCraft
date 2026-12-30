@@ -7,18 +7,19 @@ use zc_platform::audio::Audio;
 #[test]
 fn missing_device_falls_back_and_dummy_output_can_reopen() -> anyhow::Result<()> {
     let sdl = sdl3::init()?;
-    for (driver, enabled) in [
-        ("craftination-unavailable", false),
-        ("dummy", true),
-        ("dummy", true),
-        ("craftination-unavailable", false),
+    for (driver, requested, enabled) in [
+        ("craftination-unavailable", true, false),
+        ("dummy", false, false),
+        ("dummy", true, true),
+        ("dummy", true, true),
+        ("craftination-unavailable", true, false),
     ] {
         assert!(set_with_priority(
             "SDL_AUDIO_DRIVER",
             driver,
             &Hint::Override
         ));
-        let mut audio = Audio::new(&sdl, true);
+        let mut audio = Audio::new(&sdl, requested);
         assert_eq!(audio.enabled(), enabled, "driver {driver}");
         audio.impact(Vec3::ZERO, 1.);
         assert_eq!(audio.mixer.active(), usize::from(enabled));

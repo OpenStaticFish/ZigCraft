@@ -1,6 +1,6 @@
 //! A small bounded stereo mixer. SDL owns the output queue and copies samples
 //! on submission. Voices never borrow device memory or the game session.
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use glam::{Vec2, Vec3};
 use sdl3::audio::{AudioDevice, AudioFormat, AudioSpec, AudioStreamOwner};
 use std::sync::Arc;
@@ -242,7 +242,8 @@ impl Mixer {
 // closing the one playback device associated with this mixer.
 struct Output {
     stream: AudioStreamOwner,
-    _device: AudioDevice,
+    device: AudioDevice,
+    driver: &'static str,
 }
 
 pub struct Audio {
@@ -256,7 +257,11 @@ impl Audio {
     pub fn new(sdl: &sdl3::Sdl, enabled: bool) -> Self {
         let output = if enabled {
             open(sdl)
-                .map_err(|e| tracing::warn!("audio disabled: {e:#}"))
+                .map_err(|e| {
+                    tracing::warn!(
+                        "audio disabled: {e:#}; check the system default output and restart"
+                    )
+                })
                 .ok()
         } else {
             None
@@ -273,6 +278,7 @@ impl Audio {
     }
     pub fn impact(&mut self, position: Vec3, pitch: f32) {
         if self.enabled() {
+            tracing::debug!(?position, pitch, "block impact");
             self.mixer.play(
                 &self.impact,
                 Play {
@@ -285,8 +291,30 @@ impl Audio {
     }
     pub fn stop_all(&mut self) {
         self.mixer.stop_all();
-        if let Some(output) = &self.output {
-            let _ = output.stream.clear();
+        if let Some(output) = &self.output
+            && let Err(error) = output.stream.clear()
+        {
+            self.disable(anyhow::Error::new(error).context("SDL_ClearAudioStream"));
+        }
+    }
+    pub(crate) fn device_removed(&mut self, id: u32) {
+        // SDL can migrate the logical default to a different physical device.
+        // Only loss of our own logical playback device is terminal.
+        if self
+            .output
+            .as_ref()
+            .is_some_and(|o| o.device.id().id().0 == id)
+        {
+            self.disable(anyhow::anyhow!("SDL playback device {id} removed"));
+        }
+    }
+    fn disable(&mut self, error: anyhow::Error) {
+        if let Some(output) = self.output.take() {
+            tracing::warn!(
+                driver = output.driver,
+                "audio disabled: {error:#}; check the system default output and restart"
+            );
+            self.mixer.stop_all();
         }
     }
     pub fn update(&mut self) {
@@ -294,9 +322,7 @@ impl Audio {
             return;
         }
         if let Err(e) = self.refill() {
-            tracing::warn!("disabling audio after playback error: {e:#}");
-            self.output = None;
-            self.mixer.stop_all();
+            self.disable(e);
         }
     }
     fn refill(&mut self) -> Result<()> {
@@ -305,12 +331,25 @@ impl Audio {
             return Ok(());
         };
         let stream = &output.stream;
-        let queued_frames = stream.queued_bytes()?.max(0) as usize / 8;
+        ensure!(stream.device_id().is_some(), "SDL playback stream detached");
+        let queued_frames = stream.queued_bytes().context("SDL_GetAudioStreamQueued")? as usize
+            / size_of::<[f32; 2]>();
         let samples = QUEUE_FRAMES.saturating_sub(queued_frames) * 2;
         if samples > 0 {
             let slice = &mut self.buffer[..samples];
             self.mixer.mix(slice);
-            stream.put_data_f32(slice)?;
+            stream
+                .put_data_f32(slice)
+                .context("SDL_PutAudioStreamData")?;
+            // Sparse one-shots may have no next refill to release a resampler tail.
+            if self.mixer.active() == 0 {
+                stream.flush().context("SDL_FlushAudioStream")?;
+            }
+            tracing::debug!(
+                queued_frames,
+                submitted_frames = samples / 2,
+                "SDL playback"
+            );
         }
         Ok(())
     }
@@ -321,20 +360,142 @@ fn open(sdl: &sdl3::Sdl) -> Result<Output> {
         channels: Some(2),
         format: Some(AudioFormat::f32_sys()),
     };
-    let audio = sdl.audio()?;
-    let device = audio.open_playback_device(&spec)?;
-    let stream = audio.new_playback_stream(&spec, None)?;
-    device.bind_stream(&stream)?;
-    stream.resume()?;
+    let audio = sdl.audio().with_context(|| {
+        let driver = sdl3::hint::get("SDL_AUDIO_DRIVER").unwrap_or_else(|| "auto".into());
+        format!("initialize SDL audio (driver={driver})")
+    })?;
+    let driver = audio.current_audio_driver();
+    let device = audio
+        .open_playback_device(&spec)
+        .with_context(|| format!("SDL_OpenAudioDevice (driver={driver})"))?;
+    let stream = audio
+        .new_playback_stream(&spec, None)
+        .with_context(|| format!("SDL_CreateAudioStream (driver={driver})"))?;
+    device
+        .bind_stream(&stream)
+        .with_context(|| format!("SDL_BindAudioStream (driver={driver})"))?;
+    stream
+        .resume()
+        .with_context(|| format!("SDL_ResumeAudioStreamDevice (driver={driver})"))?;
+    tracing::info!(driver, device = ?stream.device_name(), "SDL default audio output");
     Ok(Output {
         stream,
-        _device: device,
+        device,
+        driver,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn nearby_edits_respect_levels_and_mute() {
+        let mut mixer = Mixer::default();
+        let sound = Sound::impact();
+        let eye = Vec3::new(300., 80., -400.);
+        mixer.listen(eye, -Vec3::Z, Vec3::Y);
+        for pitch in [0.8, 1.3] {
+            let mut peak = |master, effects| {
+                mixer.set_volume(Category::Master, master);
+                mixer.set_volume(Category::Effects, effects);
+                mixer.play(
+                    &sound,
+                    Play {
+                        pitch,
+                        position: Some(eye - Vec3::Z * 4.),
+                        ..Default::default()
+                    },
+                );
+                let mut samples = [0.; 12800];
+                mixer.mix(&mut samples);
+                assert_eq!(mixer.active(), 0);
+                samples.iter().map(|s| s.abs()).fold(0., f32::max)
+            };
+            let default = peak(0.8, 0.8);
+            assert!(default > 0.1);
+            assert_eq!(peak(0.4, 0.8), default / 2.);
+            assert_eq!(peak(0.8, 0.), 0.);
+            assert_eq!(peak(0., 0.8), 0.);
+        }
+    }
+
+    #[test]
+    fn queue_reset_and_output_loss() -> Result<()> {
+        use sdl3::hint::{Hint, set_with_priority};
+        assert!(set_with_priority(
+            "SDL_AUDIO_DRIVER",
+            "dummy",
+            &Hint::Override
+        ));
+        let sdl = sdl3::init()?;
+        let mut audio = Audio::new(&sdl, true);
+        let output = audio.output.as_ref().unwrap();
+        let id = output.device.id().id().0;
+        output.stream.pause()?;
+        audio.device_removed(id + 1);
+        audio.mixer.set_volume(Category::Effects, 0.4);
+        for pitch in [0.8, 1.3] {
+            audio.impact(Vec3::ZERO, pitch);
+            audio.update();
+            let stream = &audio.output.as_ref().unwrap().stream;
+            assert_eq!(
+                stream.queued_bytes()? as usize,
+                QUEUE_FRAMES * size_of::<[f32; 2]>()
+            );
+            audio.stop_all();
+            assert_eq!(audio.output.as_ref().unwrap().stream.queued_bytes()?, 0);
+            assert_eq!(audio.mixer.volume[Category::Effects as usize], 0.4);
+        }
+        audio.impact(Vec3::ZERO, 1.);
+        audio.device_removed(id);
+        assert!(!audio.enabled());
+        assert_eq!(audio.mixer.active(), 0);
+
+        let mut audio = Audio::new(&sdl, true);
+        // An unbound SDL stream still accepts data, but nothing consumes it.
+        let output = audio.output.as_mut().unwrap();
+        let spec = output.stream.get_format()?.0.unwrap();
+        output.stream = sdl.audio()?.new_playback_stream(&spec, None)?;
+        audio.impact(Vec3::ZERO, 1.);
+        audio.update();
+        assert!(!audio.enabled());
+        assert_eq!(audio.mixer.active(), 0);
+        audio.impact(Vec3::ZERO, 1.);
+        audio.update();
+        assert_eq!(audio.mixer.active(), 0);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "plays block edits on the desktop default device; run alone with --ignored"]
+    fn listen_on_default_output() -> Result<()> {
+        let sdl = sdl3::init()?;
+        let mut audio = Audio::new(&sdl, true);
+        let output = audio
+            .output
+            .as_ref()
+            .context("default output unavailable")?;
+        eprintln!("{}: {:?}", output.driver, output.stream.device_name());
+        assert!(!matches!(output.driver, "dummy" | "disk"));
+        audio.mixer.listen(Vec3::ZERO, -Vec3::Z, Vec3::Y);
+        audio.mixer.set_volume(Category::Master, 0.8);
+        audio.mixer.set_volume(Category::Effects, 0.8);
+        for _ in 0..2 {
+            for pitch in [0.8, 1.3] {
+                audio.impact(-Vec3::Z * 4., pitch);
+                for _ in 0..30 {
+                    audio.update();
+                    std::thread::sleep(std::time::Duration::from_millis(16));
+                }
+                assert_eq!(audio.mixer.active(), 0);
+                let stream = &audio.output.as_ref().context("output lost")?.stream;
+                assert_eq!(stream.queued_bytes()?, 0);
+            }
+            audio.stop_all();
+        }
+        Ok(())
+    }
+
     fn sample() -> Sound {
         Sound::decode(&[192], Pcm::Unsigned8, 1, SAMPLE_RATE).unwrap()
     }

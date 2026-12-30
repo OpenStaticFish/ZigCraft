@@ -94,6 +94,14 @@ impl Platform {
             Vec2::new(px as f32 / w.max(1) as f32, py as f32 / h.max(1) as f32)
         });
         for event in self.event_pump.poll_iter() {
+            if let sdl3::event::Event::AudioDeviceRemoved {
+                which,
+                iscapture: false,
+                ..
+            } = event
+            {
+                self.audio.device_removed(which);
+            }
             if matches!(
                 event,
                 sdl3::event::Event::GamepadAdded { .. } | sdl3::event::Event::GamepadRemoved { .. }
