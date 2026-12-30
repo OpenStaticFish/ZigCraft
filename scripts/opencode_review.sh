@@ -30,17 +30,23 @@ case "$GITHUB_EVENT_NAME" in
     *) exit 1 ;;
 esac
 [[ $number =~ ^[1-9][0-9]{0,9}$ && $head =~ ^[a-f0-9]{40}$ && $base =~ ^[a-f0-9]{40}$ ]]
-run="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
+target="#review-$number-$base-$head"
+run="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT$target"
 status() {
     gh api "$repo/statuses/$head" -f context="$1" -f state="$2" -f description="$3" -f target_url="$run" --silent
 }
 
 report_failure() {
-    # Only finish our own pending gate. Another attempt may have already
-    # reviewed the same head while this fallback was waiting in the queue.
-    state=$(gh api "$repo/commits/$head/status" | jq -r --arg run "$run" \
-        '.statuses[] | select(.context == "ai-merge-gate" and .target_url == $run) | .state')
-    if [[ $state == pending ]]; then
+    # A checkout failure can precede our claim. A status for this commit
+    # alone is insufficient: it may cover a different PR or older base.
+    local close
+    close=$(gh api "$repo/commits/$head/status" | jq -r --arg run "$run" --arg target "$target" '
+        first(.statuses[] | select(.context == "ai-merge-gate")) // {} |
+        ((.target_url // "") | endswith($target) | not) or
+        (.target_url == $run and .state == "pending")')
+    if [[ $close == true ]]; then
+        check_target
+        check_base
         status ai-review failure 'Pinned diff review failed'
         status ai-merge-gate failure 'Pinned diff review could not be validated'
     fi

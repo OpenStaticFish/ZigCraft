@@ -56,7 +56,7 @@ runs:
       continue-on-error: true
       uses: nix-community/cache-nix-action@v7
       with:
-        primary-key: ${{ inputs.cache-key-prefix }}-store-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('devenv.nix', 'devenv.yaml', 'devenv.lock', 'libs/rmlui_bridge/**') }}
+        primary-key: ${{ inputs.cache-key-prefix }}-store-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('devenv.nix', 'devenv.yaml', 'devenv.lock', 'libs/rmlui_bridge/**', '.github/actions/setup-devenv/**', '.github/workflows/warm-devenv.yml') }}
         save: ${{ inputs.publish-environment == 'true' && github.ref == 'refs/heads/dev' && github.event_name != 'pull_request' }}
         paths: ${{ inputs.cache-paths }}
 
