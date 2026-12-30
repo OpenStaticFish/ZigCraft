@@ -18,6 +18,7 @@ case "$*" in
     *'/collaborators/writer/permission') echo '{"permission":"write"}' ;;
     *'/pulls/42') cat "$GITHUB_OUTPUT.pr" ;;
     *'/compare/'*) exit 23 ;;
+    *'/commits/'*'/status') cat "$GITHUB_OUTPUT.gate" ;;
     *'/statuses/'*) echo "$*" >> "$GITHUB_OUTPUT.status" ;;
     *) exit 2 ;;
 esac
@@ -55,3 +56,18 @@ if bash scripts/opencode_review.sh; then
 fi
 [[ $(tail -1 "$GITHUB_OUTPUT.calls") == "api repos/$GITHUB_REPOSITORY/pulls/42" ]]
 [[ $(wc -l < "$GITHUB_OUTPUT.status") == 2 ]]
+
+# A delayed fallback must not overwrite another attempt or a final verdict.
+gate="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/1/attempts"
+for entry in '2 success' '2 pending' '1 success' '1 failure' '1 pending'; do
+    read -r attempt state <<< "$entry"
+    jq -n --arg url "$gate/$attempt" --arg state "$state" \
+        '{statuses:[{context:"ai-merge-gate", target_url:$url, state:$state}]}' > "$GITHUB_OUTPUT.gate"
+    : > "$GITHUB_OUTPUT.status"
+    bash scripts/opencode_review.sh failed
+    if [[ $entry == '1 pending' ]]; then
+        grep -Fq 'context=ai-merge-gate -f state=failure' "$GITHUB_OUTPUT.status"
+    else
+        [[ ! -s $GITHUB_OUTPUT.status ]]
+    fi
+done

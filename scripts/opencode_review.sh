@@ -36,10 +36,11 @@ status() {
 }
 
 if [[ ${1:-} == failed ]]; then
-    # bind verified the immutable event head. Preserve a completed, negative verdict.
+    # Only finish our own pending gate. Another attempt may have already
+    # reviewed the same head while this fallback was waiting in the queue.
     state=$(gh api "$repo/commits/$head/status" | jq -r --arg run "$run" \
         '.statuses[] | select(.context == "ai-merge-gate" and .target_url == $run) | .state')
-    if [[ $state != failure ]]; then
+    if [[ $state == pending ]]; then
         status ai-review failure 'Pinned diff review failed'
         status ai-merge-gate failure 'Pinned diff review could not be validated'
     fi

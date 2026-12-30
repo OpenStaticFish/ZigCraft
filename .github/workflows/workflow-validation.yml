@@ -91,6 +91,7 @@ jobs:
             queue = data.dig("jobs", job, "concurrency")
             expected = "opencode-inference-pr-$" + "{{ needs.bind.outputs.number }}"
             abort "Review must preserve queued PR heads" unless queue == {"group" => expected, "queue" => "max"}
+            abort "Failure reporting must share the review queue" unless data.dig("jobs", "failed", "concurrency") == queue
           end
           RUBY
 

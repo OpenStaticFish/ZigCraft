@@ -71,6 +71,9 @@ jobs:
   failed:
     if: failure() && needs.bind.result == 'success' && needs.bind.outputs.number != ''
     needs: [bind, review]
+    concurrency:
+      group: opencode-inference-pr-${{ needs.bind.outputs.number }}
+      queue: max
     runs-on: ubuntu-24.04
     permissions:
       contents: read
