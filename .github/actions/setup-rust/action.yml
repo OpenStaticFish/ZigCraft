@@ -1,13 +1,18 @@
 name: Set up Rust
 description: Use the project toolchain through devenv and reuse locked Cargo downloads on Linux
+inputs:
+  compiler-cache:
+    description: Isolated cache namespace for this Build job and profile (empty disables)
+    default: ""
 
 runs:
   using: composite
   steps:
     - uses: ./.github/actions/setup-devenv
+      with:
+        game-shell: "true"
 
-    # Only cache dependency downloads. Keep executables, credentials, native
-    # objects and generated shaders out of caches shared by different jobs.
+    # Only dependency downloads are shared across different jobs.
     - name: Cache Cargo downloads
       uses: actions/cache@v4
       with:
@@ -19,15 +24,57 @@ runs:
         restore-keys: |
           cargo-v1-${{ runner.os }}-${{ runner.arch }}-
 
+    # Actions archives are immutable. Seed a new snapshot each ISO week
+    # from the last compatible one rather than saving on every push.
+    - name: Select compiler cache generation
+      if: inputs.compiler-cache != ''
+      id: generation
+      shell: bash
+      env:
+        PREFIX: rust-objects-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.compiler-cache }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', '.cargo/config.toml', 'devenv.lock', 'devenv.nix') }}-
+        PUBLISH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
+      run: |
+        {
+          echo "prefix=$PREFIX"
+          echo "key=$PREFIX$(date -u +%G-W%V)"
+          echo "publish=$PUBLISH"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Restore compiler objects without publishing PR-local archives
+      if: steps.generation.outputs.publish == 'false'
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ runner.temp }}/craftination-sccache
+        key: ${{ steps.generation.outputs.key }}
+        restore-keys: ${{ steps.generation.outputs.prefix }}
+
+    - name: Restore and refresh shared compiler objects on successful dev pushes
+      if: steps.generation.outputs.publish == 'true'
+      uses: actions/cache@v4
+      with:
+        path: ${{ runner.temp }}/craftination-sccache
+        key: ${{ steps.generation.outputs.key }}
+        restore-keys: ${{ steps.generation.outputs.prefix }}
+
     - name: Resolve the pinned toolchain
       shell: bash
+      env:
+        CACHE_SCOPE: ${{ inputs.compiler-cache }}
       run: |
         set -euo pipefail
         devenv shell --profile unit -- bash -euc '
           rustup show active-toolchain
           rustc -Vv
           cargo --version
+          if [[ -n "$CACHE_SCOPE" ]]; then
+            echo "RUSTC_WRAPPER=$(command -v sccache)" >> "$GITHUB_ENV"
+            sccache --version
+          fi
         '
         echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
-        # Keep the same two compiler jobs as the previous Celesto builds.
-        echo "CARGO_BUILD_JOBS=2" >> "$GITHUB_ENV"
+        if [[ -n "$CACHE_SCOPE" ]]; then
+          echo "SCCACHE_DIR=$RUNNER_TEMP/craftination-sccache" >> "$GITHUB_ENV"
+          echo "SCCACHE_CACHE_SIZE=512M" >> "$GITHUB_ENV"
+          echo "SCCACHE_SERVER_UDS=$RUNNER_TEMP/craftination-sccache.sock" >> "$GITHUB_ENV"
+        fi
+        python3 "$GITHUB_ACTION_PATH/compiler_jobs.py" >> "$GITHUB_ENV"

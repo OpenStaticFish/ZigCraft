@@ -122,7 +122,7 @@ in
     pkgs.freetype
     rmluiBridge
     rmlui
-  ] ++ lib.optionals pkgs.stdenv.isLinux [ pkgs.patchelf ];
+  ] ++ lib.optionals pkgs.stdenv.isLinux [ pkgs.patchelf pkgs.sccache ];
 
   env = lib.optionalAttrs pkgs.stdenv.isLinux {
     # Vulkan opens its loader at runtime, including for offscreen tests.

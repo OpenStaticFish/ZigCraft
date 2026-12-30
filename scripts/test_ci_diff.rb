@@ -1,4 +1,5 @@
 require "fileutils"
+require "json"
 require "open3"
 require "tmpdir"
 require "yaml"
@@ -13,14 +14,16 @@ def git(*args)
   output.strip
 end
 
-def check_route(step, event, base, expected)
+def check_route(step, event, base, expected, roots = [])
   output = File.expand_path(".git/outputs")
   File.write(output, "")
   env = { "BASE" => base, "HEAD" => git("rev-parse", "HEAD"),
           "GITHUB_EVENT_NAME" => event, "GITHUB_OUTPUT" => output }
   abort "classification failed" unless system(env, "bash", "-eo", "pipefail", "-c", step)
   decisions = File.readlines(output, chomp: true).map { |line| line.split("=") }.to_h
-  wanted = %w[game fmt graphics shaders coverage].to_h { |job| [job, expected.include?(job).to_s] }
+  wanted = %w[game fmt graphics shaders coverage affected].to_h { |job| [job, expected.include?(job).to_s] }
+  decisions["roots"] = JSON.parse(decisions.fetch("roots"))
+  wanted["roots"] = roots
   abort "#{event}: expected #{wanted}, got #{decisions}" unless decisions == wanted
 end
 
@@ -91,6 +94,18 @@ Dir.mktmpdir do |dir|
     git("add", ".github/vulkan")
     git("commit", "-qm", "change only graphics settings")
     check_route(step, "push", "HEAD^", %w[graphics])
+    check_route(step, "schedule", "", %w[fmt game graphics shaders coverage])
+
+    FileUtils.mkdir_p("crates/game/src")
+    File.write("crates/game/src/player.rs", "fixture")
+    git("add", ".")
+    git("commit", "-qm", "gameplay change")
+    check_route(step, "pull_request", "HEAD^", %w[affected], ["crates/game/src"])
+    check_route(step, "push", "HEAD^", %w[fmt game graphics shaders coverage])
+    check_route(step, "pull_request", "HEAD^^", %w[fmt game graphics coverage])
+    git("mv", "crates/game/src/player.rs", "crates/voxel/src/player.rs")
+    git("commit", "-qm", "move into shared engine crate")
+    check_route(step, "pull_request", "HEAD^", %w[fmt game graphics coverage])
 
     # Exercise the actual gate reader with a valid alias outside the gates.
     extra_job = <<~YAML

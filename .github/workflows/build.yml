@@ -5,6 +5,8 @@ on:
     branches: [dev]
   pull_request:
     branches: [dev]
+  schedule:
+    - cron: "17 2 * * *"
   workflow_dispatch:
     inputs:
       ref:
@@ -32,6 +34,29 @@ jobs:
     uses: ./.github/workflows/ci-changes.yml
     permissions:
       contents: read
+
+  affected:
+    needs: changes
+    if: needs.changes.outputs.affected == 'true'
+    runs-on: celesto-memory
+    permissions:
+      contents: read
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
+        with:
+          compiler-cache: unit-debug
+      - name: Format, lint and test affected packages
+        env:
+          AFFECTED_ROOTS: ${{ needs.changes.outputs.roots }}
+        run: devenv shell --profile unit -- python3 scripts/ci_affected.py
+      - name: Report compiler cache performance
+        if: always() && env.RUSTC_WRAPPER != ''
+        continue-on-error: true
+        run: '"$RUSTC_WRAPPER" --stop-server'
 
   fmt:
     needs: changes
@@ -65,11 +90,33 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/setup-rust
+        with:
+          compiler-cache: release-game
 
       - name: Compile the release game and check native dependencies
         run: |
-          devenv shell --profile unit -- cargo build --locked --release -p craftination
+          devenv shell --profile unit -- cargo build --locked --release --timings -p craftination
           devenv shell --profile unit -- cargo xtask doctor --binary target/release/craftination
+
+      - name: Summarize Cargo timings and linker
+        continue-on-error: true
+        run: |
+          python3 .github/actions/setup-rust/timings.py >> "$GITHUB_STEP_SUMMARY"
+          readelf -p .comment target/release/craftination >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Report compiler cache performance
+        if: always() && env.RUSTC_WRAPPER != ''
+        continue-on-error: true
+        run: '"$RUSTC_WRAPPER" --stop-server'
+
+      - name: Upload Cargo timing report
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: cargo-release-timings
+          path: target/cargo-timings/cargo-timing.html
+          retention-days: 7
 
       # The development texture packs cannot be redistributed.
       - name: Stage the Linux build-only binary
@@ -84,7 +131,7 @@ jobs:
           retention-days: 7
 
   build:
-    needs: [changes, fmt, compile]
+    needs: [changes, fmt, compile, affected]
     if: always()
     runs-on: ubuntu-latest
     permissions: {}
@@ -94,19 +141,20 @@ jobs:
           CHANGES: ${{ needs.changes.result }}
           FMT: ${{ needs.changes.outputs.fmt }}:${{ needs.fmt.result }}
           COMPILE: ${{ needs.changes.outputs.game }}:${{ needs.compile.result }}
+          AFFECTED: ${{ needs.changes.outputs.affected }}:${{ needs.affected.result }}
         run: |
           test "$CHANGES" = success
-          for check in "$FMT" "$COMPILE"; do
+          for check in "$FMT" "$COMPILE" "$AFFECTED"; do
             case "$check" in true:success|false:skipped) ;; *) echo "Unexpected build result $check"; exit 1 ;; esac
           done
 
   unit-test-matrix:
-    if: ${{ !cancelled() && needs.build.result == 'success' && needs.changes.outputs.game == 'true' }}
+    if: needs.changes.outputs.game == 'true'
     permissions:
       contents: read
     runs-on: celesto-memory
     timeout-minutes: 60
-    needs: [changes, build]
+    needs: changes
     strategy:
       fail-fast: false
       matrix:
@@ -118,6 +166,8 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/setup-rust
+        with:
+          compiler-cache: unit-${{ matrix.profile }}
 
       - name: Check the game without optional UI features
         if: matrix.profile == 'debug'
@@ -133,6 +183,11 @@ jobs:
         env:
           # Keep overflow checks in optimized tests while exercising release-only code.
           CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: "true"
+
+      - name: Report compiler cache performance
+        if: always() && env.RUSTC_WRAPPER != ''
+        continue-on-error: true
+        run: '"$RUSTC_WRAPPER" --stop-server'
 
       - name: Upload unit test log
         if: failure()
@@ -180,10 +235,8 @@ jobs:
           done
 
   integration-test:
-    needs: [changes, build, unit-test-matrix]
-    if: >-
-      !cancelled() && needs.build.result == 'success' && needs.changes.outputs.graphics == 'true' &&
-      (needs.changes.outputs.game == 'false' || needs.unit-test-matrix.result == 'success')
+    needs: changes
+    if: needs.changes.outputs.graphics == 'true'
     permissions:
       contents: read
     runs-on: celesto-memory
@@ -195,6 +248,8 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/setup-rust
+        with:
+          compiler-cache: graphics
 
       - uses: ./.github/actions/setup-lavapipe
 
@@ -210,6 +265,11 @@ jobs:
         env:
           VK_LAYER_ENABLES: VK_VALIDATION_FEATURE_ENABLE_BEST_PRACTICES_EXT,VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT
           ZIGCRAFT_MINIDUMP_DIR: ${{ github.workspace }}/craftination-minidumps
+
+      - name: Report compiler cache performance
+        if: always() && env.RUSTC_WRAPPER != ''
+        continue-on-error: true
+        run: '"$RUSTC_WRAPPER" --stop-server'
 
       - name: Fail on Vulkan validation log errors
         uses: ./.github/actions/check-vulkan-log

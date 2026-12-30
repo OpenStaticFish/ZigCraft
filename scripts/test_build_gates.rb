@@ -9,24 +9,31 @@ job_outputs = router.fetch("jobs").fetch("classify").fetch("outputs")
 # Psych parses the unquoted workflow trigger key `on` as boolean true.
 trigger = router.fetch("on") { router.fetch(true) }
 workflow_outputs = trigger.fetch("workflow_call").fetch("outputs")
-%w[game fmt graphics shaders coverage].each do |flag|
+%w[game fmt graphics shaders coverage affected roots].each do |flag|
   abort "Classifier job misroutes #{flag}" unless job_outputs.fetch(flag) == "${{ steps.filter.outputs.#{flag} }}"
   abort "Reusable workflow misroutes #{flag}" unless workflow_outputs.fetch(flag).fetch("value") == "${{ jobs.classify.outputs.#{flag} }}"
 end
 routes = {
   "docs" => [],
+  "affected Rust packages" => %w[affected],
   "game" => %w[game fmt graphics],
   "shader baseline" => %w[shaders],
   "game and shader checker" => %w[game fmt graphics shaders],
   "graphics runner" => %w[graphics],
 }
 selectors = {
+  "affected" => "affected",
   "fmt" => "fmt",
   "compile" => "game",
   "unit-test-matrix" => "game",
   "shader-validation" => "shaders",
   "integration-test" => "graphics",
 }
+selectors.each do |name, flag|
+  job = jobs.fetch(name)
+  abort "#{name} must start after classification alone" unless Array(job.fetch("needs")) == ["changes"]
+  abort "#{name} ignores #{flag}" unless job.fetch("if") == "needs.changes.outputs.#{flag} == 'true'"
+end
 
 def run_gate(job, results, outputs)
   raise "gate must run after failures and skips" unless job.fetch("if") == "always()"
@@ -50,7 +57,7 @@ routes.each do |route, selected|
   outputs = selectors.values.uniq.to_h { |flag| [flag, selected.include?(flag).to_s] }
   results = selectors.transform_values { |flag| selected.include?(flag) ? "success" : "skipped" }
   results.merge!("changes" => "success", "build" => "success")
-  { "build" => %w[changes fmt compile],
+  { "build" => %w[changes fmt compile affected],
     "unit-test" => %w[changes build unit-test-matrix shader-validation integration-test] }.each do |gate, inputs|
     job = jobs.fetch(gate)
     abort "#{route}: #{gate} rejected expected results" unless run_gate(job, results, outputs)
@@ -68,7 +75,7 @@ routes.each do |route, selected|
     end
   end
 end
-puts "Required gates passed docs, game, shader-only and graphics-only fixtures."
+puts "Scheduling and required gates passed for #{routes.keys.join(', ')}."
 
 # Exercise the same composite action as the integration job. The Rust runner
 # puts its offscreen and presentation output in a single log.

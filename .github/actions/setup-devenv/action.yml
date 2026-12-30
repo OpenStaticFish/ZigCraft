@@ -2,6 +2,9 @@ name: Setup devenv
 description: Install Nix (primary/fallback), devenv CLI, and restore the devenv shell cache
 
 inputs:
+  game-shell:
+    description: Restore the game environment and register its Nix inputs
+    default: "false"
   cache-key-prefix:
     description: Prefix for the cache primary key
     required: false
@@ -10,6 +13,9 @@ inputs:
     description: Additional paths to cache alongside the Nix store
     required: false
     default: ""
+  publish-environment:
+    description: Save a complete prebuilt environment from the trusted warm-up job
+    default: "false"
 
 runs:
   using: composite
@@ -46,8 +52,22 @@ runs:
         name: devenv
         skipPush: true
 
+    # Restore before installing profiles so a store import cannot invalidate
+    # paths already referenced by the newly installed devenv CLI.
+    - name: Restore prebuilt Nix environment
+      if: inputs.game-shell == 'true'
+      id: store
+      continue-on-error: true
+      uses: nix-community/cache-nix-action@v7
+      with:
+        primary-key: ${{ inputs.cache-key-prefix }}-store-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('devenv.nix', 'devenv.yaml', 'devenv.lock', 'libs/rmlui_bridge/**', '.github/actions/setup-devenv/**', '.github/workflows/warm-devenv.yml') }}
+        save: ${{ inputs.publish-environment == 'true' && github.ref == 'refs/heads/dev' && github.event_name != 'pull_request' }}
+        paths: ${{ inputs.cache-paths }}
+
     - name: Install devenv from the locked nixpkgs revision
       shell: bash
+      env:
+        GAME_SHELL: ${{ inputs.game-shell }}
       run: |
         set -euo pipefail
         if ! command -v jq >/dev/null; then
@@ -57,21 +77,17 @@ runs:
         revision=$(jq -er '.nodes[.nodes[.root].inputs.nixpkgs].locked.rev' devenv.lock)
         [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
         nix profile add "github:NixOS/nixpkgs/$revision#devenv"
+        if [[ "$GAME_SHELL" != true ]]; then exit 0; fi
+
+        # Cold devenv evaluation can miss transitive source paths (including
+        # rustup's patch and Lua's utils.sh). Register the derivations for
+        # all shell packages with Nix, without building their outputs.
+        nixpkgs=$(nix flake prefetch --json "github:NixOS/nixpkgs/$revision" | jq -er .storePath)
+        nix-instantiate --argstr nixpkgs "$nixpkgs" "$GITHUB_ACTION_PATH/ci-inputs.nix"
 
     - name: Verify devenv installation
       shell: bash
       run: devenv version
-
-    - name: Cache Nix Store
-      # Start a fresh namespace: older archives include the runner's live
-      # ~/.cache/nix SQLite databases and must not be restored by prefix.
-      id: store
-      continue-on-error: true
-      uses: nix-community/cache-nix-action@v7
-      with:
-        primary-key: ${{ inputs.cache-key-prefix }}-store-v2-${{ runner.os }}-${{ hashFiles('devenv.nix', 'devenv.yaml', 'devenv.lock') }}
-        restore-prefixes-first-match: ${{ inputs.cache-key-prefix }}-store-v2-${{ runner.os }}-
-        paths: ${{ inputs.cache-paths }}
 
     - name: Mark devenv setup complete
       shell: bash
@@ -81,5 +97,5 @@ runs:
         {
           echo "### devenv Setup"
           echo "- Duration: $((END - START))s"
-          echo "- Cache key: ${{ steps.store.outputs.primary-key }}"
+          echo "- Prebuilt store hit: ${{ steps.store.outputs.hit-primary-key }}"
         } >> "$GITHUB_STEP_SUMMARY"
