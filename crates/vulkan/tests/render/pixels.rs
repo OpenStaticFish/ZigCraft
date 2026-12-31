@@ -254,6 +254,91 @@ fn atlas_edge_dolly_is_continuous_across_mip_one() -> Result<()> {
 
 #[test]
 #[ignore = "requires Vulkan and validation layers"]
+fn oblique_cutout_dolly_blends_point_and_fractional_taps_without_hidden_rgb() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.camera.fov_y = std::f32::consts::FRAC_PI_2;
+    f.settings.debug_channel = 6;
+    f.settings.atlas_mipmaps = true;
+    f.settings.anisotropic_filtering = 8;
+    let mut vertices = quad();
+    for v in &mut vertices {
+        v.packed_meta |= 17;
+        // Shift U by -1/256 so the probe stays over texel 32 throughout
+        // both transitions. V covers only a quarter of the tile.
+        v.uv[0] = if v.uv[0] == 0 { 0x9c00 } else { 0x3bf8 };
+        v.uv[1] = if v.uv[1] == 0 { 0 } else { 0x3400 };
+    }
+    let mesh = r.upload_mesh(&vertices)?;
+    let mut atlas = vec![0; 1024 * 1024 * 4];
+    let mut reference = Vec::new();
+    for hidden in [0, 255] {
+        for y in 64..128 {
+            for x in 64..128 {
+                let i = (y * 1024 + x) * 4;
+                let rgba = match x {
+                    96 => [0, 0, 255, 255],
+                    97 => [hidden, 0, 0, 0],
+                    _ => [0, 255, 0, 255],
+                };
+                atlas[i..i + 4].copy_from_slice(&rgba);
+            }
+        }
+        r.set_texture(TextureId::ATLAS, 1024, 1024, &atlas)?;
+        let mut samples = Vec::new();
+        for span in [0.999, 1.001, 1.999, 2.001] {
+            let depth = 180. * span / 64.;
+            f.draws = vec![Draw::new(mesh, Vec3::NEG_Z * depth, Layer::Opaque)];
+            samples.push(center(&mut r, &f)?);
+        }
+        for pair in samples.as_chunks::<2>().0 {
+            assert!(
+                (0..3).all(|i| pair[0][i].abs_diff(pair[1][i]) < 8),
+                "{samples:?}"
+            );
+        }
+        assert!(
+            samples[0][2] > samples[0][1] && samples[2][1] > samples[0][1],
+            "{samples:?}"
+        );
+        if hidden == 0 {
+            reference = samples;
+        } else {
+            assert_eq!(samples, reference);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn translucent_atlas_icons_match_straight_ui_textures() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    let rgba = [40, 190, 240, 128];
+    r.set_texture(TextureId::ATLAS, 16, 16, &rgba.repeat(256))?;
+    r.set_texture(TextureId::MAP, 1, 1, &rgba)?;
+    for (x, texture) in [
+        (10., TextureId::MAP),
+        (40., TextureId::ATLAS),
+        (70., TextureId::MAP),
+    ] {
+        f.ui.rect([x, 10., 20., 20.], [1.; 4]);
+        f.ui.batches.last_mut().unwrap().texture = texture;
+    }
+    let image = capture(&mut r, &f)?;
+    let expected = pixel(&image, 15, 15);
+    assert!(expected[2] > 100);
+    for x in [45, 75] {
+        let actual = pixel(&image, x, 15);
+        assert!(
+            (0..4).all(|i| expected[i].abs_diff(actual[i]) <= 2),
+            "{expected:?} {actual:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
 fn scaled_scene_keeps_single_pixel_ui_at_display_resolution() -> Result<()> {
     let (mut r, mut f) = fixture()?;
     f.ui.rect([159., 89., 1., 1.], [1., 0., 0., 1.]);

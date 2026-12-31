@@ -35,14 +35,19 @@ vec4 atlasSample(sampler2D image, AtlasUV uv, float tapLimit) {
     float area = abs(uv.dx.x * uv.dy.y - uv.dx.y * uv.dy.x);
     float width = max(1.0, max(area * tileSize / span, footprint / tapLimit));
     float lod = min(log2(width), float(textureQueryLevels(image) - 1));
-    int taps = width >= tileSize ? 1 : int(min(tapLimit, ceil(footprint / width)));
+    // Divide the footprint into unit-width segments and a fractional
+    // remainder. A new end tap starts at zero weight; existing taps don't
+    // jump to new positions as the count crosses an integer.
+    float count = clamp(footprint / width, 1.0, tapLimit);
+    int taps = int(ceil(count));
     // Keep each level's sample position continuous through integer LODs.
     // A shared inset would move the finer sample as soon as ceil(lod) changes.
     float lower = floor(lod);
     float inset = 0.5 * exp2(lower) / tileSize;
     vec4 sum = vec4(0.0);
     for (int i = 0; i < taps; ++i) {
-        float offset = (float(i) + 0.5) / float(taps) - 0.5;
+        float weight = min(1.0, count - float(i));
+        float offset = (float(i) + 0.5 * weight) / count - 0.5;
         vec2 local = fract(uv.local + axis * offset);
         vec2 fine = clamp(local, inset, 1.0 - inset);
         vec4 tap = textureLod(image, (uv.tile + fine) / 16.0, lower);
@@ -50,7 +55,16 @@ vec4 atlasSample(sampler2D image, AtlasUV uv, float tapLimit) {
             vec2 coarse = clamp(local, 2.0 * inset, 1.0 - 2.0 * inset);
             tap = mix(tap, textureLod(image, (uv.tile + coarse) / 16.0, lower + 1.0), fract(lod));
         }
-        sum += tap;
+        sum += tap * weight;
     }
-    return sum / float(taps);
+    vec4 filtered = sum / count;
+    if (footprint < 1.5)
+        filtered = mix(atlasPoint(image, uv), filtered, smoothstep(1.0, 1.5, footprint));
+    return filtered;
+}
+
+// Only the diffuse atlas is premultiplied, never the material maps.
+vec3 atlasColor(sampler2D image, AtlasUV uv, float tapLimit) {
+    vec4 texel = atlasSample(image, uv, tapLimit);
+    return texel.a > 0.0 ? texel.rgb / texel.a : vec3(0.0);
 }

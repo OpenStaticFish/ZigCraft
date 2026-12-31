@@ -84,13 +84,13 @@ vec3 sampleTileAverage(AtlasUV uv) {
     for (int i = 0; i < 4; i++) {
         uv.local = vec2(0.25) + vec2(i % 2, i / 2) * 0.5;
         vec4 texel = atlasPoint(uTexture, uv);
-        float w = smoothstep(0.05, 0.5, texel.a);
-        sum += texel.rgb * w;
-        weight += w;
+        sum += texel.rgb;
+        weight += texel.a;
     }
     if (weight <= 0.001) {
         uv.local = vec2(0.5);
-        return atlasPoint(uTexture, uv).rgb;
+        vec4 center = atlasPoint(uTexture, uv);
+        return center.a > 0.0 ? center.rgb / center.a : vec3(0.0);
     }
     return sum / weight;
 }
@@ -537,18 +537,14 @@ void main() {
     float ao = mix(1.0, vAO, mix(0.4, 0.05, clamp(viewDistance / AO_FADE_DISTANCE, 0.0, 1.0)));
 
     vec3 albedo = vColor;
-    vec4 texColor = vec4(1.0);
+    vec3 texColor = vec3(1.0);
     float roughness = 0.85;
     if (!isCloud && global.lighting.y > 0.5) {
         // Keep the same binary coverage as depth and shadow draws.
-        vec4 base = atlasPoint(uTexture, uv);
-        outputAlpha = base.a;
+        outputAlpha = atlasPoint(uTexture, uv).a;
         if (outputAlpha < 0.1) discard;
-        texColor = atlasSample(uTexture, uv, global.render_flags.x);
-        // Atlas blits average straight RGB, including arbitrary colours in
-        // transparent texels. Don't tint the surviving cutout fragments.
-        if (texColor.a < 1.0) texColor = base;
-        albedo = texColor.rgb * vColor;
+        texColor = atlasColor(uTexture, uv, global.render_flags.x);
+        albedo = texColor * vColor;
         if (textureDetail < 1.0)
             albedo = mix(sampleTileAverage(uv) * vColor, albedo, textureDetail);
         if (global.lighting.z > 0.5 && global.pbr_params.x > 0.5) {
@@ -607,9 +603,9 @@ void main() {
                 color = vec3(fract(tid * 0.618), fract(tid * 0.381), fract(tid * 0.236));
             }
         } else if (debugChannel < DEBUG_TEX_COLOR + 0.5) {
-            if (global.lighting.y <= 0.5)
-                texColor = atlasSample(uTexture, uv, global.render_flags.x);
-            color = texColor.rgb;
+            if (isCloud || global.lighting.y <= 0.5)
+                texColor = atlasColor(uTexture, uv, global.render_flags.x);
+            color = texColor;
         } else if (debugChannel < DEBUG_DIRECT_KEY + 0.5) {
             color = mix(vec3(0.02, 0.02, 0.02), vec3(1.0, 0.80, 0.28), debugDirectKey);
         } else if (debugChannel < DEBUG_SKY_FILL + 0.5) {
