@@ -91,6 +91,7 @@ unsafe extern "C" {
         id: *const c_char,
         show_focus: bool,
     ) -> bool;
+    pub fn zigcraft_rmlui_document_reveal(document: *mut Document, id: *const c_char);
     pub fn zigcraft_rmlui_context_has_focus(context: *mut Context, id: *const c_char) -> bool;
     pub fn zigcraft_rmlui_activate_focused_button(context: *mut Context) -> bool;
     pub fn zigcraft_rmlui_document_add_action(

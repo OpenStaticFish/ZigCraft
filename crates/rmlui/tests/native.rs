@@ -5,7 +5,7 @@
 use std::{fs, path::Path, sync::Mutex};
 
 static GLOBAL: Mutex<()> = Mutex::new(());
-use zc_platform::{ButtonId, InputEvent, InputFrame};
+use zc_platform::{ButtonId, InputEvent, InputFrame, PadButton};
 use zc_renderer::{Renderer, TextureId, Ui, recording::Recorder};
 use zc_rmlui::{Action, Modal, Page, RmlUi, Row, Setting, WorldRow};
 
@@ -119,6 +119,147 @@ fn library_confirm_opens_selected_world_and_selects_other_rows() {
 }
 
 #[test]
+fn controller_traverses_pause_and_long_library_selection_scrolls_into_view() {
+    let _lock = GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let mut renderer = Renderer::new(Recorder {
+        size: [1280, 720],
+        ..Default::default()
+    });
+    let mut runtime = RmlUi::new(&assets).unwrap();
+    let mut input = InputFrame::default();
+    for key in [PadButton::Down, PadButton::Down, PadButton::South] {
+        input.button(ButtonId::Pad(key), true);
+        input.button(ButtonId::Pad(key), false);
+    }
+    let mut ui = Ui::default();
+    assert_eq!(
+        runtime
+            .render(&Page::Paused, &input, None, &mut renderer, &mut ui)
+            .unwrap(),
+        [Action::Settings]
+    );
+    input.begin();
+    let mut worlds = vec![world(); 30];
+    worlds[29].name = "W".repeat(64);
+    let page = Page::Library {
+        worlds,
+        selected: Some(29),
+        modal: None,
+    };
+    runtime
+        .render(&page, &input, None, &mut renderer, &mut ui)
+        .unwrap();
+    // Click the bottom visible row, rather than merely asserting model state.
+    input.pointer = [280., 520.].into();
+    input.button(ButtonId::Mouse(1), true);
+    input.button(ButtonId::Mouse(1), false);
+    assert_eq!(
+        runtime
+            .render(&page, &input, None, &mut renderer, &mut ui)
+            .unwrap(),
+        [Action::Select(29)]
+    );
+    runtime.shutdown(&mut renderer);
+}
+
+// At 420×360 the kicker is hidden. Only the active value draws mint
+// glyphs in the fixed header above the scrolling content.
+fn compact_header_vertices(ui: &Ui) -> usize {
+    let mint = zc_renderer::UiVertex::linear_rgba([162, 233, 174, 255]);
+    ui.vertices
+        .iter()
+        .filter(|v| v.color == mint && v.position[1] < 52.)
+        .count()
+}
+
+#[test]
+fn compact_appearance_headers_identify_offscreen_selections() {
+    let _lock = GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let mut renderer = Renderer::new(Recorder {
+        size: [420, 360],
+        ..Default::default()
+    });
+    let mut runtime = RmlUi::new(&assets).unwrap();
+    for packs in [true, false] {
+        let mut header = |title: &str| {
+            let mut rows = vec![row(); 24];
+            rows[23].title = title.into();
+            let status = format!("Active: {title}");
+            let selected = Some(23);
+            let page = if packs {
+                Page::ResourcePacks {
+                    status,
+                    rows,
+                    selected,
+                }
+            } else {
+                Page::Environment {
+                    status,
+                    rows,
+                    selected,
+                }
+            };
+            let mut ui = Ui::default();
+            runtime
+                .render(&page, &InputFrame::default(), None, &mut renderer, &mut ui)
+                .unwrap();
+            compact_header_vertices(&ui)
+        };
+        let short = header("Dawn");
+        assert!(
+            short > 0 && header("Winter sunset") > short,
+            "packs: {packs}"
+        );
+    }
+    runtime.shutdown(&mut renderer);
+}
+
+#[test]
+fn compact_details_show_changed_generator_and_preserve_long_seed_pastes() {
+    let _lock = GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let mut renderer = Renderer::new(Recorder {
+        size: [420, 360],
+        ..Default::default()
+    });
+    let mut runtime = RmlUi::new(&assets).unwrap();
+    let mut input = InputFrame::default();
+    let mut render = |step, selected, input: &InputFrame| {
+        let page = Page::Create {
+            step,
+            selected,
+            name: "Hill".into(),
+            seed: String::new(),
+            terrains: vec![
+                Row {
+                    title: "Flat".into(),
+                    ..row()
+                },
+                row(),
+            ],
+        };
+        let mut ui = Ui::default();
+        let actions = runtime
+            .render(&page, input, None, &mut renderer, &mut ui)
+            .unwrap();
+        (actions, compact_header_vertices(&ui))
+    };
+    let (_, flat) = render(0, 0, &input);
+    render(1, 1, &input);
+    let (_, forest) = render(0, 1, &input);
+    assert!(flat > 0 && forest > flat, "header: {flat} -> {forest}");
+
+    input.button(ButtonId::Key(9), true);
+    input.button(ButtonId::Key(9), false);
+    let paste = "🌲".repeat(300);
+    input.push(InputEvent::Text(paste.clone()));
+    assert_eq!(render(0, 1, &input).0, [Action::Seed(paste)]);
+    runtime.shutdown(&mut renderer);
+}
+
+#[test]
 fn confirm_on_current_terrain_advances_the_wizard() {
     let _lock = GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
     let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
@@ -186,12 +327,14 @@ fn tab_stays_in_dialog_and_adjustment_survives_refresh() {
     assert_eq!(activate(&dialog, 1, true), [Action::Confirm]);
     assert_eq!(activate(&dialog, 1, false), [Action::Cancel]);
     let settings = |value: &str| Page::Settings {
+        dirty: value != "8",
         tab: 0,
         rows: vec![Setting {
             title: "Distance".into(),
             detail: "Chunks".into(),
             value: value.into(),
             toggle: false,
+            active: (value != "8").then(|| "8".into()),
         }],
     };
     assert_eq!(activate(&settings("8"), 8, false), [Action::Adjust(0, 1)]);
@@ -337,6 +480,7 @@ fn all_documents_and_native_input_survive_session_restart() {
     input.begin();
     render(
         &Page::Settings {
+            dirty: false,
             tab: 0,
             rows: vec![],
         },
@@ -408,12 +552,14 @@ fn all_documents_and_native_input_survive_session_restart() {
     }
     for tab in 0..6 {
         let page = Page::Settings {
+            dirty: false,
             tab,
             rows: vec![Setting {
                 title: "Luminance".into(),
                 value: "High".into(),
                 detail: "Description".into(),
                 toggle: false,
+                active: None,
             }],
         };
         assert!(render(&page, &input).is_empty());
@@ -526,12 +672,14 @@ fn scrollable_documents_retain_hit_targets_after_resize() {
         modal: None,
     };
     let controls = Page::Settings {
+        dirty: false,
         tab: 5,
         rows: vec![
             Setting {
                 title: "Move forward".into(),
                 value: "W".into(),
                 detail: "Choose a key".into(),
+                active: None,
                 toggle: false
             };
             30

@@ -193,12 +193,11 @@ impl Frame<'_> {
     pub fn value(&self, id: &str) -> Result<String> {
         let document = self.document()?;
         let id = CString::new(id)?;
-        // Form controls in the menu documents have maxlength=32. Detect an
-        // independently changed document instead of truncating a UTF-8 value.
-        let mut buf = [0_u8; 1024];
-        // SAFETY: both C strings and the writable destination are valid for
-        // the call. The bridge copies at most buf.len() - 1 bytes.
-        let length = unsafe {
+        // Read the whole paste before validation. The bridge returns the full
+        // byte length even when the stack buffer only holds a prefix.
+        let read = |buf: &mut [u8]| unsafe {
+            // SAFETY: the document, element id and writable buffer are live
+            // for the call. The bridge copies at most buf.len() - 1 bytes.
             zigcraft_rmlui_document_get_value(
                 document,
                 id.as_ptr(),
@@ -206,11 +205,15 @@ impl Frame<'_> {
                 buf.len(),
             )
         };
-        ensure!(
-            length < buf.len(),
-            "RmlUi form value exceeds the field budget"
-        );
-        Ok(std::str::from_utf8(&buf[..length])?.to_owned())
+        let mut buf = [0_u8; 1024];
+        let length = read(&mut buf);
+        if length < buf.len() {
+            return Ok(std::str::from_utf8(&buf[..length])?.to_owned());
+        }
+        let mut full = vec![0; length + 1];
+        ensure!(read(&mut full) == length, "RmlUi value changed during read");
+        full.truncate(length);
+        Ok(String::from_utf8(full)?)
     }
 
     pub fn apply(&mut self, change: &Update) -> Result<()> {
@@ -268,6 +271,14 @@ impl Frame<'_> {
         unsafe {
             zigcraft_rmlui_document_focus(document, element.as_ptr(), false);
         }
+        Ok(())
+    }
+
+    pub fn reveal(&mut self, id: &str) -> Result<()> {
+        let document = self.document()?;
+        let element = CString::new(id)?;
+        // SAFETY: the live document and element id are borrowed only for this call.
+        unsafe { zigcraft_rmlui_document_reveal(document, element.as_ptr()) }
         Ok(())
     }
 

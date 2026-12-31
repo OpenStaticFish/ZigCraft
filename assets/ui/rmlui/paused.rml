@@ -7,18 +7,18 @@
     <div class="page">
       <div class="shell compact">
         <div class="header">
-          <div class="kicker">SESSION</div>
-          <h1>Paused</h1>
-          <p class="copy">Resume or leave the current world.</p>
+          <div class="kicker">IN WORLD</div>
+          <h1>Game paused</h1>
+          <p class="copy">Your world will save before you leave.</p>
         </div>
         <div class="content">
           <div class="detail-actions">
-            <button id="resume" class="primary">RESUME</button>
-            <button id="settings">SETTINGS</button>
-            <button id="quit-to-title" class="danger">QUIT TO TITLE</button>
+            <button id="resume" class="primary">Resume game</button>
+            <button id="settings">Settings</button>
+            <button id="quit-to-title" class="quiet">Save and return to menu</button>
           </div>
         </div>
-        <div class="footer"><span class="status">ESC / BACK TO RESUME</span></div>
+        <div class="footer"><span class="status">Esc or Back to resume</span></div>
       </div>
     </div>
   </body>

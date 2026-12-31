@@ -7,7 +7,7 @@ use egui::{
 };
 
 use crate::gui::theme::*;
-use zc_rmlui::HOME;
+use zc_rmlui::{HOME, WorldRow, seed_help};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Style {
@@ -73,6 +73,9 @@ fn button(text: impl Into<String>, style: Style, size: Vec2) -> impl Widget {
         }
         let response = button.ui(ui);
         ui.spacing_mut().button_padding = padding;
+        if response.gained_focus() {
+            response.scroll_to_me(None);
+        }
         indicator(ui, &response, style == Style::Selected);
         response
     }
@@ -199,7 +202,7 @@ fn panel(ui: &mut Ui, size: Vec2, heading: &str, add: impl FnOnce(&mut Ui)) {
             ui.spacing_mut().item_spacing.x = 15.;
             let (rect, _) = ui.allocate_exact_size(vec2(27., 34.), egui::Sense::hover());
             cube(ui, rect.center(), 14.);
-            ui.label(RichText::new(heading).size(27.));
+            ui.label(RichText::new(heading).size(27.).color(TEXT));
         });
         ui.add_space(8.);
         add(ui);
@@ -245,13 +248,15 @@ fn option(ui: &mut Ui, title: &str, detail: &str, selected: bool) -> egui::Respo
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 5, if selected { SELECT } else { ROW });
         indicator(ui, &response, selected);
-        painter.text(
-            rect.min + vec2(17., 8.),
-            Align2::LEFT_TOP,
-            title,
+        let color = if selected { MINT } else { TEXT };
+        let mut job = egui::text::LayoutJob::simple_singleline(
+            title.into(),
             FontId::proportional(17.),
-            if selected { MINT } else { TEXT },
+            color,
         );
+        job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width() - 34.);
+        let galley = painter.layout_job(job);
+        painter.galley(rect.min + vec2(17., 8.), galley, color);
         painter.text(
             rect.min + vec2(17., 33.),
             Align2::LEFT_TOP,
@@ -282,10 +287,12 @@ fn line_edit(
             .hint_text(hint)
             .font(FontId::proportional(17.))
             .margin(Margin::symmetric(12, 10))
-            .char_limit(64)
             .desired_width(f32::INFINITY),
     );
     indicator(ui, &response, false);
+    if response.gained_focus() {
+        response.scroll_to_me(None);
+    }
     if let Some(message) = validate(&text) {
         let inner = response.rect.shrink(4.);
         ui.painter()
@@ -307,9 +314,14 @@ fn modal(ui: &mut Ui, dialog: &Modal, world: Option<&str>, actions: &mut Vec<Act
         Modal::Error(_) => ("World library error", "OK"),
     };
     panel(ui, vec2(510., 270.), heading, |ui| {
-        match dialog {
+        let mut valid = true;
+        body(ui, "dialog", |ui| match dialog {
             Modal::Rename(text) => {
                 let (resp, name) = line_edit(ui, "rename", text, "World name", name_error);
+                valid = super::name(&name).is_ok();
+                if ui.memory(|m| m.focused().is_none()) {
+                    resp.request_focus();
+                }
                 if resp.changed() {
                     actions.push(Action::RenameText(name));
                 }
@@ -328,20 +340,26 @@ fn modal(ui: &mut Ui, dialog: &Modal, world: Option<&str>, actions: &mut Vec<Act
             Modal::Error(message) => {
                 ui.colored_label(WARN, format!("Error: {message}"));
             }
-        }
+        });
         ui.with_layout(Layout::bottom_up(Align::RIGHT), |ui| {
             ui.horizontal(|ui| {
                 let destructive = matches!(dialog, Modal::Clear | Modal::Delete);
                 let error = matches!(dialog, Modal::Error(_));
-                if control(
-                    ui,
-                    confirm,
-                    if destructive {
-                        Style::Danger
-                    } else {
-                        Style::Primary
-                    },
-                ) {
+                if ui
+                    .add_enabled(
+                        valid,
+                        button(
+                            confirm,
+                            if destructive {
+                                Style::Danger
+                            } else {
+                                Style::Primary
+                            },
+                            vec2(100., TARGET),
+                        ),
+                    )
+                    .clicked()
+                {
                     actions.push(if error {
                         Action::Cancel
                     } else {
@@ -356,8 +374,15 @@ fn modal(ui: &mut Ui, dialog: &Modal, world: Option<&str>, actions: &mut Vec<Act
     });
 }
 
-fn settings(ui: &mut Ui, tab: usize, rows: &[zc_rmlui::Setting], actions: &mut Vec<Action>) {
+fn settings(
+    ui: &mut Ui,
+    tab: usize,
+    rows: &[zc_rmlui::Setting],
+    dirty: bool,
+    actions: &mut Vec<Action>,
+) {
     panel(ui, vec2(890., 720.), "Settings", |ui| {
+        detail(ui, zc_rmlui::SETTINGS_HINTS[tab]);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.;
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
@@ -376,58 +401,73 @@ fn settings(ui: &mut Ui, tab: usize, rows: &[zc_rmlui::Setting], actions: &mut V
         body(ui, ("settings", tab), |ui| {
             for (index, row) in rows.iter().enumerate() {
                 ui.push_id(index, |ui| {
-                    let (rect, _) = ui
-                        .allocate_exact_size(vec2(ui.available_width(), 61.), egui::Sense::hover());
-                    if !ui.is_rect_visible(rect) {
-                        return;
-                    }
+                    let width = ui.available_width();
+                    // Reserve the controls and left inset before laying out text.
+                    // Both the active value and the range can wrap independently.
+                    let copy_width = (width - 260. - 12.).max(1.);
+                    let title = ui.painter().layout(
+                        row.active.as_ref().map_or_else(
+                            || row.title.clone(),
+                            |v| format!("{}   ·   Active: {v}", row.title),
+                        ),
+                        FontId::proportional(BODY),
+                        TEXT,
+                        copy_width,
+                    );
+                    let detail = ui.painter().layout(
+                        row.detail.clone(),
+                        FontId::proportional(DETAIL),
+                        MUTED,
+                        copy_width,
+                    );
+                    let detail_y = 8. + (title.size().y + 4.).max(25.);
+                    let height = (detail_y + detail.size().y + 8.).max(61.);
+                    let (rect, _) =
+                        ui.allocate_exact_size(vec2(width, height), egui::Sense::hover());
                     let painter = ui.painter_at(rect);
-                    if index % 2 == 0 {
+                    if row.active.is_some() {
+                        painter.rect_filled(rect, 4, SELECT);
+                        painter.rect_filled(
+                            Rect::from_min_size(rect.min, vec2(4., rect.height())),
+                            2,
+                            MINT,
+                        );
+                    } else if index % 2 == 0 {
                         painter.rect_filled(rect, 4, Color::from_rgb(29, 42, 51));
                     }
-                    painter.text(
-                        rect.min + vec2(12., 8.),
-                        Align2::LEFT_TOP,
-                        &row.title,
-                        FontId::proportional(16.),
-                        TEXT,
-                    );
-                    painter.text(
-                        rect.min + vec2(12., 33.),
-                        Align2::LEFT_TOP,
-                        &row.detail,
-                        FontId::proportional(13.),
-                        MUTED,
-                    );
+                    painter.galley(rect.min + vec2(12., 8.), title, TEXT);
+                    painter.galley(rect.min + vec2(12., detail_y), detail, MUTED);
                     let right = rect.right_center() - vec2(26., 0.);
                     let value = Rect::from_center_size(right - vec2(103., 0.), vec2(149., 38.));
                     if row.toggle {
                         let active = row.value == "On";
                         let at = Rect::from_center_size(right - vec2(28., 0.), vec2(88., 36.));
-                        if ui
-                            .put(
-                                at,
-                                button(
-                                    row.value.as_str(),
-                                    if active {
-                                        Style::Selected
-                                    } else {
-                                        Style::Secondary
-                                    },
-                                    at.size(),
-                                ),
-                            )
-                            .clicked()
-                        {
+                        let response = ui.put(
+                            at,
+                            button(
+                                row.value.as_str(),
+                                if active {
+                                    Style::Selected
+                                } else {
+                                    Style::Secondary
+                                },
+                                at.size(),
+                            ),
+                        );
+                        if response.gained_focus() {
+                            ui.scroll_to_rect(rect, None);
+                        }
+                        if response.clicked() {
                             actions.push(Action::Adjust(index, 1));
                         }
                     } else {
                         for (dir, x, symbol) in [(-1, -206., "−"), (1, 0., "+")] {
                             let at = Rect::from_center_size(right + vec2(x, 0.), vec2(40., 38.));
-                            if ui
-                                .put(at, button(symbol, Style::Secondary, at.size()))
-                                .clicked()
-                            {
+                            let response = ui.put(at, button(symbol, Style::Secondary, at.size()));
+                            if response.gained_focus() {
+                                ui.scroll_to_rect(rect, None);
+                            }
+                            if response.clicked() {
                                 actions.push(Action::Adjust(index, dir));
                             }
                         }
@@ -442,7 +482,139 @@ fn settings(ui: &mut Ui, tab: usize, rows: &[zc_rmlui::Setting], actions: &mut V
                 });
             }
         });
+        ui.painter().text(
+            ui.available_rect_before_wrap().center(),
+            Align2::CENTER_CENTER,
+            zc_rmlui::draft_status(dirty),
+            FontId::proportional(DETAIL),
+            if dirty { MINT } else { MUTED },
+        );
         footer(ui, actions, "Cancel", Some(("Apply", Action::Apply)));
+    });
+}
+
+fn library(ui: &mut Ui, worlds: &[WorldRow], selected: Option<usize>, actions: &mut Vec<Action>) {
+    panel(ui, vec2(980., 610.), "World library", |ui| {
+        if worlds.is_empty() {
+            body(ui, "first-world", |ui| {
+                ui.add_space(ui.available_height() * 0.28);
+                ui.vertical_centered(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(vec2(60., 60.), egui::Sense::hover());
+                    cube(ui, rect.center(), 28.);
+                    ui.label(RichText::new("Your first world").size(22.).color(MINT));
+                    detail(ui, "Choose New world to start building.");
+                });
+            });
+            footer(ui, actions, "Back", Some(("New world", Action::NewWorld)));
+            return;
+        }
+        detail(
+            ui,
+            format!(
+                "{} saved   ·   Recent first   ·   Up/Down to browse   ·   Tab or D-pad Left/Right for actions",
+                worlds.len()
+            ),
+        );
+        let h = ui.available_height() - 62.;
+        let key = egui::Id::new("library-selection");
+        let reveal = ui.data_mut(|data| {
+            let previous = data.get_temp::<Option<usize>>(key);
+            data.insert_temp(key, selected);
+            previous != Some(selected)
+        });
+        ui.columns(2, |columns| {
+            ScrollArea::vertical()
+                .id_salt("worlds")
+                .max_height(h)
+                .auto_shrink([false, false])
+                .show(&mut columns[0], |ui| {
+                    for (i, world) in worlds.iter().enumerate() {
+                        let current = Some(i) == selected;
+                        let click = option(ui, &world.name, &world.summary(i == 0), current);
+                        if current && reveal {
+                            click.request_focus();
+                        }
+                        if (current && reveal) || click.gained_focus() {
+                            click.scroll_to_me(None);
+                        }
+                        if click.double_clicked()
+                            || (current
+                                && click.clicked()
+                                && !click.clicked_by(egui::PointerButton::Primary))
+                        {
+                            actions.push(Action::Select(i));
+                            actions.push(Action::PlayWorld);
+                        } else if click.clicked() {
+                            actions.push(Action::Select(i));
+                        }
+                    }
+                });
+            let Some(world) = selected.and_then(|i| worlds.get(i)) else {
+                return;
+            };
+            ScrollArea::vertical()
+                .id_salt("world-detail")
+                .max_height(h)
+                .show(&mut columns[1], |ui| {
+                    Frame::new()
+                        .fill(INK)
+                        .corner_radius(6)
+                        .inner_margin(18)
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            detail(ui, "SELECTED WORLD");
+                            ui.label(RichText::new(&world.name).size(22.).color(TEXT));
+                            ui.separator();
+                            for (label, value) in [
+                                ("Generator", &world.terrain),
+                                ("Seed", &world.seed.to_string()),
+                                ("Last played", &world.last_played),
+                            ] {
+                                ui.horizontal(|ui| {
+                                    detail(ui, label);
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        ui.label(RichText::new(value).color(TEXT).size(BODY));
+                                    });
+                                });
+                            }
+                            ui.add_space(GAP);
+                            if ui
+                                .add(button(
+                                    "Play world",
+                                    Style::Primary,
+                                    vec2(ui.available_width(), 48.),
+                                ))
+                                .clicked()
+                            {
+                                actions.push(Action::PlayWorld);
+                            }
+                            ui.horizontal(|ui| {
+                                let size = vec2((ui.available_width() - GAP) / 2., TARGET);
+                                if ui.add(button("Rename", Style::Secondary, size)).clicked() {
+                                    actions.push(Action::Rename);
+                                }
+                                if ui.add(button("Delete", Style::Danger, size)).clicked() {
+                                    actions.push(Action::Delete);
+                                }
+                            });
+                        });
+                });
+        });
+        ui.add_space(6.);
+        ui.horizontal(|ui| {
+            if control(ui, "Back", Style::Secondary) {
+                actions.push(Action::Back);
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if control(ui, "New world", Style::Secondary) {
+                    actions.push(Action::NewWorld);
+                }
+                ui.add_space(32.);
+                if control(ui, "Delete all worlds", Style::Quiet) {
+                    actions.push(Action::ClearWorlds);
+                }
+            });
+        });
     });
 }
 
@@ -454,11 +626,12 @@ fn contents(ui: &mut Ui, page: &Page, actions: &mut Vec<Action>) {
     }
     match page {
         Page::Home => home(ui, actions),
-        Page::Paused => panel(ui, vec2(390., 337.), "Paused", |ui| {
+        Page::Paused => panel(ui, vec2(416., 366.), "Game paused", |ui| {
+            detail(ui, "Your world will save before you leave.");
             for (title, style, action) in [
-                ("Resume", Style::Primary, A::Resume),
+                ("Resume game", Style::Primary, A::Resume),
                 ("Settings", Style::Secondary, A::Settings),
-                ("Save and quit to title", Style::Secondary, A::QuitToTitle),
+                ("Save and return to menu", Style::Quiet, A::QuitToTitle),
             ] {
                 if ui
                     .add(button(title, style, vec2(ui.available_width(), 46.)))
@@ -468,9 +641,9 @@ fn contents(ui: &mut Ui, page: &Page, actions: &mut Vec<Action>) {
                 }
             }
             ui.add_space(4.);
-            detail(ui, "Use Back to resume");
+            detail(ui, "Esc or Back to resume");
         }),
-        Page::Settings { tab, rows } => settings(ui, *tab, rows, actions),
+        Page::Settings { tab, rows, dirty } => settings(ui, *tab, rows, *dirty, actions),
         Page::Library {
             worlds,
             selected,
@@ -489,56 +662,7 @@ fn contents(ui: &mut Ui, page: &Page, actions: &mut Vec<Action>) {
             worlds,
             selected,
             modal: None,
-        } => panel(ui, vec2(815., 626.), "World library", |ui| {
-            ui.horizontal(|ui| {
-                if control(ui, "New world", Style::Primary) {
-                    actions.push(A::NewWorld);
-                }
-                if selected.is_some() {
-                    if control(ui, "Rename", Style::Secondary) {
-                        actions.push(A::Rename);
-                    }
-                    if control(ui, "Delete", Style::Danger) {
-                        actions.push(A::Delete);
-                    }
-                }
-                if !worlds.is_empty() {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if control(ui, "Clear worlds", Style::Quiet) {
-                            actions.push(A::ClearWorlds);
-                        }
-                    });
-                }
-            });
-            body(ui, "worlds", |ui| {
-                if worlds.is_empty() {
-                    ui.add_space(70.);
-                    ui.vertical_centered(|ui| {
-                        label(ui, "Your library is empty");
-                        detail(ui, "Choose New world to start building.");
-                    });
-                }
-                for (i, world) in worlds.iter().enumerate() {
-                    let sub = format!(
-                        "{}    /    Seed {}    /    {}",
-                        world.terrain, world.seed, world.last_played
-                    );
-                    let click = option(ui, &world.name, &sub, Some(i) == *selected);
-                    if click.clicked() {
-                        actions.push(A::Select(i));
-                    }
-                    if click.double_clicked() {
-                        actions.push(A::PlayWorld);
-                    }
-                }
-            });
-            footer(
-                ui,
-                actions,
-                "Back",
-                selected.map(|_| ("Play world", A::PlayWorld)),
-            );
-        }),
+        } => library(ui, worlds, *selected, actions),
         Page::Create {
             step,
             name,
@@ -546,50 +670,87 @@ fn contents(ui: &mut Ui, page: &Page, actions: &mut Vec<Action>) {
             terrains,
             selected,
         } => {
-            let heading = ["Name your world", "Choose terrain", "Review world"][*step];
-            panel(ui, vec2(705., 550.), heading, |ui| {
-                detail(ui, format!("Step {} of 3", step + 1));
+            panel(ui, vec2(740., 590.), "New world", |ui| {
+                ui.horizontal(|ui| {
+                    let w = (ui.available_width() - 2. * GAP) / 3.;
+                    for (i, title) in ["01   DETAILS", "02   TERRAIN", "03   REVIEW"]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        let (rect, _) = ui.allocate_exact_size(vec2(w, 38.), egui::Sense::hover());
+                        if i == *step {
+                            ui.painter().rect_filled(rect, 4, SELECT);
+                        }
+                        let color = if i <= *step { MINT } else { MUTED };
+                        ui.painter().text(
+                            rect.center(),
+                            Align2::CENTER_CENTER,
+                            title,
+                            FontId::proportional(DETAIL),
+                            color,
+                        );
+                        ui.painter().hline(
+                            rect.x_range(),
+                            rect.bottom(),
+                            Stroke::new(2_f32, if i <= *step { MINT } else { ROW }),
+                        );
+                    }
+                });
+                let mut valid = true;
                 body(ui, ("create", step), |ui| match step {
                     0 => {
                         label(ui, "World name");
                         let (resp, name) =
                             line_edit(ui, "new-name", name, "World name", name_error);
+                        valid = super::name(&name).is_ok();
                         if resp.changed() {
                             actions.push(A::Name(name));
                         }
                         ui.add_space(10.);
-                        label(ui, "Seed");
-                        let (resp, seed) = line_edit(
-                            ui,
-                            "new-seed",
-                            seed,
-                            "Leave blank for a random seed",
-                            |_| None,
-                        );
+                        label(ui, "Seed (optional)");
+                        let (resp, seed) = line_edit(ui, "new-seed", seed, "Random", |s| {
+                            seed_help(s).err().map(str::to_owned)
+                        });
+                        let help = seed_help(&seed);
+                        valid &= help.is_ok();
                         if resp.changed() {
                             actions.push(A::Seed(seed));
                         }
                         ui.horizontal(|ui| {
-                            if control(ui, "Random seed", Style::Secondary) {
+                            if control(ui, "Randomize", Style::Secondary) {
                                 actions.push(A::RandomSeed);
                             }
-                            detail(ui, "Enter a number or a word to reproduce terrain.");
+                            if let Ok(message) = help {
+                                detail(ui, message);
+                            }
                         });
+                        ui.add_space(GAP);
+                        ui.separator();
+                        ui.label(
+                            RichText::new(format!("Generator: {}", terrains[*selected].title))
+                                .size(18.)
+                                .color(MINT),
+                        );
+                        detail(ui, &terrains[*selected].detail);
                     }
                     1 => {
                         for (i, terrain) in terrains.iter().enumerate() {
-                            if option(ui, &terrain.title, &terrain.detail, i == *selected).clicked()
-                            {
-                                actions.push(A::Select(i));
+                            let row = option(ui, &terrain.title, &terrain.detail, i == *selected);
+                            if row.clicked() {
+                                if i == *selected && !row.clicked_by(egui::PointerButton::Primary) {
+                                    actions.push(A::Continue);
+                                } else {
+                                    actions.push(A::Select(i));
+                                }
                             }
                         }
                     }
                     _ => {
                         let terrain = &terrains[*selected];
                         for (key, value) in [
-                            ("World name", name),
-                            ("Terrain", &terrain.title),
-                            ("Seed", seed),
+                            ("World name", name.trim()),
+                            ("Generator", &terrain.title),
+                            ("Seed", seed.trim()),
                         ] {
                             detail(ui, key);
                             label(ui, value);
@@ -597,19 +758,38 @@ fn contents(ui: &mut Ui, page: &Page, actions: &mut Vec<Action>) {
                         }
                     }
                 });
-                footer(
-                    ui,
-                    actions,
-                    "Back",
-                    Some((
-                        if *step == 2 {
-                            "Create and play"
-                        } else {
-                            "Continue"
-                        },
-                        A::Continue,
-                    )),
-                );
+                if *step == 0 {
+                    ui.add_space(6.);
+                    ui.horizontal(|ui| {
+                        if control(ui, "Cancel", Style::Secondary) {
+                            actions.push(A::Back);
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.add_enabled_ui(valid, |ui| {
+                                if control(ui, "Create and play", Style::Primary) {
+                                    actions.push(A::QuickCreate);
+                                }
+                                if control(ui, "Choose terrain", Style::Secondary) {
+                                    actions.push(A::Continue);
+                                }
+                            });
+                        });
+                    });
+                } else {
+                    footer(
+                        ui,
+                        actions,
+                        "Back",
+                        Some((
+                            if *step == 2 {
+                                "Create and play"
+                            } else {
+                                "Review"
+                            },
+                            A::Continue,
+                        )),
+                    );
+                }
             });
         }
         Page::Environment {
@@ -632,7 +812,15 @@ fn contents(ui: &mut Ui, page: &Page, actions: &mut Vec<Action>) {
                     "Sky & lighting"
                 },
                 |ui| {
-                    detail(ui, status);
+                    ui.label(RichText::new(status).size(BODY).color(MINT));
+                    detail(
+                        ui,
+                        if packs {
+                            "Selecting a pack applies it immediately."
+                        } else {
+                            "Selecting an environment applies it immediately."
+                        },
+                    );
                     body(ui, ("assets", packs), |ui| {
                         for (i, row) in rows.iter().enumerate() {
                             if option(ui, &row.title, &row.detail, Some(i) == *selected).clicked()
@@ -655,6 +843,11 @@ fn contents(ui: &mut Ui, page: &Page, actions: &mut Vec<Action>) {
 pub fn draw(ctx: &Context, page: &Page, actions: &mut Vec<Action>) {
     // Egui may do multiple layout passes. Keep only the last pass's actions.
     actions.clear();
+    if !matches!(page, Page::Library { .. }) {
+        // The scroll area survives leaving the page. Reveal the selection
+        // again on entry, even if the user previously scrolled away from it.
+        ctx.data_mut(|data| data.remove::<Option<usize>>(egui::Id::new("library-selection")));
+    }
     if !matches!(page, Page::Home) {
         ctx.data_mut(|data| data.insert_temp(egui::Id::new("home-origin"), page.home_origin()));
     }
@@ -716,6 +909,7 @@ mod tests {
             &Page::Settings {
                 tab: 0,
                 rows: vec![],
+                dirty: false,
             },
             None,
         );
@@ -748,6 +942,123 @@ mod tests {
         assert!(output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::LineSegment {stroke, ..} if *stroke == Stroke::new(3_f32, WARN))));
         assert!(output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "Error: Enter a world name")));
         assert!(output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::LineSegment {points, ..} if points[0].x < points[1].x && points[0].y > points[1].y)));
+    }
+
+    #[test]
+    fn compact_settings_wrap_active_values_and_ranges_clear_of_controls() {
+        let ctx = Context::default();
+        let page = Page::Settings {
+            tab: 2,
+            dirty: true,
+            rows: vec![zc_rmlui::Setting {
+                title: "Requested world render distance".into(),
+                detail: "Requested radius, limited by world and mesh memory   ·   1+".into(),
+                value: "16 chunks".into(),
+                active: Some("2147483647 chunks".into()),
+                toggle: false,
+            }],
+        };
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(760., 490.))),
+            ..Default::default()
+        };
+        let output = ctx.run(input, |ctx| draw(ctx, &page, &mut Vec::new()));
+        let bounds = |suffix: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|s| {
+                    let egui::Shape::Text(t) = &s.shape else {
+                        return None;
+                    };
+                    if !t.galley.text().ends_with(suffix) {
+                        return None;
+                    }
+                    let rect = Rect::from_min_size(t.pos, t.galley.size());
+                    assert!(s.clip_rect.contains_rect(rect), "clipped {suffix}");
+                    Some(rect)
+                })
+                .unwrap()
+        };
+        let active = bounds("2147483647 chunks");
+        let range = bounds("1+");
+        let minus = bounds("−");
+        assert!(active.bottom() < range.top());
+        assert!(active.right().max(range.right()) < minus.left());
+    }
+
+    #[test]
+    fn long_library_follows_selection_and_keyboard_opens_the_visible_row() {
+        let ctx = Context::default();
+        let mut worlds = vec![
+            WorldRow {
+                name: "Other".into(),
+                terrain: "Flat World".into(),
+                last_played: "Yesterday".into(),
+                seed: 12,
+            };
+            28
+        ];
+        worlds[27].name = "W".repeat(64);
+        let mut page = Page::Library {
+            worlds,
+            selected: Some(0),
+            modal: None,
+        };
+        let run = |page: &Page, events: Vec<egui::Event>| {
+            let mut actions = Vec::new();
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280., 720.))),
+                events,
+                ..Default::default()
+            };
+            let output = ctx.run(input, |ctx| draw(ctx, page, &mut actions));
+            (output, actions)
+        };
+        let visible = |output: &egui::FullOutput| {
+            output.shapes.iter().any(|s|
+            matches!(&s.shape, egui::Shape::Rect(r) if r.fill == SELECT && s.clip_rect.intersects(r.rect))
+        )
+        };
+        run(&page, vec![]);
+        if let Page::Library { selected, .. } = &mut page {
+            *selected = Some(27);
+        }
+        for _ in 0..30 {
+            run(&page, vec![]);
+        }
+        assert!(visible(&run(&page, vec![]).0));
+        run(
+            &page,
+            vec![
+                egui::Event::PointerMoved(pos2(300., 300.)),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0., 900.),
+                    modifiers: Default::default(),
+                },
+            ],
+        );
+        for _ in 0..60 {
+            run(&page, vec![]);
+        }
+        assert!(!visible(&run(&page, vec![]).0));
+        run(&Page::Home, vec![]);
+        for _ in 0..30 {
+            run(&page, vec![]);
+        }
+        let (output, actions) = run(
+            &page,
+            vec![egui::Event::Key {
+                key: Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            }],
+        );
+        assert!(visible(&output));
+        assert_eq!(actions, [Action::Select(27), Action::PlayWorld]);
     }
 
     #[test]

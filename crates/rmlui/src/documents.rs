@@ -70,8 +70,15 @@ fn rows(list: &[Row], selected: Option<usize>) -> String {
 fn settings(rows: &[Setting]) -> String {
     let mut html = String::new();
     for (i, item) in rows.iter().enumerate() {
+        let (class, active) = match &item.active {
+            Some(value) => (
+                "setting-row changed",
+                format!("   ·   Active: {}", escaped(value)),
+            ),
+            None => ("setting-row", String::new()),
+        };
         write!(html,
-            r#"<div class="setting-row"><div class="setting-copy"><strong>{}</strong><span>{}</span></div><div class="setting-control">"#,
+            r#"<div class="{class}"><div class="setting-copy"><strong>{}{active}</strong><span>{}</span></div><div class="setting-control">"#,
             escaped(&item.title), escaped(&item.detail)).unwrap();
         let value = escaped(&item.value);
         if item.toggle {
@@ -95,13 +102,13 @@ fn details(selected: Option<&WorldRow>) -> String {
     };
     format!(
         r#"<h2>{}</h2>
-        <span class="detail-label">TERRAIN</span><span class="detail-value">{}</span>
-        <span class="detail-label">SEED</span><span class="detail-value">{}</span>
-        <span class="detail-label">LAST PLAYED</span><span class="detail-value">{}</span>
+        <span class="detail-label">Generator</span><span class="detail-value">{}</span>
+        <span class="detail-label">Seed</span><span class="detail-value">{}</span>
+        <span class="detail-label">Last played</span><span class="detail-value">{}</span>
         <div class="detail-actions">
-            <button id="detail-play" class="primary">PLAY WORLD</button>
-            <div class="action-pair"><button id="detail-rename">RENAME</button>
-            <button id="detail-delete" class="danger">DELETE</button></div>
+            <button id="detail-play" class="primary">Play world</button>
+            <div class="action-pair"><button id="detail-rename">Rename</button>
+            <button id="detail-delete" class="danger">Delete</button></div>
         </div>"#,
         escaped(&world.name),
         escaped(&world.terrain),
@@ -133,12 +140,12 @@ impl Layout {
                 i,
                 selected == Some(i),
                 &world.name,
-                &format!("{} · {}", world.terrain, world.last_played),
+                &world.summary(i == 0),
             );
         }
         if worlds.is_empty() {
             list.push_str(
-                r#"<div class="empty">No saved worlds yet.<br/>Create a world to begin.</div>"#,
+                r#"<div class="empty"><h2>Your first world</h2>Choose New world to start building.</div>"#,
             );
         }
         let selected = selected.and_then(|i| worlds.get(i));
@@ -153,7 +160,19 @@ impl Layout {
                 },
             ),
             Inner("world-list", list),
+            Inner(
+                "library-hint",
+                if n == 0 {
+                    "No saved worlds yet."
+                } else {
+                    "Up/Down to browse   ·   Tab or D-pad Left/Right for actions"
+                }
+                .into(),
+            ),
             Inner("world-detail", details(selected)),
+            Class("library-content", "first-world", n == 0),
+            Class("new-world", "primary", n == 0),
+            Class("clear-worlds", "hidden", n == 0),
             Disabled("clear-worlds", worlds.is_empty()),
             Class("library-page", "covered", modal.is_some()),
             Class("modal-layer", "visible", modal.is_some()),
@@ -165,22 +184,22 @@ impl Layout {
             Modal::Rename(_) => (
                 "Rename world",
                 "Choose a new name for this world.",
-                "RENAME",
+                "Rename",
             ),
             Modal::Delete => (
                 "Delete world?",
-                "This permanently deletes the selected world and its saves.",
-                "DELETE",
+                "This world and its saved blocks will be lost permanently.",
+                "Delete",
             ),
             Modal::Clear => (
                 "Delete all worlds?",
-                "This permanently deletes all worlds in this library.",
-                "DELETE ALL",
+                "Every world in this library will be lost. This cannot be undone.",
+                "Delete all",
             ),
-            Modal::Error(message) => ("World library error", message.as_str(), "CLOSE"),
+            Modal::Error(message) => ("World library error", message.as_str(), "Close"),
         };
         let body = match modal {
-            Modal::Rename(_) => r#"<label for="rename-input">NEW NAME</label><input id="rename-input" type="text" maxlength="64" /><div id="name-error" class="field-error"></div>"#.into(),
+            Modal::Rename(_) => r#"<label for="rename-input">New name</label><input id="rename-input" type="text" /><div id="name-error" class="field-error"></div>"#.into(),
             Modal::Delete => selected.map_or_else(String::new, |world| format!("<p>{}</p>", escaped(&world.name))),
             _ => String::new(),
         };
@@ -190,6 +209,10 @@ impl Layout {
             Inner("modal-copy", escaped(text)),
             Inner("modal-body", body),
             Inner("modal-confirm", submit.into()),
+            Disabled(
+                "modal-confirm",
+                matches!(modal, Modal::Rename(name) if crate::world_name(name).is_err()),
+            ),
             Class("modal-cancel", "hidden", matches!(modal, Modal::Error(_))),
             Class(
                 "modal-confirm",
@@ -223,43 +246,61 @@ impl Layout {
                 Class(button, "complete", step > i),
             ]);
         }
-        let subtitle = [
-            "Name the world and choose how its seed is generated.",
-            "Choose a terrain generator for this world.",
-            "Review your choices before creating the world.",
-        ][step];
+        let generator = terrains
+            .get(selected)
+            .map_or("Unavailable", |t| t.title.as_str());
+        let subtitle = match step {
+            0 => format!("Generator: {}", escaped(generator)),
+            1 => "Choose the terrain for your world.".into(),
+            _ => "Check your world before you start building.".into(),
+        };
+        let help = crate::seed_help(seed);
+        let invalid = crate::world_name(name).is_err() || help.is_err();
         let mut review = String::new();
-        for (label, value) in [
-            ("WORLD NAME", name),
-            ("SEED", if seed.is_empty() { "Random" } else { seed }),
-            (
-                "TERRAIN",
-                terrains
-                    .get(selected)
-                    .map_or("Unavailable", |t| t.title.as_str()),
-            ),
-        ] {
-            write!(
-                review,
-                r#"<div class="summary-item"><strong>{label}</strong><span>{}</span></div>"#,
-                escaped(value)
-            )
-            .unwrap();
+        if step == 2 {
+            for (label, value) in [
+                ("World name", name.trim()),
+                ("Generator", generator),
+                (
+                    "Seed",
+                    if seed.is_empty() {
+                        "Random"
+                    } else {
+                        seed.trim()
+                    },
+                ),
+            ] {
+                write!(
+                    review,
+                    r#"<div class="summary-item"><strong>{label}</strong><span>{}</span></div>"#,
+                    escaped(value)
+                )
+                .unwrap();
+            }
         }
         self.updates.extend([
-            Inner("wizard-subtitle", subtitle.into()),
+            Class("wizard-subtitle", "generator", step == 0),
+            Inner("wizard-subtitle", subtitle),
+            Class("quick-create", "hidden", step != 0),
+            Disabled("quick-create", invalid || step != 0),
+            Class("wizard-continue", "primary", step != 0),
+            Disabled("wizard-continue", invalid),
+            Class("world-seed", "error", help.is_err()),
+            Class("seed-help", "error", help.is_err()),
+            Inner(
+                "seed-help",
+                match help {
+                    Ok(message) => escaped(message),
+                    Err(message) => format!("Error: {}", escaped(message)),
+                },
+            ),
             Inner(
                 "wizard-back",
-                if step == 0 { "CANCEL" } else { "BACK" }.into(),
+                if step == 0 { "Cancel" } else { "Back" }.into(),
             ),
             Inner(
                 "wizard-continue",
-                if step == 2 {
-                    "CREATE WORLD"
-                } else {
-                    "CONTINUE"
-                }
-                .into(),
+                ["Choose terrain", "Review", "Create and play"][step].into(),
             ),
             Value("world-seed", seed.to_owned()),
             Inner("terrain-rows", rows(terrains, Some(selected))),
@@ -305,7 +346,12 @@ impl Page {
                 terrains,
                 selected,
             } => view.create(*step, name, seed, terrains, *selected),
-            Self::Settings { tab, rows } => {
+            Self::Settings { tab, rows, dirty } => {
+                view.updates.extend([
+                    Inner("settings-hint", escaped(crate::SETTINGS_HINTS[*tab])),
+                    Inner("draft-status", crate::draft_status(*dirty).into()),
+                    Class("draft-status", "changed", *dirty),
+                ]);
                 view.updates.push(Inner("settings-list", settings(rows)));
                 for (i, id) in TABS.iter().enumerate() {
                     view.updates.push(Class(id, "active", *tab == i));
@@ -402,6 +448,7 @@ impl Page {
             Self::Create { terrains, step, .. } => match id {
                 "wizard-back" => Back,
                 "wizard-continue" => Continue,
+                "quick-create" if *step == 0 => QuickCreate,
                 "random-seed" if *step == 0 => RandomSeed,
                 _ if *step == 1 => Select(index("select-", terrains.len())?),
                 _ => return None,
@@ -457,12 +504,14 @@ mod tests {
     #[test]
     fn selection_and_setting_actions_stay_within_their_page() {
         let page = Page::Settings {
+            dirty: false,
             tab: 5,
             rows: vec![Setting {
                 title: "Jump".into(),
                 detail: "Choose a key".into(),
                 value: "Space".into(),
                 toggle: false,
+                active: None,
             }],
         };
         assert_eq!(page.click("next-0"), Some(Action::Adjust(0, 1)));

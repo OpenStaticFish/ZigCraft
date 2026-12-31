@@ -8,29 +8,29 @@
       <div class="shell wide">
         <div class="header">
           <div class="kicker">PLAY</div>
-          <h1>WORLD LIBRARY</h1>
-          <p class="copy">Choose an existing world or create something new.</p>
+          <h1>World library</h1>
+          <p id="library-hint" class="copy"></p>
           <div id="world-count" class="header-meta">0 WORLDS</div>
         </div>
 
-        <div class="content">
+        <div class="content" id="library-content">
           <div class="split">
             <div class="pane pane-left">
-              <div class="pane-header"><span class="section-label">SAVED WORLDS</span></div>
+              <div class="pane-header"><span class="section-label">RECENT FIRST</span></div>
               <div id="world-list" class="pane-body"></div>
             </div>
             <div class="pane pane-right">
-              <div class="pane-header"><span class="section-label">WORLD DETAILS</span></div>
+              <div class="pane-header"><span class="section-label">SELECTED WORLD</span></div>
               <div id="world-detail" class="detail"></div>
             </div>
           </div>
         </div>
 
         <div class="footer">
-          <button id="library-back">BACK</button>
+          <button id="library-back">Back</button>
+          <button id="clear-worlds" class="quiet">Delete all worlds</button>
           <div class="footer-right">
-            <button id="clear-worlds" class="danger">CLEAR ALL</button>
-            <button id="new-world" class="primary">NEW WORLD</button>
+            <button id="new-world">New world</button>
           </div>
         </div>
       </div>
@@ -42,7 +42,7 @@
         <div id="modal-copy"></div>
         <div id="modal-body"></div>
         <div class="modal-actions">
-          <button id="modal-cancel">CANCEL</button>
+          <button id="modal-cancel">Cancel</button>
           <button id="modal-confirm" class="primary">CONFIRM</button>
         </div>
       </div>

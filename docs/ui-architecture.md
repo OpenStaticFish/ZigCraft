@@ -82,6 +82,34 @@ timeout 360s cargo run --locked --features rmlui -- --skip-present \
   --ui-replay tests/replays/keyboard.json --replay-output screenshots/immediate-1080
 ```
 
+## Library, creation and settings
+
+The library keeps its selection by save directory across refreshes. The
+first row marks the most recently played world. Up/Down on the keyboard or
+d-pad moves the selection, scrolling it into view. D-pad Right/Left follows
+Tab/Shift+Tab through the list, detail actions and footer. Play opens the selected save. Delete
+and Delete all worlds each require an explicit confirmation. Invalid names
+stay in the editor; storage failures go through the host's error path.
+
+New world → **Create and play** uses the displayed generator and a random
+seed if left blank. **Choose terrain** or Enter takes the longer route
+through generator selection and review. Returning to Details preserves
+the generator and the chosen seed. A word is a reproducible seed; a decimal
+number must fit an unsigned 64-bit value.
+
+The six Settings tabs edit a draft. Changed rows show the active value
+alongside the draft, and the footer tracks changes across tabs. Apply
+reports success only after the host commits the changes. Cancel or Escape
+discards them and returns to the opener, including pause. Resource packs
+and Sky & lighting apply on selection instead.
+
+The paired recordings below show egui on the left and RmlUi on the right
+at 1280×720, UI scale 1. From top to bottom: the previous library, the new
+library, creation, a camera edit before Apply, invalid rename and pause.
+The new recordings use Cedar Hills (Overworld, seed 4242) in both views.
+
+![Matched offscreen menu recordings](menu-flows.webp)
+
 ## World controls
 
 The passive HUD accepts no keyboard, pointer or clipboard events. It
@@ -164,7 +192,9 @@ the map, pausing and returning to the title. Both [egui](../tests/replays/menu.j
 [RmlUi](../tests/replays/menu-rmlui.json) rename the selected world, reopen
 it with the original seed, cancel deletion and finally confirm removal.
 The recordings check the selected name, open dialog and entry count at
-each transition. The [probe recording](../tests/replays/probe.json)
+each transition. They submit an empty rename, correct it in place, apply
+and discard camera edits, resume a paused world, and finish by creating a
+world with defaults in one click. The [probe recording](../tests/replays/probe.json)
 descends until the ground is within reach, toggles F6 and checks the target
 and [shadow probe](lighting-architecture.md#shadow-diagnostics) state. The
 [egui inspector recording](../tests/replays/basic-inspector.json)
