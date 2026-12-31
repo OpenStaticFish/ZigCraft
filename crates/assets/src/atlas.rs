@@ -28,43 +28,49 @@ pub struct Atlas {
 }
 
 struct Tile {
-    diffuse: Option<PathBuf>,
+    diffuse: Vec<PathBuf>,
+    leaf_fallback: Option<&'static str>,
     normal: Option<PathBuf>,
     roughness: Option<PathBuf>,
     height: Option<PathBuf>,
     color: [f32; 3],
 }
 
-fn flat(path: &Path, name: &str) -> Option<PathBuf> {
-    let search = [
+fn diffuse_paths<'a>(path: &'a Path, name: &'a str) -> impl Iterator<Item = PathBuf> + 'a {
+    const SEARCH: [&str; 5] = [
         "",
         "block",
         "item",
         "assets/minecraft/textures/block",
         "assets/minecraft/textures/item",
     ];
+    let plain = format!("{name}.png");
     let aliases = names::aliases(name);
-    for file in aliases {
-        for sub in search {
-            let p = path.join(sub).join(file);
-            if p.is_file() {
-                return Some(p);
-            }
-        }
-    }
-    let plain = path.join(format!("{name}.png"));
-    plain.is_file().then_some(plain)
+    ["_diff", ""]
+        .into_iter()
+        .map(move |suffix| path.join(name).join(format!("{name}{suffix}.png")))
+        .chain(
+            aliases
+                .iter()
+                .flat_map(move |file| SEARCH.into_iter().map(move |sub| path.join(sub).join(file))),
+        )
+        .chain((!aliases.contains(&plain.as_str())).then(|| path.join(plain)))
+        .filter(|p| p.is_file())
 }
 
 impl Tile {
-    fn find(pack: &Path, name: &str, color: [f32; 3]) -> Self {
+    fn find(pack: &Path, name: &'static str, color: [f32; 3], leaves: bool) -> Self {
         let channel = |keys: &[&str]| {
             keys.iter()
                 .map(|suffix| pack.join(name).join(format!("{name}{suffix}.png")))
                 .find(|p| p.is_file())
         };
         Self {
-            diffuse: channel(&["_diff", ""]).or_else(|| flat(pack, name)),
+            // A corrupt preferred leaf must not hide a usable pack alias.
+            diffuse: diffuse_paths(pack, name)
+                .take(if leaves { usize::MAX } else { 1 })
+                .collect(),
+            leaf_fallback: leaves.then_some(name),
             normal: channel(&["_nor_gl", "_normal"]),
             roughness: channel(&["_rough", "_roughness"]),
             height: channel(&["_disp", "_height"]),
@@ -107,7 +113,12 @@ impl Assets {
                 .enumerate()
             {
                 mappings[block.0 as usize][index] = *indices.entry(name).or_insert_with(|| {
-                    tiles.push(Tile::find(&path, name, def.default_color));
+                    tiles.push(Tile::find(
+                        &path,
+                        name,
+                        def.default_color,
+                        block.is_leaves(),
+                    ));
                     tiles.len() as u16
                 });
             }
@@ -118,7 +129,7 @@ impl Assets {
         );
         let size = tiles
             .iter()
-            .filter_map(|t| t.diffuse.as_deref())
+            .flat_map(|t| &t.diffuse)
             .find_map(|p| image::image_dimensions(p).ok())
             .map(|(w, h)| w.max(h))
             .unwrap_or(16);
@@ -144,10 +155,19 @@ impl Assets {
             let index = i + 1;
             let x0 = index as u32 % TILES_PER_ROW * tile_size;
             let y0 = index as u32 / TILES_PER_ROW * tile_size;
-            let image = pixels(tile.diffuse.as_deref());
+            let image = tile.diffuse.iter().find_map(|p| pixels(Some(p)));
             if image.is_some() {
                 loaded += 1;
             }
+            // Flat replacement color would seal the entire canopy.
+            let image = image.or_else(|| {
+                let name = tile.leaf_fallback?;
+                let default = textures.join("default");
+                if path == default {
+                    return None;
+                }
+                diffuse_paths(&default, name).find_map(|p| pixels(Some(&p)))
+            });
             let normal = pixels(tile.normal.as_deref());
             let roughness = pixels(tile.roughness.as_deref());
             let height = pixels(tile.height.as_deref());
@@ -219,6 +239,34 @@ impl Atlas {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn partial_packs_keep_leaf_cutouts_and_respect_aliases() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("textures");
+        for pack in ["default", "partial"] {
+            std::fs::create_dir_all(root.join(pack)).unwrap();
+        }
+        let mut leaves = RgbaImage::from_pixel(2, 2, Rgba([137, 134, 131, 255]));
+        leaves.put_pixel(0, 0, Rgba([0; 4]));
+        leaves.save(root.join("default/spruce_leaves.png")).unwrap();
+        let assets = Assets::new(dir.path());
+        let atlas = assets.atlas("partial", 16).unwrap();
+        let tile = u32::from(atlas.tiles[BlockId::SPRUCE_LEAVES.0 as usize][0]);
+        let (x, y) = (tile % 16 * 16, tile / 16 * 16);
+        assert_eq!(atlas.diffuse.get_pixel(x, y)[3], 0);
+        assert_eq!(atlas.top_color(BlockId::SPRUCE_LEAVES), [137, 134, 131]);
+        assert_eq!(atlas.loaded, 0);
+        std::fs::write(root.join("partial/spruce_leaves.png"), b"invalid PNG").unwrap();
+        let corrupt = assets.atlas("partial", 16).unwrap();
+        assert_eq!(corrupt.diffuse.get_pixel(x, y)[3], 0);
+        assert_eq!(corrupt.top_color(BlockId::SPRUCE_LEAVES), [137, 134, 131]);
+        assert_eq!(corrupt.loaded, 0);
+        leaves.put_pixel(0, 0, Rgba([12, 34, 56, 255]));
+        leaves.save(root.join("partial/leaves_spruce.png")).unwrap();
+        let custom = assets.atlas("partial", 16).unwrap();
+        assert_eq!(custom.diffuse.get_pixel(x, y).0, [12, 34, 56, 255]);
+        assert_eq!(custom.loaded, 1);
+    }
     #[test]
     fn stable_tiles_with_missing_and_pbr_textures() {
         let dir = tempfile::tempdir().unwrap();

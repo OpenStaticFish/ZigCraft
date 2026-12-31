@@ -1,8 +1,10 @@
-//! Decorations consume one row-major random stream. Preserve matching,
+//! Revisions 3 and 4 consume one row-major random stream. Preserve matching,
 //! failed placement and spacing checks in order so a rejected tree cannot
 //! change every later plant in the chunk.
+mod patches;
+
 use super::{
-    Controls, Overworld,
+    Controls, Overworld, Sample,
     biome::{Decoration, Tree, biome_definition},
     random::Random,
     schematics::*,
@@ -243,7 +245,7 @@ impl Site {
         Some(available)
     }
 
-    fn decorate(&self, chunk: &mut Chunk, biome: Biome, rng: &mut Random) {
+    fn ground_cover(&self, chunk: &mut Chunk, biome: Biome, rng: &mut Random) {
         for rule in SHARED {
             if rule.biomes.contains(&biome)
                 && self.allows(rule.variant)
@@ -258,7 +260,11 @@ impl Site {
                 break;
             }
         }
-        for kind in def.trees {
+    }
+
+    fn decorate(&self, chunk: &mut Chunk, biome: Biome, rng: &mut Random) {
+        self.ground_cover(chunk, biome, rng);
+        for kind in biome_definition(biome).trees {
             let spec = kind.spec();
             if spec.ground.contains(&self.ground)
                 && self.allows(spec.variant)
@@ -273,8 +279,12 @@ impl Site {
 }
 
 impl Overworld {
-    pub(super) fn decorate(&self, chunk: &mut Chunk) {
+    pub(super) fn decorate(&self, chunk: &mut Chunk, columns: &[Sample]) {
         ore_veins(chunk, self.seed);
+        if self.revision == crate::OverworldRevision::V5 {
+            self.patches(chunk, columns);
+            return;
+        }
         let mut rng =
             Random::new(self.region_seed() ^ chunk.pos.x as u64 ^ ((chunk.pos.z as u64) << 32));
         let (ox, oz) = chunk.pos.origin();

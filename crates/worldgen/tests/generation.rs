@@ -44,6 +44,26 @@ fn checksums(chunk: &Chunk) -> [u32; 3] {
 }
 
 #[test]
+fn revision_four_retains_row_major_decorations_at_the_origin_seams() {
+    // Block CRCs from dev 21aadc9d, before adding world-space placement.
+    let generator = Generator::with_revision(
+        GeneratorId::Overworld,
+        42,
+        Default::default(),
+        zc_worldgen::OverworldRevision::V4,
+    );
+    for (x, z, blocks) in [
+        (-1, -1, 0xdc61d6a1),
+        (0, -1, 0x916b6ea1),
+        (-1, 0, 0x6261b348),
+        (0, 0, 0x90de7c3f),
+    ] {
+        let chunk = generator.generate(ChunkPos::new(x, z));
+        assert_eq!(checksums(&chunk)[0], blocks, "{x},{z}");
+    }
+}
+
+#[test]
 fn legacy_chunk_payloads() {
     // Reuse each generator across its entire trace. The original Overworld
     // fixtures used a fresh generator per chunk. Earlier jobs must have no

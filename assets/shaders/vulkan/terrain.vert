@@ -32,10 +32,10 @@ void main() {
     vClipPosCurrent = gl_Position;
     vClipPosPrev = terrainClip(global.view_proj_prev, worldPos);
 
-    terrainBasis(aNormal, model, vNormal, vTangent, vBitangent);
+    vTileID = int(aPackedMeta & 0xFFFFu);
+    terrainBasis(aNormal, vTileID, model, vNormal, vTangent, vBitangent);
     vColor = terrainTint(aColor);
     vTexCoord = aTexCoord;
-    vTileID = int(aPackedMeta & 0xFFFFu);
     vSkyLight = float((aPackedMeta >> 16u) & 0xFFu) / 255.0;
     vAO = float((aPackedMeta >> 24u) & 0xFFu) / 255.0;
     vBlockLight = decodeColor(aBlockLight);

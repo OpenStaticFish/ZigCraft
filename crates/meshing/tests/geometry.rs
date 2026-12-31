@@ -44,6 +44,34 @@ fn shapes_retain_geometry_and_pass_ownership() {
 }
 
 #[test]
+fn leaf_projection_wraps_across_sections_and_culls_mixed_interiors() {
+    let tiles = zc_meshing::terrain_tiles(TILES);
+    let mut chunk = Chunk::new(ChunkPos::default());
+    chunk.set_block(1, 15, 1, B::LEAVES);
+    chunk.set_block(1, 16, 1, B::SPRUCE_LEAVES);
+    let mesh = Mesh::build(&chunk, Neighbors::default(), &tiles);
+    // Ten external faces, no hidden sheet and no extra crossed geometry.
+    assert_eq!(mesh.cutout.len(), 60);
+    let mut corners = std::collections::HashMap::new();
+    for v in &mesh.cutout {
+        assert_ne!(v.packed_meta & u32::from(zc_meshing::LEAF_TILE), 0);
+        let p = v.pos.map(|x| x as i32);
+        let phase =
+            v.uv.map(|h| half::f16::from_bits(h).to_f32().rem_euclid(1.));
+        if let Some(prev) = corners.insert(p, phase) {
+            assert_eq!(prev, phase, "projection changed at {p:?}");
+        }
+    }
+    for neighbor in [[2, 15, 1], [1, 16, 1], [1, 15, 2]] {
+        assert_ne!(corners[&[1, 15, 1]], corners[&neighbor]);
+    }
+    chunk.set_block(1, 16, 1, B::WOOD);
+    let trunk = Mesh::build(&chunk, Neighbors::default(), &tiles);
+    assert_eq!(trunk.cutout.len(), 30);
+    assert_eq!(trunk.solid.len(), 36, "bark must show behind leaf gaps");
+}
+
+#[test]
 fn water_ignores_underwater_vegetation() {
     let mut chunk = Chunk::new(ChunkPos::default());
     chunk.set_block(2, 4, 5, B::WATER);

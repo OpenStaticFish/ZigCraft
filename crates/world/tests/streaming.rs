@@ -11,12 +11,22 @@ const EAST: ChunkPos = ChunkPos::new(1, 0);
 #[test]
 fn overworld_reopens_edits_and_extends_the_saved_revision() {
     let west = ChunkPos::new(-1, 0);
-    for revision in [OverworldRevision::V3, OverworldRevision::V4] {
+    for revision in [
+        OverworldRevision::V3,
+        OverworldRevision::V4,
+        OverworldRevision::V5,
+    ] {
         let root = tempdir().unwrap();
         if revision == OverworldRevision::V3 {
             fs::write(
                 root.path().join("level.dat"),
                 br#"{"generator_index":0,"seed":42}"#,
+            )
+            .unwrap();
+        } else if revision == OverworldRevision::V4 {
+            fs::write(
+                root.path().join("level.dat"),
+                br#"{"craftination_v2":{"generator_index":0,"seed":42,"overworld_revision":4}}"#,
             )
             .unwrap();
         }
