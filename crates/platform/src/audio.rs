@@ -332,17 +332,20 @@ impl Audio {
         };
         let stream = &output.stream;
         ensure!(stream.device_id().is_some(), "SDL playback stream detached");
+        Self::fill_stream(stream, &mut self.mixer, &mut self.buffer)
+    }
+    fn fill_stream(stream: &AudioStreamOwner, mixer: &mut Mixer, buffer: &mut [f32]) -> Result<()> {
         let queued_frames = stream.queued_bytes().context("SDL_GetAudioStreamQueued")? as usize
             / size_of::<[f32; 2]>();
         let samples = QUEUE_FRAMES.saturating_sub(queued_frames) * 2;
         if samples > 0 {
-            let slice = &mut self.buffer[..samples];
-            self.mixer.mix(slice);
+            let slice = &mut buffer[..samples];
+            mixer.mix(slice);
             stream
                 .put_data_f32(slice)
                 .context("SDL_PutAudioStreamData")?;
             // Sparse one-shots may have no next refill to release a resampler tail.
-            if self.mixer.active() == 0 {
+            if mixer.active() == 0 {
                 stream.flush().context("SDL_FlushAudioStream")?;
             }
             tracing::debug!(
@@ -419,8 +422,31 @@ mod tests {
         }
     }
 
+    fn check_resampler_tail(sdl: &sdl3::Sdl) -> Result<()> {
+        let input = AudioSpec {
+            freq: Some(SAMPLE_RATE as i32),
+            channels: Some(2),
+            format: Some(AudioFormat::f32_sys()),
+        };
+        let output = AudioSpec {
+            freq: Some(24_000),
+            ..input.clone()
+        };
+        let mut stream = sdl.audio()?.new_playback_stream(&input, Some(&output))?;
+        let mut mixer = Mixer::default();
+        let sound = Sound::decode(&[192; QUEUE_FRAMES], Pcm::Unsigned8, 1, SAMPLE_RATE)?;
+        mixer.play(&sound, Play::default());
+        Audio::fill_stream(&stream, &mut mixer, &mut [0.; QUEUE_FRAMES * 2])?;
+        // Half as many frames, two channels. Without a flush SDL holds back
+        // the final samples for interpolation until more input arrives.
+        let mut converted = [0.; QUEUE_FRAMES];
+        assert_eq!(stream.read_f32_samples(&mut converted)?, converted.len());
+        assert!(converted[QUEUE_FRAMES - 1] > 0.1);
+        Ok(())
+    }
+
     #[test]
-    fn queue_reset_and_output_loss() -> Result<()> {
+    fn resampler_tail_queue_reset_and_output_loss() -> Result<()> {
         use sdl3::hint::{Hint, set_with_priority};
         assert!(set_with_priority(
             "SDL_AUDIO_DRIVER",
@@ -428,6 +454,7 @@ mod tests {
             &Hint::Override
         ));
         let sdl = sdl3::init()?;
+        check_resampler_tail(&sdl)?;
         let mut audio = Audio::new(&sdl, true);
         let output = audio.output.as_ref().unwrap();
         let id = output.device.id().id().0;
