@@ -54,7 +54,9 @@ pub(super) struct Rasters {
     active: Option<(u64, MapView)>,
     destination: Option<MapView>,
     received: bool,
-    deferred: Option<MapImage>,
+    // Accepted pixels outlive the request that produced them. A new detail
+    // request must not evict an overview waiting for the camera (or vice versa).
+    deferred: [Option<MapImage>; 2],
     overview: Option<MapView>,
     pub(super) detail: Option<(MapView, MapPass)>,
 }
@@ -99,11 +101,6 @@ impl Rasters {
 
     fn requested(&mut self, id: u64, view: MapView) {
         if self.active != Some((id, view)) {
-            // A resident revision can refresh the same footprint immediately
-            // after poll. Its already accepted pixels remain usable.
-            if self.active.is_none_or(|(_, previous)| previous != view) {
-                self.deferred = None;
-            }
             self.active = Some((id, view));
             self.received = false;
         }
@@ -117,10 +114,10 @@ impl Rasters {
     ) -> Result<()> {
         let view = image.view;
         let overview = view.width == PREVIEW_SIZE;
+        let pending = &mut self.deferred[usize::from(overview)];
         if image.pass == MapPass::Coarse
             && (self.detail == Some((view, MapPass::Full))
-                || self
-                    .deferred
+                || pending
                     .as_ref()
                     .is_some_and(|old| old.view == view && old.pass == MapPass::Full))
         {
@@ -136,10 +133,10 @@ impl Rasters {
         {
             // The worker won't redeliver a completed request. Keep its
             // newest pass until it covers at least as much of the camera.
-            self.deferred = Some(image);
+            *pending = Some(image);
             return Ok(());
         }
-        self.deferred = None;
+        *pending = None;
         renderer.set_texture(
             if overview { OVERVIEW } else { TextureId::MAP },
             view.width,
@@ -166,13 +163,14 @@ impl Rasters {
             self.received = true;
             self.install(image, camera, renderer)?;
         }
-        if self
-            .deferred
-            .as_ref()
-            .is_some_and(|image| camera.coverage(image.view) > 0.)
-            && let Some(image) = self.deferred.take()
-        {
-            self.install(image, camera, renderer)?;
+        for index in 0..self.deferred.len() {
+            if self.deferred[index]
+                .as_ref()
+                .is_some_and(|image| camera.coverage(image.view) > 0.)
+                && let Some(image) = self.deferred[index].take()
+            {
+                self.install(image, camera, renderer)?;
+            }
         }
         Ok(())
     }
@@ -241,8 +239,10 @@ impl Map {
             .poll(source.poll()?, self.display(), renderer)?;
         let destination = Self::raster(self.target_center, self.target_zoom);
         let previous = self.rasters.destination.replace(destination);
-        let moving =
-            previous.is_some_and(|last| last != destination) || self.velocity != Vec2::ZERO;
+        // While captured, velocity is only a release estimate. A stationary
+        // pointer can already request detail even before button-up.
+        let moving = previous.is_some_and(|last| last != destination)
+            || (self.drag.is_none() && self.velocity != Vec2::ZERO);
         let view = self.rasters.next(destination, moving);
         let id = source.request(view)?;
         self.rasters.requested(id, view);
@@ -393,6 +393,39 @@ mod tests {
         fn cancel(&mut self) {
             self.active = None;
         }
+    }
+
+    #[test]
+    fn recenter_promotes_early_overview_while_detail_is_pending() -> Result<()> {
+        let mut renderer = Renderer::new(Recorder::default());
+        let mut map = Map::default();
+        let mut worker = Delayed::default();
+        let initial = map.view();
+        let old = map.rasters.next(initial, true);
+        map.rasters.overview = Some(old);
+        map.rasters.destination = Some(initial);
+        let eye = Vec3::new(4096., 80., 0.);
+        let mut f = InputFrame::default();
+        f.button(ButtonId::Key(32), true);
+        for frame in 0..60 {
+            map.input(&f, &Bindings::default(), eye, [1280, 720], 1. / 144.);
+            f.begin();
+            map.update(&mut worker, &mut renderer)?;
+            let request = worker.active.unwrap();
+            if frame == 0 {
+                assert_eq!(request.width, PREVIEW_SIZE);
+                worker.incoming = Some(image(worker.id, request, MapPass::Full));
+            } else {
+                assert_eq!(request.width, SIZE);
+                if frame == 1 {
+                    assert_eq!(map.rasters.overview, Some(old));
+                }
+            }
+        }
+        assert_eq!(map.display().coverage(old), 0.);
+        assert!(map.display().coverage(map.rasters.overview.unwrap()) > 0.);
+        assert!(!map.ready());
+        Ok(())
     }
 
     #[test]

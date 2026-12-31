@@ -48,6 +48,7 @@ pub struct Map {
     suppress_pan_stick: bool,
     drag: Option<Vec2>,
     drag_idle: f32,
+    last_motion_ns: Option<u64>,
     pointer: Option<Vec2>,
     rasters: raster::Rasters,
 }
@@ -65,6 +66,7 @@ impl Default for Map {
             suppress_pan_stick: false,
             drag: None,
             drag_idle: 0.,
+            last_motion_ns: None,
             pointer: None,
             rasters: raster::Rasters::default(),
         }

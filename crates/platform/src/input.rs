@@ -52,6 +52,7 @@ pub enum InputEvent {
 #[derive(Debug, Clone)]
 pub struct InputFrame {
     pub events: Vec<InputEvent>,
+    pointer_times: Vec<Option<u64>>,
     pub pointer: Vec2,
     pub delta: Vec2,
     pub scroll: Vec2,
@@ -72,6 +73,7 @@ impl Default for InputFrame {
     fn default() -> Self {
         Self {
             events: Vec::new(),
+            pointer_times: Vec::new(),
             pointer: Vec2::ZERO,
             delta: Vec2::ZERO,
             scroll: Vec2::ZERO,
@@ -93,6 +95,7 @@ impl Default for InputFrame {
 impl InputFrame {
     pub fn begin(&mut self) {
         self.events.clear();
+        self.pointer_times.clear();
         // A failed save can veto a close. Wait for a fresh request to retry.
         self.quit = false;
         self.interrupted = false;
@@ -112,6 +115,7 @@ impl InputFrame {
         self.muted.clear();
         self.resync_pad = true;
         self.events.clear();
+        self.pointer_times.clear();
         self.scroll = Vec2::ZERO;
         self.delta = Vec2::ZERO;
         self.left_stick = Vec2::ZERO;
@@ -157,6 +161,18 @@ impl InputFrame {
     }
     pub fn cmd(&self) -> bool {
         self.key(0x400000e3) || self.key(0x400000e7)
+    }
+
+    /// Nanoseconds on SDL's monotonic clock, indexed by original event
+    /// order before UI routing filters the frame. Untimed replays use None.
+    pub fn pointer_time(&self, index: usize) -> Option<u64> {
+        self.pointer_times.get(index).copied().flatten()
+    }
+
+    pub fn push_timed(&mut self, event: InputEvent, nanos: u64) {
+        self.push(event);
+        self.pointer_times.resize(self.events.len() - 1, None);
+        self.pointer_times.push(Some(nanos));
     }
 
     /// Public for deterministic input replays and platform tests.
@@ -236,24 +252,42 @@ impl InputFrame {
             Event::TextInput { text, .. } => self.push(InputEvent::Text(text)),
             Event::TextEditing { text, .. } => self.push(InputEvent::Composition(text)),
             Event::MouseMotion {
-                x, y, xrel, yrel, ..
+                timestamp,
+                x,
+                y,
+                xrel,
+                yrel,
+                ..
             } => {
                 self.delta += Vec2::new(xrel, yrel);
-                self.push(InputEvent::Pointer(Vec2::new(x, y) * scale));
+                self.push_timed(InputEvent::Pointer(Vec2::new(x, y) * scale), timestamp);
             }
             Event::MouseButtonDown {
-                mouse_btn, x, y, ..
+                timestamp,
+                mouse_btn,
+                x,
+                y,
+                ..
             }
             | Event::MouseButtonUp {
-                mouse_btn, x, y, ..
+                timestamp,
+                mouse_btn,
+                x,
+                y,
+                ..
             } => {
-                self.pointer = Vec2::new(x, y) * scale;
-                self.button(
-                    ButtonId::Mouse(mouse_btn as u8),
-                    matches!(event, Event::MouseButtonDown { .. }),
+                self.push_timed(
+                    InputEvent::Button {
+                        button: ButtonId::Mouse(mouse_btn as u8),
+                        down: matches!(event, Event::MouseButtonDown { .. }),
+                        repeat: false,
+                        pointer: Vec2::new(x, y) * scale,
+                    },
+                    timestamp,
                 );
             }
             Event::MouseWheel {
+                timestamp,
                 x,
                 y,
                 direction,
@@ -266,7 +300,10 @@ impl InputFrame {
                 } else {
                     1.
                 };
-                self.push(InputEvent::Pointer(Vec2::new(mouse_x, mouse_y) * scale));
+                self.push_timed(
+                    InputEvent::Pointer(Vec2::new(mouse_x, mouse_y) * scale),
+                    timestamp,
+                );
                 self.push(InputEvent::Scroll(Vec2::new(x, y) * factor));
             }
             _ => {}

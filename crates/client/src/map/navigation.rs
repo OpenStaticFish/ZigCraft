@@ -1,6 +1,8 @@
 use super::*;
 use zc_platform::InputEvent;
 
+const HOLD_SECONDS: f32 = 0.08;
+
 const NAVIGATION: [Action; 6] = [
     Action::MoveLeft,
     Action::MoveRight,
@@ -52,6 +54,7 @@ impl Map {
     pub fn interrupt(&mut self) {
         self.drag = None;
         self.drag_idle = 0.;
+        self.last_motion_ns = None;
         self.velocity = Vec2::ZERO;
         self.keyboard = Vec3::ZERO;
         self.target_center = self.center;
@@ -96,7 +99,8 @@ impl Map {
         let mut travel = Vec2::ZERO;
         let mut scrolled = false;
         let mut taps = Vec::new();
-        for event in &inputs.events {
+        for (index, event) in inputs.events.iter().enumerate() {
+            let time = inputs.pointer_time(index);
             match *event {
                 InputEvent::Scroll(lines) => {
                     scrolled = true;
@@ -118,10 +122,25 @@ impl Map {
                 let delta = (last - pointer) * (self.zoom * MAP_UNITS / viewport.side);
                 self.center = bounded(self.center + delta.as_dvec2());
                 self.target_center = self.center;
-                if travel.dot(delta) < 0. {
-                    travel = Vec2::ZERO;
+                if let (Some(previous), Some(now)) = (self.last_motion_ns, time) {
+                    // Process each device sample, even if the whole flick
+                    // arrived in one render poll. A stationary release must
+                    // measure from the last displacement, not an empty poll.
+                    let elapsed = now.saturating_sub(previous) as f32 * 1e-9;
+                    if delta != Vec2::ZERO {
+                        self.velocity = (delta / elapsed.clamp(0.001, HOLD_SECONDS))
+                            .clamp_length_max(900. * self.zoom);
+                        self.last_motion_ns = Some(now);
+                    } else if elapsed >= HOLD_SECONDS {
+                        self.velocity = Vec2::ZERO;
+                    }
+                } else if delta != Vec2::ZERO {
+                    self.last_motion_ns = None;
+                    if travel.dot(delta) < 0. {
+                        travel = Vec2::ZERO;
+                    }
+                    travel += delta;
                 }
-                travel += delta;
             }
             if let InputEvent::Button {
                 button,
@@ -144,6 +163,7 @@ impl Map {
                     self.interrupt();
                     self.suppress_navigation(inputs, bindings);
                     self.drag = Some(pointer);
+                    self.last_motion_ns = time;
                     taps.clear();
                     direct = true;
                     travel = Vec2::ZERO;
@@ -190,11 +210,17 @@ impl Map {
             self.keyboard = Vec3::ZERO;
         }
         if direct {
+            if self.last_motion_ns.is_some() {
+                if self.drag.is_none() {
+                    self.last_motion_ns = None;
+                }
+                return;
+            }
+            // Legacy replays don't carry device timestamps.
             // Empty polls between motion samples are common on fast displays.
             // Expire a stationary hold by time, including the release poll.
             // Saturate rather than restart the clock: a small correction
             // after a long hold always uses the same sampling interval.
-            const HOLD_SECONDS: f32 = 0.08;
             self.drag_idle = (self.drag_idle + dt).min(HOLD_SECONDS);
             if travel != Vec2::ZERO {
                 self.velocity =
@@ -239,6 +265,53 @@ impl Map {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn timed_uncapped_release_uses_device_interval_not_poll_duration() {
+        let replay = |hz: u64| {
+            let mut map = Map::default();
+            let mut f = InputFrame::default();
+            let button = |down, x| InputEvent::Button {
+                button: ButtonId::Mouse(1),
+                down,
+                repeat: false,
+                pointer: Vec2::new(x, 360.),
+            };
+            let mut events = [
+                (1_000_000, button(true, 640.)),
+                (16_000_000, InputEvent::Pointer(Vec2::new(634., 360.))),
+                (36_000_000, button(false, 630.)),
+            ]
+            .into_iter()
+            .peekable();
+            let mut release = None;
+            for frame in 1..=hz * 2 {
+                f.begin();
+                while events
+                    .peek()
+                    .is_some_and(|(time, _)| *time <= frame * 1_000_000_000 / hz)
+                {
+                    let (time, event) = events.next().unwrap();
+                    f.push_timed(event, time);
+                }
+                map.input(
+                    &f,
+                    &Bindings::default(),
+                    Vec3::ZERO,
+                    [1280, 720],
+                    1. / hz as f32,
+                );
+                if events.peek().is_none() && release.is_none() {
+                    assert!((map.velocity.x - 312.576).abs() < 0.01);
+                    release = Some(map.center.x);
+                }
+            }
+            map.center.x - release.unwrap()
+        };
+        let low = replay(20);
+        assert!(low > 25.);
+        assert!((low - replay(144)).abs() < 0.1);
+    }
 
     #[test]
     fn quick_navigation_taps_interrupt_coast_and_recenter_even_with_batched_release() {
