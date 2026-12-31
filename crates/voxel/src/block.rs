@@ -105,6 +105,12 @@ impl BlockId {
     pub const fn is_known(self) -> bool {
         (self.0 as usize) < Self::ALL.len()
     }
+    pub const fn is_aquatic_plant(self) -> bool {
+        matches!(
+            self,
+            Self::SEAGRASS | Self::TALL_SEAGRASS | Self::KELP | Self::SEAWEED | Self::CORAL_FAN
+        )
+    }
     pub const fn is_leaves(self) -> bool {
         matches!(
             self,

@@ -21,6 +21,7 @@ pub type Matrix = [[f32; 4]; 4];
 pub struct Globals {
     pub view_proj: Matrix,
     pub view_proj_prev: Matrix,
+    /// World XYZ and eye height above the local water surface (1 if dry).
     pub cam_pos: [f32; 4],
     pub sun_dir: [f32; 4],
     pub sun_color: [f32; 4],

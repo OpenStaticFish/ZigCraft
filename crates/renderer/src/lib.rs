@@ -387,10 +387,14 @@ fn globals(
     let grid = s.lpv_grid_size as f32;
     let lpv_origin = lpv_origin(origin, s.lpv_grid_size, cell);
     let flag = |v: bool| f32::from(v);
+    let eye_height = frame
+        .camera_waterline
+        .filter(|_| s.water)
+        .map_or(1., |y| origin.y - y);
     Globals {
         view_proj: view.view_proj.to_cols_array_2d(),
         view_proj_prev: previous.to_cols_array_2d(),
-        cam_pos: origin.extend(1.).to_array(),
+        cam_pos: origin.extend(eye_height).to_array(),
         sun_dir: sun.extend(0.).to_array(),
         sun_color: sky.sun_color.extend(1.).to_array(),
         fog_color: sky.fog_color.extend(sky.fog_end).to_array(),

@@ -46,11 +46,6 @@ const float PI = 3.14159265359;
 const float WATER_LEVEL = 64.0;
 const float F0_WATER = 0.02; // Fresnel reflectance at normal incidence for water (dielectric)
 
-const vec3 WATER_SHALLOW = vec3(0.20, 0.58, 0.86);
-const vec3 WATER_MID = vec3(0.08, 0.34, 0.70);
-const vec3 WATER_DEEP = vec3(0.02, 0.12, 0.42);
-const float WATER_MAX_DEPTH = 14.0;
-
 const float WAVE_AMPLITUDE = 0.5;
 const float WAVE_FREQUENCY = 1.5;
 const float WAVE_SPEED = 0.8;
@@ -114,9 +109,8 @@ vec3 fbmNormal(vec2 p, float time) {
     return normalize(vec3((h - hx) * 2.4, 1.0, (h - hy) * 2.4));
 }
 
-float linearizeDepthReverseZ(float depth, float near, float far) {
-    return (near * far) / (near + depth * (far - near));
-}
+#include "water_optics.glsl"
+#include "water_shore.glsl"
 
 void main() {
     float time = global.params.x;
@@ -129,6 +123,9 @@ void main() {
     }
 
     vec3 V = normalize(-vFragPosWorld);
+    bool exiting = dot(vNormal, V) < 0.0;
+    float eye_distance = length(vFragPosWorld);
+    float water_depth = waterThickness(exiting, eye_distance);
 
     vec3 noise_normal = fbmNormal(vFragPosWorld.xz * 0.10, time);
     vec3 N = normalize(base_normal + noise_normal * 0.16);
@@ -142,8 +139,7 @@ void main() {
     fresnel = clamp(fresnel * 0.55, 0.01, 0.28);
 
     vec2 screenUV = vClipPos.xy / vClipPos.w * 0.5 + 0.5;
-    // vClipPos already includes the Vulkan Y inversion. A planar view mirrors
-    // the geometry, so its lookup and the depth lookup share the same UV.
+    // Reflection coordinates are independent of the G-pass pixel.
     bool planar = global.water_projection.z > 0.5;
     if (!planar) screenUV.y = 1.0 - screenUV.y;
 
@@ -155,17 +151,8 @@ void main() {
     reflectUV = clamp(reflectUV, 0.001, 0.999);
     vec3 reflectionColor = texture(uReflection, reflectUV).rgb;
 
-    float scene_depth_raw = texture(uSceneDepth, screenUV).r;
-    vec2 planes = planar ? global.water_projection.xy : vec2(0.5, 10000.0);
-    float scene_depth_linear = linearizeDepthReverseZ(scene_depth_raw, planes.x, planes.y);
-    float surface_depth = -vViewDepth;
-    float water_depth = scene_depth_linear - surface_depth;
-    water_depth = max(water_depth, 0.0);
-
-    float depth_factor = smoothstep(0.0, 1.0, clamp(water_depth / WATER_MAX_DEPTH, 0.0, 1.0));
-    float distance_water_mass = smoothstep(96.0, 520.0, vDistance);
-    float water_mass = max(depth_factor, distance_water_mass);
-    float edge_depth = 1.0 - smoothstep(0.0, 2.5, water_depth);
+    float transmission = waterTransmission(water_depth);
+    float foam = shoreFoam(water_depth, eye_distance, exiting);
 
     AtlasUV uv = atlasUV(vTileID, vTexCoord + vec2(time * 0.025, time * 0.012));
     AtlasUV uv2 = atlasUV(vTileID, vTexCoord * 0.5 + vec2(-time * 0.018, time * 0.020));
@@ -174,15 +161,14 @@ void main() {
     vec3 texB = atlasSample(uTexture, uv2, global.render_flags.x).rgb;
     vec3 water_tex = mix(texA, texB, 0.35);
 
-    vec3 depth_color = mix(WATER_SHALLOW, mix(WATER_MID, WATER_DEEP, depth_factor), depth_factor);
+    vec3 depth_color = waterTint(transmission);
     vec3 tint = mix(vec3(1.0), clamp(vColor * 1.35, 0.0, 1.0), 0.25);
     float texture_mix = 0.42;
     vec3 waterColor = mix(depth_color, water_tex * depth_color * 1.8, texture_mix) * tint;
 
     float tile_grid = max(smoothstep(0.030, 0.0, fract(vTexCoord.x)), smoothstep(0.030, 0.0, fract(vTexCoord.y)));
     waterColor *= 1.0 - tile_grid * 0.045;
-    waterColor = mix(waterColor, WATER_SHALLOW * 1.18, edge_depth * 0.18);
-    waterColor = mix(waterColor, mix(WATER_MID, WATER_DEEP, water_mass), water_mass * 0.34);
+    waterColor = mix(waterColor, vec3(0.65, 0.88, 0.82), foam * 0.72);
 
     vec3 reflected = mix(reflectionColor, envColor, 0.45);
     waterColor = mix(waterColor, reflected, fresnel * 0.16);
@@ -202,14 +188,14 @@ void main() {
 
     if (global.params.z > 0.5) {
         float rawFog = clamp(1.0 - exp(-vDistance * global.params.y), 0.0, 1.0);
-        float fogBlend = max(rawFog * rawFog * 0.65, water_mass * 0.28);
+        float fogBlend = rawFog * rawFog * 0.65;
         waterColor = mix(waterColor, global.fog_color.rgb, fogBlend);
     }
 
-    float alpha = mix(0.66, 0.94, water_mass);
-    alpha = mix(alpha, 0.90, fresnel * 0.20);
-    alpha = mix(alpha, 0.56, edge_depth * 0.18);
-    alpha = clamp(alpha, 0.56, 0.96);
+    // Straight-alpha blending transmits the existing terrain and sky.
+    float alpha = min(0.97, 1.0 - 0.82 * transmission * (1.0 - 0.35 * fresnel));
+    alpha = mix(alpha, 0.78, foam);
+    if (exiting) alpha *= smoothstep(0.0, 0.45, eye_distance);
     // The destination already contains sky, faded terrain and rear clouds.
     if (global.params.z > 0.5) alpha *= 1.0 - streamEdge(vFragPosWorld.xz, global.fog_color.w);
 

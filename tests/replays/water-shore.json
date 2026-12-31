@@ -1,0 +1,27 @@
+{
+  "steps": [
+    {
+      "time": 0.5,
+      "weather": { "coverage": 0.12, "wind": [0, -2] },
+      "feet": [26, 70, -22], "angles": [-113, -24], "ticks": 0, "capture": "river.png"
+    },
+    { "feet": [14, 66, -26], "angles": [-140, -34], "ticks": 0, "capture": "bank.png" },
+    { "feet": [26, 63.55, -26], "angles": [-174, -3], "ticks": 0, "capture": "oblique.png" },
+    { "feet": [26, 63.23, -26], "angles": [-174, 6], "ticks": 0, "capture": "line.png" },
+    { "feet": [26, 61.2, -26], "angles": [-174, 22], "ticks": 0, "capture": "underwater.png" },
+    { "feet": [26, 65.55, -26], "angles": [-174, 2], "ticks": 0, "capture": "start.png" },
+    {
+      "live": true, "ticks": 26, "capture_ticks": true,
+      "input": { "controls": { "crouch": true, "movement": [0, 0.6] } },
+      "capture": "down.png"
+    },
+    {
+      "live": true, "ticks": 26, "capture_ticks": true,
+      "input": { "controls": { "jump": true, "movement": [0, 0.6] } },
+      "capture": "up.png"
+    },
+    { "feet": [9, 69, 197], "angles": [-94, -33], "ticks": 0, "capture": "beach.png" },
+    { "feet": [1, 66, 189], "angles": [-130, -26], "ticks": 0, "capture": "foam.png" },
+    { "feet": [132, 68, 360], "angles": [102, -24], "ticks": 0, "capture": "deep.png" }
+  ]
+}

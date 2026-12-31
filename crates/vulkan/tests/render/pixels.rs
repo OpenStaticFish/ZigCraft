@@ -809,6 +809,76 @@ fn water_uses_true_scene_depth_and_scissored_planar_reflection() -> Result<()> {
 
 #[test]
 #[ignore = "requires Vulkan and validation layers"]
+fn water_depth_tracks_the_scaled_pixel_and_stops_at_the_exit_surface() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.reflections = false;
+    f.settings.resolution_scale = 0.75;
+    f.camera.near = 0.4;
+    f.camera.far = 48.;
+    f.camera.forward = Vec3::NEG_Y;
+    f.camera.up = Vec3::NEG_Z;
+    // A black bed matches the clear color. Moving it can change the result
+    // only through depth; its top edge crosses the middle of the image.
+    let mut plane = quad();
+    for v in &mut plane {
+        let [x, y, _] = v.pos;
+        v.pos = [x * 10., 0., -y * 10.];
+        v.normal = 0x7fff0000;
+    }
+    let mesh = r.upload_mesh(&plane)?;
+    let mut bed = Draw::new(mesh, Vec3::new(0., -3., 10.), Layer::Opaque);
+    bed.tint = Vec3::ZERO;
+    f.draws = vec![Draw::new(mesh, Vec3::NEG_Y * 2., Layer::Water), bed];
+    let partial = capture(&mut r, &f)?;
+    f.draws[1].model = Mat4::from_translation(Vec3::NEG_Y * 3.);
+    let full = capture(&mut r, &f)?;
+    f.draws.pop();
+    let clear = capture(&mut r, &f)?;
+    for x in [5, 160, 314] {
+        assert_eq!(pixel(&partial, x, 40), pixel(&clear, x, 40));
+        assert_eq!(pixel(&partial, x, 140), pixel(&full, x, 140));
+        assert_ne!(pixel(&partial, x, 140), pixel(&clear, x, 140));
+    }
+
+    // No prepass and the reference projection both bind a dummy image.
+    f.settings.geometry_prepass = false;
+    let fallback = center(&mut r, &f)?;
+    assert_ne!(fallback, pixel(&full, 160, 90)[..3]);
+    f.settings.geometry_prepass = true;
+    f.settings.projection_mode = ProjectionMode::Reference;
+    assert_eq!(fallback, center(&mut r, &f)?);
+
+    // Look up from below. A bank beyond the exit is air distance; moving
+    // the eye farther below the surface, however, must increase absorption.
+    f.settings.projection_mode = ProjectionMode::Standard;
+    f.camera.forward = Vec3::Y;
+    f.camera.position.y = -3.;
+    let sky = center(&mut r, &f)?;
+    bed.model = Mat4::from_translation(Vec3::NEG_Y);
+    f.draws.push(bed);
+    assert_eq!(center(&mut r, &f)?, sky);
+    f.camera.position.y = -12.;
+    assert_ne!(center(&mut r, &f)?, sky);
+
+    // Looking down across the waterline, the near plane clips the surface
+    // before the eye enters water. The bed must not flash back to dry black.
+    f.camera.forward = Vec3::NEG_Y;
+    f.camera.near = 0.03;
+    f.camera_waterline = Some(-2.);
+    f.draws[1].model = Mat4::from_translation(Vec3::NEG_Y * 7.);
+    f.camera.position.y = -1.99;
+    let clipped = center(&mut r, &f)?;
+    f.camera.position.y = -2.01;
+    let submerged = center(&mut r, &f)?;
+    f.settings.water = false;
+    let dry = center(&mut r, &f)?;
+    assert!(submerged[2] > dry[2] + 20);
+    assert!(clipped[2].abs_diff(submerged[2]) < 3);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
 fn temporal_reprojection_blends_edges_then_rejects_stale_history() -> Result<()> {
     let (mut r, mut f) = fixture()?;
     let mesh = r.upload_mesh(&quad())?;

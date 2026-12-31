@@ -384,6 +384,8 @@ pub struct Light {
 #[derive(Debug, Default, Clone)]
 pub struct Frame {
     pub camera: Camera,
+    /// Surface Y of the local water column at or just below the camera.
+    pub camera_waterline: Option<f32>,
     pub sky: Sky,
     pub settings: Settings,
     pub draws: Vec<Draw>,

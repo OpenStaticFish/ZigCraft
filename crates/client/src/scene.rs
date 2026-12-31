@@ -9,8 +9,27 @@ use std::collections::{BTreeMap, HashMap};
 use zc_environment::clouds::{CloudField, CloudSettings};
 use zc_meshing::{Mesh, Vertex};
 use zc_renderer::{Backend, Camera, Draw, Frame, Layer, Light, MeshId, RenderError, Renderer, Sky};
-use zc_voxel::{BlockId, ChunkPos};
+use zc_voxel::{BlockId, BlockPos, ChunkPos, Face};
 use zc_world::{LpvGrid, World};
+
+// Include the cell below an eye in air: the near plane can already cut the
+// surface. Use resident water, not sea level (caves, edits and raised pools).
+fn camera_waterline(eye: Vec3, block: impl Fn(BlockPos) -> Option<BlockId>) -> Option<f32> {
+    let mut pos = BlockPos::from_point(eye);
+    if block(pos)? == BlockId::AIR {
+        pos = pos.neighbor(Face::Bottom);
+    }
+    let mut top = None;
+    while pos.local().is_some() {
+        match block(pos)? {
+            BlockId::WATER => top = Some((pos.y + 1) as f32),
+            plant if plant.is_aquatic_plant() => (),
+            _ => break,
+        }
+        pos = pos.neighbor(Face::Top);
+    }
+    top
+}
 
 #[derive(Default)]
 pub struct Scene {
@@ -270,6 +289,7 @@ impl Scene {
         let snapshot = game.environment.snapshot();
         let sky = snapshot.sky;
         let mut frame = Frame {
+            camera_waterline: camera_waterline(eye, |p| play.world.resident_block(p)),
             camera: Camera {
                 position: eye,
                 forward: game.player.forward(),
@@ -396,6 +416,25 @@ mod tests {
     use zc_world::WorldConfig;
 
     const CENTER: ChunkPos = ChunkPos::new(0, 0);
+
+    #[test]
+    fn camera_waterline_follows_the_local_pool_through_plants() {
+        let sample = |pos: BlockPos| {
+            assert_eq!((pos.x, pos.z), (-1, -17));
+            Some(match pos.y {
+                89 => BlockId::KELP,
+                90..=92 => BlockId::WATER,
+                _ => BlockId::AIR,
+            })
+        };
+        let level = |y| camera_waterline(Vec3::new(-0.2, y, -16.8), sample);
+        assert_eq!(level(88.9), None);
+        assert_eq!(level(89.1), Some(93.));
+        assert_eq!(level(93.01), Some(93.));
+        assert_eq!(level(94.), None);
+        assert_eq!(camera_waterline(Vec3::ZERO, |_| None), None);
+    }
+
     fn check_clearance(pose: Vec4) {
         for extent in [[360, 800], [800, 800], [1920, 1080], [3440, 1440]] {
             let aspect = extent[0] as f32 / extent[1] as f32;
