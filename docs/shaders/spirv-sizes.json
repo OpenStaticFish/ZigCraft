@@ -5,6 +5,7 @@
     "assets/shaders/vulkan/bloom_downsample.vert": 1160,
     "assets/shaders/vulkan/bloom_upsample.frag": 3980,
     "assets/shaders/vulkan/bloom_upsample.vert": 1160,
+    "assets/shaders/vulkan/cloud_composite.frag": 1012,
     "assets/shaders/vulkan/cull_draws.comp": 2728,
     "assets/shaders/vulkan/culling.comp": 4792,
     "assets/shaders/vulkan/debug_shadow.frag": 836,
@@ -41,7 +42,7 @@
     "assets/shaders/vulkan/ui_rml_tex.frag": 664,
     "assets/shaders/vulkan/ui_tex.frag": 1408,
     "assets/shaders/vulkan/ui_tex.vert": 1344,
-    "assets/shaders/vulkan/water.frag": 20116,
+    "assets/shaders/vulkan/water.frag": 21072,
     "assets/shaders/vulkan/water.vert": 7588
   }
 }

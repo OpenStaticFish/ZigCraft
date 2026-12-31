@@ -232,6 +232,26 @@ fn archived_projection_is_opt_in_and_differs_from_the_standard_side_view() -> Re
 }
 
 #[test]
+fn changing_cloud_coverage_never_adds_opaque_casters() -> Result<()> {
+    let mut r = renderer();
+    let mesh = r.upload_mesh(&[point(Vec3::splat(-1.)), point(Vec3::ONE)])?;
+    let mut f = Frame::default();
+    f.settings.shadows = true;
+    f.settings.clouds = true;
+    for layer in [Layer::Cloud, Layer::Opaque] {
+        f.draws.push(Draw::new(mesh, Vec3::NEG_Z * 10., layer));
+    }
+    for coverage in [0.01, 0.45, 1.] {
+        f.draws[0].tint.x = coverage;
+        r.render(&f)?;
+        let lists = &r.backend().casters;
+        assert!(lists.iter().any(|list| list.contains(&1)));
+        assert!(lists.iter().all(|list| !list.contains(&0)));
+    }
+    Ok(())
+}
+
+#[test]
 fn frame_counts_unique_visible_chunk_origins_and_rejects_stale_handles() -> Result<()> {
     let mut renderer = renderer();
     let mesh = renderer.upload_mesh(&[point(Vec3::splat(-1.)), point(Vec3::ONE)])?;

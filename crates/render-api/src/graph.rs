@@ -10,6 +10,7 @@ pub enum Resource {
     Geometry,
     Occlusion,
     Reflection,
+    CloudLayer,
     Scene,
     History,
     Temporal,
@@ -33,9 +34,10 @@ pub fn requirements(pass: Pass) -> Requirements {
         Pass::Ssao => (&[Geometry], &[Occlusion]),
         Pass::Reflection => (&[Radiance, Shadows, Occlusion], &[Reflection]),
         Pass::Sky => (&[Shadows], &[Scene]),
-        Pass::Cloud => (&[Scene, Shadows, Radiance, Occlusion], &[Scene]),
+        Pass::CloudLayer => (&[Shadows, Radiance, Occlusion], &[CloudLayer]),
+        Pass::Cloud => (&[Scene, CloudLayer], &[Scene]),
         Pass::Opaque | Pass::Entity => (&[Indirect, Shadows, Radiance, Occlusion], &[Scene]),
-        Pass::Water => (&[Geometry, Reflection, Scene], &[Scene]),
+        Pass::Water | Pass::WaterFront => (&[Geometry, Reflection, Scene, CloudLayer], &[Scene]),
         Pass::Outline | Pass::Hand => (&[Scene], &[Scene]),
         Pass::Taa => (&[Scene, Geometry, History], &[Temporal]),
         Pass::Bloom => (&[Scene, Temporal], &[Bloom]),
@@ -62,7 +64,7 @@ pub fn validate(passes: &[Pass]) -> Result<()> {
     available[Geometry as usize] =
         !produced[Geometry as usize] && !passes.iter().any(|p| matches!(p, Pass::Taa | Pass::Ssao));
     for optional in [
-        Indirect, Radiance, Shadows, Occlusion, Reflection, Bloom, Temporal,
+        Indirect, Radiance, Shadows, Occlusion, Reflection, CloudLayer, Bloom, Temporal,
     ] {
         available[optional as usize] = !produced[optional as usize];
     }
@@ -104,13 +106,15 @@ pub fn schedule(frame: &Frame, visible: &[usize]) -> impl Iterator<Item = Pass> 
         geometry.then_some(Pass::Geometry),
         s.ssao_active().then_some(Pass::Ssao),
         (water && s.reflections).then_some(Pass::Reflection),
+        has(Layer::Cloud).then_some(Pass::CloudLayer),
         s.sky.then_some(Pass::Sky),
         // Also establishes a clear for a frame with only UI.
         Some(Pass::Opaque),
-        water.then_some(Pass::Water),
         has(Layer::Entity).then_some(Pass::Entity),
-        // A camera above the cloud layer sees the world through fading cells.
+        // Each water fragment belongs to exactly one side of the cloud layer.
+        water.then_some(Pass::Water),
         has(Layer::Cloud).then_some(Pass::Cloud),
+        (water && has(Layer::Cloud)).then_some(Pass::WaterFront),
         has(Layer::Outline).then_some(Pass::Outline),
         has(Layer::Hand).then_some(Pass::Hand),
         s.taa_active().then_some(Pass::Taa),

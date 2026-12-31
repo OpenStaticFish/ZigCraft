@@ -15,6 +15,7 @@ pub enum Program {
     Reflection,
     Sky,
     Cloud,
+    CloudComposite,
     Terrain,
     Wireframe,
     Water,
@@ -48,6 +49,7 @@ impl Program {
         match self {
             Shadow => &[(1, TEX), (5, SSBO)],
             Sky => &[(0, UBO), (2, UBO), (3, TEX)],
+            CloudComposite => &[(0, TEX), (1, TEX)],
             Geometry => &[(0, UBO), (1, TEX), (5, SSBO), (6, TEX)],
             Outline => &[(0, UBO), (5, SSBO)],
             Terrain | Cloud | Reflection | Hand | Wireframe => &[
@@ -73,6 +75,7 @@ impl Program {
                 (9, TEX),
                 (14, TEX),
                 (15, TEX),
+                (16, TEX),
             ],
             Ssao(_) => &[(0, TEX), (1, TEX), (2, TEX), (3, UBO)],
             Blur | Down | Fxaa | Ui | ShadowPreview => &[(0, TEX)],
@@ -124,6 +127,10 @@ impl Program {
             Geometry => (shader!("g_pass.vert"), shader!("g_pass.frag")),
             Outline => (shader!("outline.vert"), shader!("outline.frag")),
             Sky => (shader!("sky.vert"), shader!("sky.frag")),
+            CloudComposite => (
+                shader!("post_process.vert"),
+                shader!("cloud_composite.frag"),
+            ),
             Water => (shader!("water.vert"), shader!("water.frag")),
             Shadow => (shader!("shadow.vert"), shader!("shadow.frag")),
             ShadowPreview => (shader!("debug_shadow.vert"), shader!("debug_shadow.frag")),
@@ -171,6 +178,7 @@ impl Program {
                 | Reflection
                 | Sky
                 | Cloud
+                | CloudComposite
                 | Terrain
                 | Wireframe
                 | Water
@@ -183,7 +191,7 @@ impl Program {
         use Program::*;
         if matches!(
             self,
-            Sky | Cloud | Terrain | Wireframe | Water | Outline | Hand
+            Sky | CloudComposite | Terrain | Wireframe | Water | Outline | Hand
         ) {
             samples
         } else {
@@ -397,11 +405,13 @@ impl Pipeline {
         let msaa = vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(samples);
         let depth = vk::PipelineDepthStencilStateCreateInfo::default()
             .depth_test_enable(kind.depth() && kind != Sky)
-            .depth_write_enable(kind.depth() && !matches!(kind, Sky | Outline | Water))
+            .depth_write_enable(
+                kind.depth() && !matches!(kind, Sky | Outline | Water | CloudComposite),
+            )
             .depth_compare_op(vk::CompareOp::GREATER_OR_EQUAL);
         let attachment = vk::PipelineColorBlendAttachmentState::default()
             .color_write_mask(vk::ColorComponentFlags::RGBA)
-            .blend_enable(matches!(kind, Ui | Water | Cloud))
+            .blend_enable(matches!(kind, Ui | Water | CloudComposite))
             .src_color_blend_factor(vk::BlendFactor::SRC_ALPHA)
             .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
             .src_alpha_blend_factor(vk::BlendFactor::ONE)

@@ -512,6 +512,52 @@ fn ssao_tracks_world_normals_while_turning_the_camera() -> Result<()> {
 
 #[test]
 #[ignore = "requires Vulkan and validation layers"]
+fn sky_cloud_shell_is_order_independent_and_splits_water_by_depth() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.clouds = true;
+    f.settings.water = true;
+    f.settings.reflections = false;
+    let mut cloud = quad();
+    for v in &mut cloud {
+        v.blocklight = 0xffff_ff64;
+    }
+    let mut near = Draw::new(r.upload_mesh(&cloud)?, Vec3::NEG_Z * 4., Layer::Cloud);
+    near.tint = Vec3::new(107. / 255., 1. / 200., 1.);
+    let mut far = near;
+    far.model = Mat4::from_translation(Vec3::NEG_Z * 6.);
+    far.tint.z = 0.15;
+    f.draws.extend([near, far]);
+    let forward = capture(&mut r, &f)?;
+    f.draws.reverse();
+    assert_eq!(changed_pixels(&forward, &capture(&mut r, &f)?), 0);
+    f.draws.remove(0);
+    let partial = center(&mut r, &f)?;
+    let mut water = quad();
+    for v in &mut water {
+        v.normal = 0x7fff0000;
+    }
+    f.draws.push(Draw::new(
+        r.upload_mesh(&water)?,
+        Vec3::NEG_Z * 6.,
+        Layer::Water,
+    ));
+    let through_cloud = center(&mut r, &f)?;
+    assert_ne!(through_cloud, partial);
+    f.draws[0].tint.x = 0.5;
+    let opaque = center(&mut r, &f)?;
+    f.settings.water = false;
+    assert_eq!(center(&mut r, &f)?, opaque);
+    f.settings.water = true;
+    f.draws[1].model = Mat4::from_translation(Vec3::NEG_Z * 3.);
+    let through_water = center(&mut r, &f)?;
+    assert_ne!(through_water, opaque);
+    f.settings.clouds = false;
+    assert_ne!(through_water, center(&mut r, &f)?);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
 fn sky_cloud_coverage_fades_on_a_cached_mesh_and_hides_the_field_edge() -> Result<()> {
     let (mut r, mut f) = fixture()?;
     f.settings.sky = true;

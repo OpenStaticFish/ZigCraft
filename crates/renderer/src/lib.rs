@@ -278,10 +278,11 @@ impl<B: Backend> Renderer<B> {
             {
                 reflected.push(i);
             }
-            if needs_shadows && matches!(draw.layer, Layer::Opaque | Layer::Cloud | Layer::Entity) {
+            // Cascade depth has no transmittance. A fading cloud cell must
+            // not cast a solid shadow as soon as its mesh appears.
+            if needs_shadows && matches!(draw.layer, Layer::Opaque | Layer::Entity) {
                 for (j, f) in shadow_frusta.iter().enumerate() {
                     let in_volume = match (draw.layer, &reference_columns) {
-                        (Layer::Cloud, _) => true,
                         (Layer::Opaque, Some(columns)) => columns[j].overlaps(Bounds {
                             center: draw.model.w_axis.truncate(),
                             half: Vec3::ZERO,

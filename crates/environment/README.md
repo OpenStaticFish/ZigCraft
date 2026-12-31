@@ -42,6 +42,13 @@ The fade ends inside the nearest possible field edge even just before a
 cell crossing. Atmospheric effects and the renderer can read the snapshot
 concurrently without advancing it.
 
+Clouds represent a single shell: a private color/depth target selects
+the nearest nonempty face, then one fullscreen pass blends it against
+the opaque scene without writing scene depth. Water fragments behind
+the shell draw before that blend; nearer water draws after it. With no
+visible clouds there is just one water pass. The opaque shadow maps
+exclude clouds because they cannot represent partial coverage.
+
 The sky and distant terrain converge on the snapshot's linear horizon RGB.
 The clear-sky fraction travels in the zenith's fourth component. In
 `sky.frag`, `solarBody` is the only solid sun contribution; return zero

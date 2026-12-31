@@ -76,6 +76,11 @@ impl Recording<'_> {
                 } else {
                     self.sampled(&t.geometry_depth, Sampler::Nearest)
                 },
+                if self.commands.passes.contains(&Pass::CloudLayer) {
+                    self.sampled(&t.cloud_depth, Sampler::Nearest)
+                } else {
+                    self.tex(TextureId::WHITE, Sampler::Nearest)
+                },
             ]),
             _ => {
                 let [r, g, b] = t.fixed.radiance[self.lpv]
@@ -161,6 +166,34 @@ impl Recording<'_> {
         Ok(())
     }
 
+    pub(super) fn cloud_layer(&mut self) -> Result<()> {
+        // Depth-select the nearest nonempty face in a private target. Alpha
+        // represents the entire cell, not a separate coating on each face.
+        let t = self.resources.targets;
+        self.begin(&[&t.cloud_color], Some((&t.cloud_depth, None)), None, false)?;
+        self.draw(Program::Cloud, Layer::Cloud, None)?;
+        self.end();
+        t.cloud_color.sampled(self.cmd);
+        t.cloud_depth.sampled(self.cmd);
+        Ok(())
+    }
+
+    pub(super) fn composite_clouds(&mut self) -> Result<()> {
+        let t = self.resources.targets;
+        self.bind(
+            Program::CloudComposite,
+            &[
+                self.sampled(&t.cloud_color, Sampler::Nearest),
+                self.sampled(&t.cloud_depth, Sampler::Nearest),
+            ],
+        )?;
+        // SAFETY: The fullscreen vertex shader uses only gl_VertexIndex;
+        // both layer attachments have been transitioned to sampled layouts.
+        unsafe { self.gpu.raw.cmd_draw(self.cmd, 3, 1, 0, 0) };
+        self.stats.draw_calls += 1;
+        Ok(())
+    }
+
     pub(super) fn sky(&mut self) -> Result<()> {
         self.bind_scene(Program::Sky)?;
         let p = self.pipeline(Program::Sky);
@@ -197,6 +230,27 @@ impl Recording<'_> {
         program: Program,
         layer: Layer,
         cascade: Option<usize>,
+    ) -> Result<()> {
+        self.draw_stream(program, layer, cascade, 0.)
+    }
+
+    pub(super) fn water(&mut self, pass: Pass) -> Result<()> {
+        let side = if pass == Pass::WaterFront {
+            1.
+        } else if self.commands.passes.contains(&Pass::CloudLayer) {
+            -1.
+        } else {
+            0.
+        };
+        self.draw_stream(Program::Water, Layer::Water, None, side)
+    }
+
+    fn draw_stream(
+        &mut self,
+        program: Program,
+        layer: Layer,
+        cascade: Option<usize>,
+        water_side: f32,
     ) -> Result<()> {
         let commands = self.commands;
         let indices = if let Some(i) = cascade {
@@ -241,9 +295,10 @@ impl Recording<'_> {
                     && commands.frame.settings.projection_mode == ProjectionMode::Standard;
                 draw.tint.extend(if local { 2. } else { 1. }).to_array()
             };
-            let mut push = [0f32; 20];
+            let mut push = [0f32; 21];
             push[..16].copy_from_slice(&model.to_cols_array());
-            push[16..].copy_from_slice(&color);
+            push[16..20].copy_from_slice(&color);
+            push[20] = water_side;
             p.push(self.cmd, &push);
             // SAFETY: Every slice is exclusively allocated inside this page,
             // retained to frame retirement and encoded with the checked ABI.

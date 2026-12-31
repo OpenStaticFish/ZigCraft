@@ -71,11 +71,12 @@ pub(super) fn prepare(
             ],
             Pass::Reflection => &[Reflection],
             Pass::Sky => &[Sky],
-            Pass::Cloud => &[Cloud],
+            Pass::CloudLayer => &[Cloud],
+            Pass::Cloud => &[CloudComposite],
             Pass::Entity => &[Terrain],
             Pass::Opaque if commands.frame.settings.wireframe && gpu.caps.wireframe => &[Wireframe],
             Pass::Opaque => &[Terrain],
-            Pass::Water => &[Water],
+            Pass::Water | Pass::WaterFront => &[Water],
             Pass::Outline => &[Outline],
             Pass::Hand => &[Hand],
             Pass::Taa => &[Taa],
@@ -182,6 +183,7 @@ impl Recording<'_> {
                     | Pass::Cloud
                     | Pass::Opaque
                     | Pass::Water
+                    | Pass::WaterFront
                     | Pass::Entity
                     | Pass::Outline
                     | Pass::Hand
@@ -207,7 +209,8 @@ impl Recording<'_> {
                 Pass::Geometry => self.geometry()?,
                 Pass::Reflection => self.reflection()?,
                 Pass::Sky => self.sky()?,
-                Pass::Cloud => self.draw(Program::Cloud, Layer::Cloud, None)?,
+                Pass::CloudLayer => self.cloud_layer()?,
+                Pass::Cloud => self.composite_clouds()?,
                 Pass::Opaque => {
                     let wire = self.commands.frame.settings.wireframe && self.gpu.caps.wireframe;
                     self.draw(
@@ -221,7 +224,7 @@ impl Recording<'_> {
                     )?;
                 }
                 Pass::Entity => self.draw(Program::Terrain, Layer::Entity, None)?,
-                Pass::Water => self.draw(Program::Water, Layer::Water, None)?,
+                Pass::Water | Pass::WaterFront => self.water(pass)?,
                 Pass::Outline => self.draw(Program::Outline, Layer::Outline, None)?,
                 Pass::Hand => self.hand()?,
                 Pass::Compose => self.compose()?,

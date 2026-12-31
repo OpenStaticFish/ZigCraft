@@ -63,6 +63,21 @@ impl CloudLayer {
     }
 }
 
+// Nearest missing chunk in the streaming disk. Reflect the eye into the
+// positive quadrant and check the first excluded Z for each included X.
+fn fog_end(eye: Vec3, radius: i32) -> f32 {
+    let offset = |v: f32| (v.rem_euclid(16.) - 8.).abs();
+    let (ox, oz) = (offset(eye.x), offset(eye.z));
+    let mut closest = (radius as f32 * 16. + 8. - ox).powi(2);
+    for x in 0..=radius {
+        let z = (i64::from(radius).pow(2) - i64::from(x).pow(2)).isqrt() + 1;
+        let dx = (x as f32 * 16. - 8. - ox).max(0.);
+        let dz = z as f32 * 16. - 8. - oz;
+        closest = closest.min(dx * dx + dz * dz);
+    }
+    closest.sqrt().max(1.)
+}
+
 fn upload<B: Backend>(
     renderer: &mut Renderer<B>,
     vertices: &[Vertex],
@@ -234,7 +249,7 @@ impl Scene {
                 sun_intensity: sky.sun_intensity,
                 moon_intensity: sky.moon_intensity,
                 overcast: sky.overcast,
-                fog_end: play.world.active_render_distance() as f32 * 16.,
+                fog_end: fog_end(eye, play.world.active_render_distance()),
                 ambient: sky.ambient,
                 sky_color: sky.sky_color,
                 horizon_color: sky.horizon_color,
@@ -360,6 +375,14 @@ mod tests {
     use zc_world::WorldConfig;
 
     const CENTER: ChunkPos = ChunkPos::new(0, 0);
+    #[test]
+    fn small_disk_fades_before_the_missing_diagonal_in_flight() {
+        for x in [-0.01, 0.01, 15.99, 16.01] {
+            let end = fog_end(Vec3::new(x, 340., -0.01), 2);
+            assert!((16.0..16.02).contains(&end));
+        }
+        assert!(fog_end(Vec3::splat(8.), 2) > 24.);
+    }
     #[test]
     fn unchanged_cloud_field_retries_a_failed_upload_and_retires_old_mesh() -> Result<()> {
         let mut layer = CloudLayer::default();
