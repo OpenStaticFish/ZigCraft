@@ -173,7 +173,12 @@ pub(super) fn record(
     let gpu = slot.gpu.clone();
     let mut scene = commands.scene;
     scene.horizon_color[3] = if commands.passes.contains(&Pass::WaterExit) {
-        resources.targets.key.samples.as_raw() as f32
+        let count = resources.targets.key.samples.as_raw() as f32;
+        if gpu.limits.standard_sample_locations != 0 {
+            count
+        } else {
+            -count
+        }
     } else {
         0.
     };

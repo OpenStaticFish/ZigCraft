@@ -518,6 +518,7 @@ vec4 computeVolumetric(vec3 rayStart, vec3 rayEnd, float dither) {
 }
 
 void main() {
+    vec2 receiverSlope = waterReceiverSlope();
     // Evaluate before divergent branches or cutout discard. Packed lighting
     // normals lose enough precision to tilt a grazing diagonal receiver.
     vec3 plane = cross(dFdx(vFragPosWorld), dFdy(vFragPosWorld));
@@ -617,7 +618,7 @@ void main() {
                                   : edgeFog(color, vFragPosWorld, fogFactor, skyRay, skyPixel);
     }
 
-    WaterPath path = waterPath(vFragPosWorld, vViewDepth, false);
+    WaterPath path = waterPath(vFragPosWorld, vViewDepth, receiverSlope, false);
     if (path.entry > 0.0 && path.coverage > 0.0) {
         // Wet samples see the whole optical path. Coverage mixes linear
         // colors, not distances: even a short fraction can saturate at depth.

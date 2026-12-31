@@ -1,6 +1,6 @@
 // Distance through the water along this pixel's ray, in blocks. The G-pass
 // and water use the same jittered, Y-inverted clip transform and render extent.
-float waterThickness(bool exiting, float eye_distance, out float bank_distance) {
+float waterThickness(bool exiting, float eye_distance, vec2 slope, out float bank_distance) {
     const float open_depth = 20.0;
     bank_distance = open_depth;
     // On the underside the opaque hit (or sky) is beyond the water.
@@ -12,15 +12,17 @@ float waterThickness(bool exiting, float eye_distance, out float bank_distance) 
     // Missing prepass or a partially covered foreground pixel: moderate
     // absorption, no contact foam. Never fetch outside a dummy binding.
     float thickness = 4.0;
+    float bank_raw = 0.0;
     if (textureSize(uSceneDepth, 0) == ivec2(global.viewport_size.xy)) {
         float raw = texelFetch(uSceneDepth, pixel, 0).r;
         if (raw == 0.0) thickness = open_depth;
-        if (raw > 0.0 && raw < gl_FragCoord.z) {
+        if (raw > 0.0 && raw < vClipPos.z / vClipPos.w) {
+            bank_raw = raw;
             thickness = max(waterViewDepth(raw) - surface_z, 0.0) * ray_scale;
             bank_distance = thickness;
         }
     }
-    int samples = int(global.horizon_color.w);
+    int samples = int(abs(global.horizon_color.w));
     float covered = 0.0;
     float shorter = 0.0;
     float transmitted = 0.0;
@@ -30,11 +32,15 @@ float waterThickness(bool exiting, float eye_distance, out float bank_distance) 
             if (!waterSampleCovered(first + i, samples)) continue;
             covered += 1.0;
             float raw = depths[i];
-            if (raw <= 0.0 || raw >= gl_FragCoord.z) continue;
-            float span = max(waterViewDepth(raw) - surface_z, 0.0) * ray_scale;
+            if (raw <= 0.0) continue;
+            float entry_z = waterReceiverDepth(surface_z, slope, first + i);
+            float exit_z = waterViewDepth(raw);
+            if (exit_z <= entry_z) continue;
+            float span = (exit_z - entry_z) * ray_scale;
             // A wall beyond the exposed side is dry, even if the gap is
-            // shorter than the foam radius. Only a nearer bank can foam.
-            if (span < bank_distance) bank_distance = open_depth;
+            // shorter than the foam radius. Compare absolute depths since
+            // the single-sample bank distance starts at the pixel center.
+            if (raw > bank_raw) bank_distance = open_depth;
             if (span < thickness) {
                 if (samples == 1) return span;
                 shorter += 1.0;

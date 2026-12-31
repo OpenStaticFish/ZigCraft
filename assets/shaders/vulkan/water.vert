@@ -91,6 +91,9 @@ void main() {
 
     gl_Position = clipPos;
     gl_Position.y = -gl_Position.y;
+    // Vertex::SHARED_CUTOUT_FLAG: bias only the reverse-Z color test.
+    // The optical path and exit pass still meet the exact voxel boundary.
+    if ((aBlockLight & (1u << 25)) != 0u) gl_Position.z *= 0.9999;
 
     vClipPos = vec4(clipPos.x, -clipPos.y, clipPos.z, clipPos.w);
 

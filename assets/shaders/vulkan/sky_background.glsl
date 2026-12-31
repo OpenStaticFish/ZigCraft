@@ -13,10 +13,10 @@ struct WaterPath {
     float coverage;
 };
 
-WaterPath waterPath(vec3 ray, float view_z, bool horizon) {
+WaterPath waterPath(vec3 ray, float view_z, vec2 slope, bool horizon) {
     WaterPath path = WaterPath(waterEntryWeight(ray, view_z, false), 1.0);
     if (path.entry == 0.0 || global.horizon_color.w == 0.0) return path;
-    int samples = int(global.horizon_color.w);
+    int samples = int(abs(global.horizon_color.w));
     float covered = 0.0;
     float dry = 0.0;
     for (int first = 0; first < samples; first += 4) {
@@ -29,7 +29,7 @@ WaterPath waterPath(vec3 ray, float view_z, bool horizon) {
             if (horizon) {
                 // Fill behind the distant underside before its alpha starts to fade.
                 dry += 1.0 - streamEdge(ray.xz * (exit_z / view_z), STREAM_FADE_START * global.fog_color.w);
-            } else if (exit_z < view_z * 0.99999) {
+            } else if (exit_z < waterReceiverDepth(view_z, slope, first + i) * 0.99999) {
                 dry += 1.0;
             }
         }
@@ -99,7 +99,7 @@ vec3 skyBackground(vec3 dir, vec3 horizon, vec4 sky, float height, vec3 sun,
     if (global.water_top != global.water_bottom && global.params.z > 0.5 && global.fog_color.w > 0.0) {
         vec3 ray = dir * (global.fog_color.w / max(length(dir.xz), 0.001));
         float view_z = (global.view_proj * vec4(ray, 0.0)).w;
-        WaterPath path = waterPath(ray, view_z, true);
+        WaterPath path = waterPath(ray, view_z, vec2(0.0), true);
         float light_level = clamp(global.lighting.x + global.params.w * 0.25, 0.1, 1.0);
         finalColor = mix(finalColor, waterTint(0.0) * light_level, path.entry * path.coverage);
     }

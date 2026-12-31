@@ -64,6 +64,7 @@ float lavaDepth() {
 }
 
 void main() {
+    vec2 receiverSlope = waterReceiverSlope();
     float time = global.render_flags.y;
 
     vec3 base_normal = normalize(vNormal);
@@ -78,7 +79,8 @@ void main() {
     float eye_distance = length(vFragPosWorld);
     bool lava = vLava != 0u;
     float bank_distance = 0.0;
-    float water_depth = lava ? lavaDepth() : waterThickness(exiting, eye_distance, bank_distance);
+    float water_depth = lava ? lavaDepth()
+        : waterThickness(exiting, eye_distance, receiverSlope, bank_distance);
 
     // Use vertical depth for waves, but full ray distance for transmission.
     vec3 water_tex;

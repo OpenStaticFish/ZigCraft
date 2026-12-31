@@ -1304,6 +1304,90 @@ fn water_exits_through_leaf_holes_on_both_sides() -> Result<()> {
             );
         }
     }
+    // Fill that same hole. The water color pass must yield to the leaf
+    // even far enough from the near plane for the exit to be visible.
+    atlas[17 * 4 + 3] = 255;
+    r.set_texture(TextureId::ATLAS, 16, 16, &atlas)?;
+    f.camera.position = Vec3::new(2.5, 4.5, 5.5);
+    for samples in [1, 4] {
+        f.settings.msaa_samples = samples;
+        for direction in [Vec3::NEG_Z, Vec3::Z, Vec3::new(0.5, 0.1, -1.).normalize()] {
+            f.camera.forward = direction;
+            f.draws = vec![Draw::new(leaves, Vec3::ZERO, Layer::Opaque)];
+            let leaf = center(&mut r, &f)?;
+            f.draws.push(Draw::new(fluid, Vec3::ZERO, Layer::Water));
+            let boundary = center(&mut r, &f)?;
+            assert_eq!(leaf, boundary, "{samples}x opaque leaf at {direction}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn water_msaa_sloped_receiver_matches_a_geometrically_clipped_exit() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    if !r.backend().standard_sample_locations() {
+        return Ok(());
+    }
+    f.settings.reflections = false;
+    f.settings.clouds = false;
+    f.settings.geometry_prepass = false;
+    let mut slope = quad();
+    let mut side = quad();
+    for v in &mut slope {
+        v.pos[2] = -0.75 * v.pos[0];
+    }
+    for v in &mut side {
+        v.normal = 0x7fff7fff;
+    }
+    let slope = r.upload_mesh(&slope)?;
+    let side = r.upload_mesh(&side)?;
+    let pitch = 4. * (f.camera.fov_y * 0.5).tan() / 90.;
+    // At the crossing the receiver and exit are both four blocks away.
+    // To the right the wall is behind the exit; for an entering water
+    // surface the valid spans are instead to the left.
+    for layer in [Layer::Opaque, Layer::Water] {
+        let terrain = layer == Layer::Opaque;
+        f.camera_water = if terrain {
+            [[-1., 1.]; 4]
+        } else {
+            [[0.; 2]; 4]
+        };
+        for samples in [2, 4, 8, 16] {
+            if r.capabilities().msaa_samples & samples == 0 {
+                continue;
+            }
+            f.settings.msaa_samples = samples;
+            // Keep the clipping edge between sample columns, never on a tie.
+            let offsets = match samples {
+                2 => [0.125, 0.5, 0.875],
+                16 => [0.28125, 0.53125, 0.78125],
+                _ => [0.25, 0.5, 0.75],
+            };
+            let mut colors = Vec::new();
+            for offset in offsets {
+                let origin = Vec3::new(offset * pitch, 0., -4.);
+                let mut receiver = Draw::new(slope, origin, layer);
+                receiver.tint = Vec3::new(1., 0.1, 0.05);
+                f.draws = vec![receiver, Draw::new(side, Vec3::NEG_Z * 4., Layer::Water)];
+                let full = center(&mut r, &f)?;
+                assert_eq!(r.backend().effective_samples(), Some(samples.into()));
+                if r.backend().water_exit_fallback() {
+                    break;
+                }
+                let shift = if terrain { Vec3::X } else { Vec3::NEG_X };
+                f.draws[1] = Draw::new(side, origin + shift, Layer::Water);
+                let clipped = center(&mut r, &f)?;
+                assert_eq!(full, clipped, "{samples}x {layer:?} at {offset}");
+                colors.push(full);
+            }
+            assert!(
+                colors.windows(2).all(|w| w[0] != w[1]),
+                "{samples}x {layer:?}: {colors:?}"
+            );
+        }
+    }
     Ok(())
 }
 

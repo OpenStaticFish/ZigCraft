@@ -8,6 +8,7 @@ use zc_voxel::{BlockId, Face, RenderPass, RenderShape};
 struct FaceKey {
     block: BlockId,
     face: Face,
+    shared_cutout: bool,
     light: [u8; 4],
     tint: [f32; 3],
 }
@@ -16,6 +17,7 @@ impl FaceKey {
     fn merges(self, other: &Self) -> bool {
         self.block == other.block
             && self.face == other.face
+            && self.shared_cutout == other.shared_cutout
             && (0..4).all(|i| self.light[i].abs_diff(other.light[i]) <= 1)
             && (0..3).all(|i| (self.tint[i] - other.tint[i]).abs() <= 0.02)
     }
@@ -75,9 +77,12 @@ impl Slice {
             };
             def.render_shape == RenderShape::Cube && boundary && !neighbor.occludes(def)
         };
-        let key = |block, face, cell: [i32; 3], exposed| FaceKey {
+        let key = |block, other: BlockId, face, cell: [i32; 3], exposed| FaceKey {
             block,
             face,
+            shared_cutout: block == BlockId::WATER
+                && other.def().render_pass == RenderPass::Cutout
+                && emits(other, block),
             light: channels(samples.light(exposed)),
             tint: samples.tint(cell[0], cell[2], block, face),
         };
@@ -86,10 +91,10 @@ impl Slice {
         let mut keys = [None; 2];
         let low = emits(a, b);
         if low && s > 0 {
-            keys[usize::from(a == BlockId::WATER)] = Some(key(a, self.face, lo, hi));
+            keys[usize::from(a == BlockId::WATER)] = Some(key(a, b, self.face, lo, hi));
         }
         if s < 16 && (!low || a == BlockId::WATER || b == BlockId::WATER) && emits(b, a) {
-            keys[usize::from(b == BlockId::WATER)] = Some(key(b, self.face.opposite(), hi, lo));
+            keys[usize::from(b == BlockId::WATER)] = Some(key(b, a, self.face.opposite(), hi, lo));
         }
         keys
     }
@@ -145,6 +150,8 @@ impl Slice {
                 Vertex::new(points[i], color, normal, uv[i], tile, sky, [r, g, b], ao[i]);
             if key.block == BlockId::LAVA {
                 vertex.blocklight |= Vertex::LAVA_FLAG;
+            } else if key.shared_cutout {
+                vertex.blocklight |= Vertex::SHARED_CUTOUT_FLAG;
             }
             vertex
         });

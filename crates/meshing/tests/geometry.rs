@@ -1,4 +1,4 @@
-use zc_meshing::{Mesh, Neighbors, Tiles};
+use zc_meshing::{Mesh, Neighbors, Tiles, Vertex};
 use zc_voxel::{Biome, BlockId as B, Chunk, ChunkPos, PackedLight};
 
 const TILES: Tiles = [[5, 6, 7]; 256];
@@ -112,8 +112,37 @@ fn water_and_foliage_own_both_faces_even_across_a_seam() {
         for (id, mesh) in [(west, left), (east, right)] {
             let counts = (mesh.fluid.len(), mesh.cutout.len());
             assert_eq!(counts, if id == B::WATER { (36, 0) } else { (0, 36) });
+            if id == B::WATER {
+                let seam = if west == id { 16. } else { 0. };
+                for quad in mesh.fluid.as_chunks::<6>().0 {
+                    let shared = quad.iter().all(|v| v.pos[0] == seam);
+                    for v in quad {
+                        assert_eq!(v.blocklight & Vertex::SHARED_CUTOUT_FLAG != 0, shared);
+                    }
+                }
+            }
         }
     }
+}
+
+#[test]
+fn water_color_bias_stops_at_the_last_leaf() {
+    let mut chunk = Chunk::new(ChunkPos::default());
+    chunk.set_block(2, 4, 5, B::WATER);
+    chunk.set_block(3, 4, 5, B::WATER);
+    chunk.set_block(2, 4, 4, B::LEAVES);
+    let mesh = Mesh::build(&chunk, Neighbors::default(), &TILES);
+    let mut faces = 0;
+    for quad in mesh.fluid.as_chunks::<6>().0 {
+        if quad.iter().all(|v| v.pos[2] == 5.) {
+            faces += 1;
+            let shared = quad.iter().all(|v| v.pos[0] <= 3.);
+            for v in quad {
+                assert_eq!(v.blocklight & Vertex::SHARED_CUTOUT_FLAG != 0, shared);
+            }
+        }
+    }
+    assert_eq!(faces, 2);
 }
 
 #[test]

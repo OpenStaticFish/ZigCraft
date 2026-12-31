@@ -63,6 +63,9 @@ Dry flowers and torches retain their cutouts and leave the water face
 intact, so rays through gaps in the decoration still exit the water.
 Water and foliage use separate greedy masks. At a shared plane each
 chunk emits its own face, regardless of which side contains the leaves.
+Only the shared water face gets a small reverse-Z bias in the color
+pass. Opaque leaf texels win the depth test, while holes still expose
+the water. Exit depth and optical distances use the original plane.
 Lava shares the fluid draw but has a material flag above the RGB light
 bytes. It keeps its previous shading on both sides and writes no water exit.
 
@@ -88,8 +91,13 @@ texel. At 8×, two consecutive rows hold each scene row. A missing hit
 stays zero. A near exit on one side of a pixel cannot override a farther
 exit behind a wall on the other side.
 
-Terrain compares each covered sample's exit against the fragment depth.
-It computes absorption over the full path for wet samples, then blends
+Terrain and entering water compare each covered exit against the receiver
+at that sample. Reciprocal clip W varies linearly across a triangle, so
+its screen derivatives give the depth at Vulkan's standard 2×, 4×, 8×
+and 16× locations. Device-specific layouts and counts above 16× use
+pixel-center receiver depth. The opaque prepass remains single-sample.
+
+Terrain computes absorption over the full path for wet samples, then blends
 wet and dry colors in linear space. For example, if
 three of four rays exit before a distant wall, only a quarter of the pixel
 gets the submerged tint. The sky uses the same coverage for its handoff.
@@ -146,10 +154,10 @@ planar reflection pass. Times are in milliseconds.
 
 | View | Whole frame | Water | WaterExit | Peak local MiB |
 | --- | ---: | ---: | ---: | ---: |
-| Above, Default | 9.470 → 9.580 | 0.338 → 0.379 | off → 0.056 | 368.04 → 400.07 |
-| Above, Low | 2.823 → 2.858 | 0.277 → 0.298 | off → 0.007 | 110.40 → 119.03 |
-| Immersed, Default | 13.849 → 14.528 | 0.184 → 0.223 | 0.017 → 0.129 | 541.59 → 565.00 |
-| Immersed, Low | 2.027 → 2.120 | 0.192 → 0.228 | 0.008 → 0.008 | 119.03 |
+| Above, Default | 9.470 → 9.601 | 0.338 → 0.383 | off → 0.055 | 368.04 → 400.07 |
+| Above, Low | 2.823 → 2.867 | 0.277 → 0.300 | off → 0.008 | 110.40 → 119.03 |
+| Immersed, Default | 13.849 → 14.592 | 0.184 → 0.226 | 0.017 → 0.129 | 541.59 → 565.00 |
+| Immersed, Low | 2.027 → 2.120 | 0.192 → 0.230 | 0.008 → 0.008 | 119.03 |
 
 The exit target stays with the scene targets. At 1080p the Default
 per-sample depth copy adds 32.03 MiB on first use, including 23.41 MiB

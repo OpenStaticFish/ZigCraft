@@ -133,6 +133,9 @@ impl Vulkan {
     pub fn supports_sample_shading(&self) -> bool {
         self.gpu.sample_shading
     }
+    pub fn standard_sample_locations(&self) -> bool {
+        self.gpu.limits.standard_sample_locations != 0
+    }
     pub fn dry_cloud_sample_mask(&self) -> u8 {
         self.gpu.cloud_samples
     }

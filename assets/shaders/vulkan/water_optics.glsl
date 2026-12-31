@@ -15,6 +15,39 @@ float waterViewDepth(float raw) {
     return planes.x * planes.y / (planes.x + raw * (planes.y - planes.x));
 }
 
+// Vulkan standard locations in sixteenths of a pixel, relative to its center.
+// Negative counts denote device-specific layouts. Vulkan defines no standard
+// pattern above 16x; keep the center estimate for those layouts too.
+vec2 waterSampleOffset(int index) {
+    const vec2 x4[4] = vec2[4](vec2(-2,-6), vec2(6,-2), vec2(-6,2), vec2(2,6));
+    const vec2 x8[8] = vec2[8](
+        vec2(1,-3), vec2(-1,3), vec2(5,1), vec2(-3,-5),
+        vec2(-5,5), vec2(-7,-1), vec2(3,7), vec2(7,-7));
+    const vec2 x16[16] = vec2[16](
+        vec2(1,1), vec2(-1,-3), vec2(-3,2), vec2(4,-1),
+        vec2(-5,-2), vec2(2,5), vec2(5,3), vec2(3,-5),
+        vec2(-2,6), vec2(0,-7), vec2(-4,-6), vec2(-6,4),
+        vec2(-8,0), vec2(7,-4), vec2(6,7), vec2(-7,-8));
+    switch (int(global.horizon_color.w)) {
+        case 2: return vec2(index == 0 ? 0.25 : -0.25);
+        case 4: return x4[index] / 16.0;
+        case 8: return x8[index] / 16.0;
+        case 16: return x16[index] / 16.0;
+        default: return vec2(0.0);
+    }
+}
+
+// Reciprocal clip W is screen-linear and independent of raster depth bias.
+// Take derivatives before any divergent material branches or cutout discard.
+vec2 waterReceiverSlope() {
+    return vec2(dFdx(gl_FragCoord.w), dFdy(gl_FragCoord.w));
+}
+
+float waterReceiverDepth(float center_z, vec2 slope, int index) {
+    if (global.horizon_color.w <= 1.0) return center_z;
+    return 1.0 / max(gl_FragCoord.w + dot(slope, waterSampleOffset(index)), 1e-9);
+}
+
 // Each scene row occupies ceil(samples / 4) rows in the exit image.
 // A single-sample D32 view uses just the first lane.
 vec4 waterExitDepths(sampler2D image, int first, int samples) {
