@@ -395,6 +395,8 @@ pub struct Frame {
     pub lpv_occlusion: Vec<u32>,
     pub ui: Ui,
     pub capture: bool,
+    /// With capture enabled, return a receipt instead of waiting on this submission.
+    pub defer_capture: bool,
     /// Explicit discontinuity, e.g. teleport or changing worlds.
     pub reset_history: bool,
 }
@@ -462,6 +464,9 @@ pub struct FrameOutput {
     pub rendered: bool,
     pub frame: u64,
     pub capture: Option<Capture>,
+    /// Filled on the rendering thread as the slot retires. Use `try_recv`
+    /// after subsequent renders or `wait_idle`, never block the owning thread.
+    pub deferred_capture: Option<std::sync::mpsc::Receiver<Capture>>,
     pub stats: Stats,
 }
 

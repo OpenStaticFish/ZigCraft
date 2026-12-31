@@ -142,14 +142,16 @@ before and 1.579/1.597 ms after. Treat this as a local regression check.
 `cargo xtask graphics integration --release` runs the settled edits on Low
 and the [live recording](../tests/replays/surface-live.json) on Medium with
 LPV enabled alongside SSAO, at 960×540, radius 2. A `live` step advances
-the simulation and streams with
-the interactive 16 MiB upload budget once per rendered tick. With
+the simulation and streams with the interactive 16 MiB upload budget once
+per rendered tick. With
 `capture_ticks` the runner also saves frames 1–29 of each glowstone and
 roof edit. The integration check tracks two 24×24 patches on opposite
 sides of x=16. It rejects reversals or overshoot above 0.005 in linear
 luminance and allows at most one tick between the two halfway crossings.
-PNG encoding runs after the edit window. GPU readback is synchronous,
-so this checks frame ordering rather than gameplay latency.
+Intermediate readbacks retire with the normal Vulkan frame slots. The
+runner collects the last outstanding receipts at the checkpoint and
+encodes PNGs in tick order. Frame copies still cost time: this checks
+publication order rather than gameplay latency.
 Each edit has 30 frames to replace both meshes; the result must still
 match the same view four ticks later. The movement samples `near`,
 `stride1` through `stride5` and `east` are consecutive
@@ -157,12 +159,21 @@ frames. The outdoor sequence holds noon and advances cloud drift by one
 block every ten ticks while increasing coverage.
 
 The initial Lavapipe run showed glowstone removal at ticks 8 and 2 on
-opposite sides. A visible edge now keeps its previous meshes until both
-replacements are ready. The upload queue reserves room for the group
-when it fits in a frame. Larger groups retain the per-mesh fallback.
-With one world worker and Lavapipe on the debug build, both patches
-crossed together on tick 3 for placement, 8 for removal, 6 for opening
-and 3 for closure. All four images matched exactly at ticks 30 and 34.
+opposite sides. Changes to a shared block or light sample link the
+visible meshes on either side, including when the source is inside a
+chunk. The upload queue reserves room for the group when it fits in a
+frame. Both old meshes stay visible until all replacements upload. If
+one fails, the renderer discards staged handles and retries the group.
+Larger groups retain the per-mesh fallback. Deterministic tests hold
+back a worker for emitters at x=14 and x=15 and force repeated failures
+on the second GPU upload.
+
+With deferred readback, both patches crossed together for placement,
+removal, roof opening and closure: ticks 2, 3, 2 and 2 on release RADV
+and 3, 8, 6 and 3 on debug Lavapipe with one world worker. All four
+images matched exactly at ticks 30 and 34 on each driver. On RADV,
+linear luminance stayed within 0.1744–0.1752 during the crossing and
+fell from 0.280 to 0.224 as clouds gathered.
 
 In the [original Medium captures](shaders/surface-live.webp), both sides changed at
 tick 2 in all four edits. The two floor patches rose from 0.008/0.010 to

@@ -27,8 +27,10 @@ and storage crates have no dependency on SDL or a graphics backend.
 4. Consume `drain_meshes_budget(bytes)` on the rendering thread. One entry per
    coordinate carries either an immutable mesh or a removal. Removals are
    free. A single oversized upload can make progress with a nonzero budget.
-   Recheck deferred items with `mesh_is_current` and return failed uploads to
-   `retry_upload`. Each item belongs to its originating session.
+   Stage consecutive entries with the same `upload_group` before publishing
+   any of them. Recheck deferred items with `mesh_is_current`. On failure,
+   call `retry_upload` in drain order starting with the first member of the
+   failed group. Each item belongs to its originating session.
 5. Use `flush()` for a checkpoint during play. Call `prepare_close()`
    before switching sessions. A successful close avoids another metadata
    update on drop. A failed window close keeps the world and the writer

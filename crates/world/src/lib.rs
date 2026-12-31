@@ -117,6 +117,9 @@ pub struct WorldStats {
 #[derive(Clone, Debug)]
 pub struct MeshChange {
     pub pos: ChunkPos,
+    /// Consecutive changes with the same anchor must be published or retried
+    /// together. A standalone upload or removal anchors itself.
+    pub upload_group: ChunkPos,
     pub mesh: Option<Arc<Mesh>>,
     pub revision: u64,
     session: u64,
@@ -206,7 +209,7 @@ pub struct World {
     light_queue: lighting::Frontier,
     changed: BTreeSet<ChunkPos>,
     published: HashSet<ChunkPos>,
-    /// Already visible meshes sharing a directly edited edge. Workers may
+    /// Visible meshes sharing a changed block or light sample. Workers may
     /// finish in different frames, but the old pair can stay visible together.
     edit_seams: Vec<BTreeSet<ChunkPos>>,
     map_revision: u64,
@@ -413,13 +416,6 @@ impl World {
         entry.save_needed = entry.persisted;
         entry.save_failed = false;
         self.invalidate(key, local, section_mask(local.y));
-        if self.published.contains(&key) {
-            for other in edge_neighbors(key, local) {
-                if self.published.contains(&other) && self.chunks.contains_key(&other) {
-                    self.link_edit(key, other);
-                }
-            }
-        }
         if old.def().is_opaque() != block.def().is_opaque()
             || old.def().light_emission != block.def().light_emission
             || old.light_attenuation() != block.light_attenuation()
@@ -434,6 +430,11 @@ impl World {
         for pos in edge_neighbors(key, local) {
             if let Some(neighbor) = self.chunks.get_mut(&pos) {
                 neighbor.dirty |= mask;
+                // Propagation calls this same path when a changed sample
+                // reaches an edge, even if the source was inside the chunk.
+                if self.published.contains(&key) && self.published.contains(&pos) {
+                    self.link_edit(key, pos);
+                }
             }
         }
     }

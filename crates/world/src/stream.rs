@@ -535,6 +535,14 @@ impl World {
     }
 
     pub(super) fn link_edit(&mut self, a: ChunkPos, b: ChunkPos) {
+        // Many light samples can change along the same edge in one tick.
+        if self
+            .edit_seams
+            .iter()
+            .any(|g| g.contains(&a) && g.contains(&b))
+        {
+            return;
+        }
         // Coalesce overlapping edits, including both edges of a corner.
         let mut group = BTreeSet::from([a, b]);
         self.edit_seams.retain_mut(|other| {
@@ -548,10 +556,11 @@ impl World {
         self.edit_seams.push(group);
     }
 
-    fn upload_order(&mut self, bytes: usize) -> Vec<ChunkPos> {
+    fn upload_order(&mut self, bytes: usize) -> Vec<(ChunkPos, ChunkPos)> {
         let mut keys = Vec::with_capacity(self.changed.len());
         let mut grouped = BTreeSet::new();
         let mut remaining = bytes;
+        let priority = |p| (self.center.map_or(0, |center| distance(center, p)), p);
         self.edit_seams.retain_mut(|group| {
             group.retain(|p| self.wanted.contains(p) && self.chunks.contains_key(p));
             if group.len() < 2 {
@@ -575,20 +584,18 @@ impl World {
                 && bytes != 0
             {
                 remaining -= n;
-                keys.extend(group.iter().copied());
+                let anchor = group.iter().copied().min_by_key(|&p| priority(p)).unwrap();
+                keys.extend(group.iter().map(|&p| (p, anchor)));
                 return false;
             }
             true
         });
+        // Keep groups contiguous, nearest first, ahead of ordinary uploads.
+        keys.sort_unstable_by_key(|&(pos, anchor)| (priority(anchor), priority(pos)));
         let first = keys.len();
-        keys.extend(self.changed.difference(&grouped).copied());
-        if let Some(center) = self.center {
-            // Keep the nearest mesh first on upload failure without letting
-            // ordinary uploads consume the bytes reserved for edited seams.
-            let (reserved, ordinary) = keys.split_at_mut(first);
-            for batch in [reserved, ordinary] {
-                batch.sort_unstable_by_key(|&p| (distance(center, p), p));
-            }
+        keys.extend(self.changed.difference(&grouped).map(|&p| (p, p)));
+        if self.center.is_some() {
+            keys[first..].sort_unstable_by_key(|&(p, _)| priority(p));
         }
         keys
     }
@@ -599,7 +606,7 @@ impl World {
     pub fn drain_meshes_budget(&mut self, bytes: usize) -> Vec<MeshChange> {
         let mut out = Vec::new();
         let mut used = 0;
-        for pos in self.upload_order(bytes) {
+        for (pos, upload_group) in self.upload_order(bytes) {
             let (mesh, revision) = if let Some(entry) = self.chunks.get(&pos) {
                 if entry.dirty != 0 || !self.light_queue.settled(pos) {
                     continue;
@@ -620,6 +627,7 @@ impl World {
             self.changed.remove(&pos);
             out.push(MeshChange {
                 pos,
+                upload_group,
                 mesh,
                 revision,
                 session: self.session,
@@ -650,6 +658,10 @@ impl World {
     pub fn retry_upload(&mut self, change: &MeshChange) {
         if self.mesh_is_current(change) {
             self.changed.insert(change.pos);
+            // Retry in drain order: the anchor is the first member.
+            if change.pos != change.upload_group && self.changed.contains(&change.upload_group) {
+                self.link_edit(change.upload_group, change.pos);
+            }
         }
     }
 
@@ -855,9 +867,16 @@ mod tests {
         let east = ChunkPos::new(1, 0);
         world.settle(center)?;
         world.drain_meshes();
-        for block in [BlockId::GLOWSTONE, BlockId::AIR] {
-            world.set_block(15, 70, 8, block)?;
+        for (x, block) in [15, 14]
+            .into_iter()
+            .flat_map(|x| [(x, BlockId::GLOWSTONE), (x, BlockId::AIR)])
+        {
+            world.set_block(x, 70, 8, block)?;
             world.process_light(usize::MAX);
+            assert_eq!(
+                world.light(16, 70, 8).rgb()[0] > 0,
+                block == BlockId::GLOWSTONE
+            );
             // Accept just one completion, independent of worker speed.
             world.schedule()?;
             let first = world.pool.next(true)?.unwrap();
@@ -871,9 +890,9 @@ mod tests {
             let changes = world.drain_meshes_budget(16 << 20);
             for pos in [center, east] {
                 assert!(
-                    changes
-                        .iter()
-                        .any(|c| c.pos == pos && world.mesh_is_current(c))
+                    changes.iter().any(|c| c.pos == pos
+                        && c.upload_group == center
+                        && world.mesh_is_current(c))
                 );
             }
         }

@@ -121,10 +121,16 @@ pub fn run<B: Backend>(
         let mut input = step.input;
         let ticks = step.ticks.unwrap_or(1);
         ensure!(!step.live || ticks > 0, "live step {index} needs a tick");
-        // Keep PNG compression out of the edit window. Readback still waits
-        // for its submission; this checks frame ordering, not wall-clock time.
+        // Let readbacks retire with the normal frames in flight. Keep the
+        // receipts in tick order and encode only after the edit window.
         let mut captures = Vec::new();
-        let mut capture_bytes = 0;
+        if step.capture_ticks {
+            let [width, height] = renderer.extent().map(u128::from);
+            ensure!(
+                width * height * 4 * u128::from(ticks - 1) <= 256 << 20,
+                "step {index} exceeds 256 MiB of live captures"
+            );
+        }
         for tick in 0..ticks {
             play.advance(TICK, input.clone())?;
             input.commands.clear();
@@ -141,16 +147,11 @@ pub fn run<B: Backend>(
                     let mut frame =
                         scene.frame(renderer, play, materials, &settings, recording.show_hand)?;
                     frame.capture = step.capture_ticks;
+                    frame.defer_capture = step.capture_ticks;
                     let rendered = renderer.render(&frame)?;
                     ensure!(rendered.rendered, "skipped live frame in step {index}");
                     if step.capture_ticks {
-                        let capture = rendered.capture.context("missing live frame")?;
-                        capture_bytes += capture.rgba.len();
-                        ensure!(
-                            capture_bytes <= 256 << 20,
-                            "step {index} exceeds 256 MiB of live captures"
-                        );
-                        captures.push(capture);
+                        captures.push(rendered.deferred_capture.context("missing live receipt")?);
                     }
                 }
             }
@@ -223,12 +224,16 @@ pub fn run<B: Backend>(
         }
         ensure!(rendered.rendered, "replay frame was skipped");
         if let Some(name) = step.capture {
+            if !captures.is_empty() {
+                renderer.wait_idle()?;
+            }
             crate::capture::write(
                 &out.join(&name),
                 &rendered.capture.context("missing replay capture")?,
             )?;
-            for (i, capture) in captures.iter().enumerate() {
-                crate::capture::write(&out.join(format!("{name}.{:02}.png", i + 1)), capture)?;
+            for (i, receipt) in captures.into_iter().enumerate() {
+                let capture = receipt.try_recv().context("missing retired live frame")?;
+                crate::capture::write(&out.join(format!("{name}.{:02}.png", i + 1)), &capture)?;
             }
         }
         tracing::info!(

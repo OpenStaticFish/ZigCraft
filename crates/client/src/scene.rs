@@ -150,8 +150,8 @@ impl Scene {
         self.chunks.get(&pos).map_or(&[], Vec::as_slice)
     }
 
-    /// Publish only complete chunk replacements. A failed upload retains the
-    /// last good mesh and requeues every change we have yet to consume.
+    /// Stage each seam group before replacing any visible handles. A failed
+    /// upload retains the entire group and requeues it with the remaining work.
     pub fn sync<B: Backend>(
         &mut self,
         renderer: &mut Renderer<B>,
@@ -161,34 +161,45 @@ impl Scene {
         let mut changes = world.drain_meshes_budget(budget);
         changes.sort_by_key(|c| c.mesh.is_some());
         let mut uploaded = 0;
-        for (i, change) in changes.iter().enumerate() {
-            if !world.mesh_is_current(change) {
+        let mut staged = Vec::new();
+        let mut pending = changes.as_slice();
+        for group in changes.chunk_by(|a, b| a.upload_group == b.upload_group) {
+            let retry = pending;
+            pending = &pending[group.len()..];
+            if !group.iter().all(|c| world.mesh_is_current(c)) {
+                for change in group {
+                    world.retry_upload(change);
+                }
                 continue;
             }
-            let new = if let Some(mesh) = &change.mesh {
+            for change in group {
+                let Some(mesh) = &change.mesh else {
+                    continue;
+                };
                 match upload_chunk(renderer, mesh) {
                     Ok(handles) => {
                         uploaded += mesh.bytes();
-                        Some(handles)
+                        staged.push((change.pos, handles));
                     }
                     Err(err) => {
-                        for pending in &changes[i..] {
-                            world.retry_upload(pending);
+                        for (id, _) in staged.drain(..).flat_map(|(_, handles)| handles) {
+                            renderer.remove_mesh(id);
+                        }
+                        for change in retry {
+                            world.retry_upload(change);
                         }
                         return Err(err);
                     }
                 }
-            } else {
-                None
-            };
-            if let Some(old) = self.chunks.remove(&change.pos) {
-                for (id, _) in old {
-                    renderer.remove_mesh(id);
+            }
+            for change in group {
+                if let Some(old) = self.chunks.remove(&change.pos) {
+                    for (id, _) in old {
+                        renderer.remove_mesh(id);
+                    }
                 }
             }
-            if let Some(new) = new {
-                self.chunks.insert(change.pos, new);
-            }
+            self.chunks.extend(staged.drain(..));
         }
         Ok(uploaded)
     }
@@ -559,6 +570,40 @@ mod tests {
         }
         scene.clear(&mut renderer);
         assert!(renderer.backend().meshes.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn failed_second_seam_upload_rolls_back_both_meshes_and_retries_as_a_pair() -> Result<()> {
+        let mut world = flat();
+        let mut renderer = Renderer::new(Recorder::default());
+        let mut scene = Scene::new();
+        world.settle(CENTER)?;
+        scene.sync(&mut renderer, &mut world, usize::MAX)?;
+        let east = ChunkPos::new(1, 0);
+        let old = scene.chunks.clone();
+        let previous = renderer.backend().meshes.clone();
+        world.set_block(15, 98, 8, BlockId::STONE)?;
+        world.settle(CENTER)?;
+        assert_eq!(world.stats().upload_queue, 2);
+        // Both replacements have a single solid layer. Only the first fits.
+        renderer.backend_mut().mesh_limit = Some(previous.len() + 1);
+        for _ in 0..2 {
+            assert!(matches!(
+                scene.sync(&mut renderer, &mut world, usize::MAX),
+                Err(RenderError::OutOfMemory)
+            ));
+            assert_eq!(scene.chunks, old);
+            assert_eq!(renderer.backend().meshes, previous);
+            assert_eq!(world.stats().upload_queue, 2);
+        }
+        renderer.backend_mut().mesh_limit = None;
+        scene.sync(&mut renderer, &mut world, usize::MAX)?;
+        for pos in [CENTER, east] {
+            assert_ne!(scene.chunks[&pos], old[&pos]);
+        }
+        assert_eq!(world.stats().upload_queue, 0);
+        assert_eq!(renderer.backend().meshes.len(), previous.len());
         Ok(())
     }
 

@@ -14,7 +14,7 @@ pub enum Binding {
 }
 
 /// Reused only by its owning slot. The previous submission has completed
-/// before replacement or trimming, including any synchronous host capture.
+/// before replacement or trimming, including any pending host capture.
 #[derive(Default)]
 struct Scratch {
     buffer: Option<Buffer>,
@@ -63,6 +63,7 @@ pub struct Slot {
     cursor: usize,
     pub submitted: Option<u64>,
     readback: Scratch,
+    pending_capture: Option<([u32; 2], std::sync::mpsc::Sender<Capture>)>,
     staging: Scratch,
 }
 
@@ -81,6 +82,7 @@ impl Slot {
             cursor: 0,
             submitted: None,
             readback: Scratch::default(),
+            pending_capture: None,
             staging: Scratch::default(),
         };
         let pool = vk::CommandPoolCreateInfo::default()
@@ -290,6 +292,10 @@ impl Slot {
         let start = std::time::Instant::now();
         self.wait()?;
         let wait_ms = start.elapsed().as_secs_f64() * 1000.;
+        if let Some((size, sender)) = self.pending_capture.take() {
+            // The slot still owns these bytes. A dropped receipt just cancels delivery.
+            let _ = sender.send(self.read_capture(size)?);
+        }
         self.submitted = None;
         self.staging.retire(frame);
         self.readback.retire(frame);
@@ -478,8 +484,19 @@ impl Slot {
         Ok(())
     }
 
-    pub fn capture(&self, [width, height]: [u32; 2]) -> Result<Capture> {
+    pub fn defer_capture(&mut self, size: [u32; 2]) -> std::sync::mpsc::Receiver<Capture> {
+        debug_assert!(self.submitted.is_some() && self.pending_capture.is_none());
+        let (sender, receiver) = std::sync::mpsc::channel();
+        self.pending_capture = Some((size, sender));
+        receiver
+    }
+
+    pub fn capture(&self, size: [u32; 2]) -> Result<Capture> {
         self.wait()?;
+        self.read_capture(size)
+    }
+
+    fn read_capture(&self, [width, height]: [u32; 2]) -> Result<Capture> {
         let data = self
             .readback
             .buffer
