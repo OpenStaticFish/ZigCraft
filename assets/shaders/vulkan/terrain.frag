@@ -607,6 +607,8 @@ void main() {
                 color = vec3(fract(tid * 0.618), fract(tid * 0.381), fract(tid * 0.236));
             }
         } else if (debugChannel < DEBUG_TEX_COLOR + 0.5) {
+            if (global.lighting.y <= 0.5)
+                texColor = atlasSample(uTexture, uv, global.render_flags.x);
             color = texColor.rgb;
         } else if (debugChannel < DEBUG_DIRECT_KEY + 0.5) {
             color = mix(vec3(0.02, 0.02, 0.02), vec3(1.0, 0.80, 0.28), debugDirectKey);

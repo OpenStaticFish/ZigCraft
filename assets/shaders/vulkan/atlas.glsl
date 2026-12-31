@@ -13,9 +13,12 @@ AtlasUV atlasUV(int id, vec2 coord) {
 
 vec4 atlasPoint(sampler2D image, AtlasUV uv) {
     ivec2 size = textureSize(image, 0);
-    ivec2 tileSize = max(size / 16, ivec2(1));
-    ivec2 local = min(ivec2(uv.local * tileSize), tileSize - 1);
-    return texelFetch(image, clamp(ivec2(uv.tile) * tileSize + local, ivec2(0), size - 1), 0);
+    // Preserve normalized addressing even for public uploads that don't
+    // divide evenly into 16 columns. Round only the final texel address.
+    vec2 tileSize = vec2(size) / 16.0;
+    vec2 last = ceil((uv.tile + 1.0) * tileSize) - 1.0;
+    ivec2 p = ivec2(min((uv.tile + uv.local) * tileSize, last));
+    return texelFetch(image, clamp(p, ivec2(0), size - 1), 0);
 }
 
 vec4 atlasSample(sampler2D image, AtlasUV uv, float tapLimit) {
@@ -33,13 +36,21 @@ vec4 atlasSample(sampler2D image, AtlasUV uv, float tapLimit) {
     float width = max(1.0, max(area * tileSize / span, footprint / tapLimit));
     float lod = min(log2(width), float(textureQueryLevels(image) - 1));
     int taps = width >= tileSize ? 1 : int(min(tapLimit, ceil(footprint / width)));
-    // Half a texel of the coarser trilinear level protects both levels.
-    float inset = 0.5 * exp2(ceil(lod)) / tileSize;
+    // Keep each level's sample position continuous through integer LODs.
+    // A shared inset would move the finer sample as soon as ceil(lod) changes.
+    float lower = floor(lod);
+    float inset = 0.5 * exp2(lower) / tileSize;
     vec4 sum = vec4(0.0);
     for (int i = 0; i < taps; ++i) {
         float offset = (float(i) + 0.5) / float(taps) - 0.5;
-        vec2 local = clamp(fract(uv.local + axis * offset), inset, 1.0 - inset);
-        sum += textureLod(image, (uv.tile + local) / 16.0, lod);
+        vec2 local = fract(uv.local + axis * offset);
+        vec2 fine = clamp(local, inset, 1.0 - inset);
+        vec4 tap = textureLod(image, (uv.tile + fine) / 16.0, lower);
+        if (lod > lower) {
+            vec2 coarse = clamp(local, 2.0 * inset, 1.0 - 2.0 * inset);
+            tap = mix(tap, textureLod(image, (uv.tile + coarse) / 16.0, lower + 1.0), fract(lod));
+        }
+        sum += tap;
     }
     return sum / float(taps);
 }

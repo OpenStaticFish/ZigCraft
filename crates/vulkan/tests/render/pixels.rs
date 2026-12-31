@@ -183,6 +183,77 @@ fn oblique_repeats_keep_transverse_stripes_at_every_tile_phase() -> Result<()> {
 
 #[test]
 #[ignore = "requires Vulkan and validation layers"]
+fn atlas_point_addresses_the_full_width_even_with_texturing_disabled_in_debug() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.debug_channel = 6;
+    let mut vertices = quad();
+    for v in &mut vertices {
+        v.packed_meta |= 15;
+        v.uv = [0x3800; 2]; // Center of the last tile in row zero.
+    }
+    let mesh = r.upload_mesh(&vertices)?;
+    f.draws
+        .push(Draw::new(mesh, Vec3::NEG_Z * 3., Layer::Opaque));
+    let mut atlas = [255, 0, 0, 255].repeat(47 * 47);
+    let i = (47 + 45) * 4;
+    atlas[i..i + 4].copy_from_slice(&[0, 255, 0, 255]);
+    r.set_texture(TextureId::ATLAS, 47, 47, &atlas)?;
+    for mipmaps in [false, true] {
+        f.settings.atlas_mipmaps = mipmaps;
+        for textures in [false, true] {
+            f.settings.textures = textures;
+            let [red, green, blue] = center(&mut r, &f)?;
+            assert!(
+                green > red.max(blue),
+                "{mipmaps} {textures}: {red},{green},{blue}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn atlas_edge_dolly_is_continuous_across_mip_one() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.camera.fov_y = std::f32::consts::FRAC_PI_2;
+    f.settings.debug_channel = 6;
+    f.settings.atlas_mipmaps = true;
+    f.settings.anisotropic_filtering = 1;
+    let mut vertices = quad();
+    for v in &mut vertices {
+        v.packed_meta |= 17;
+        v.uv[0] = if v.uv[0] == 0 { 0xb800 } else { 0x3800 }; // -0.5..0.5
+    }
+    let mesh = r.upload_mesh(&vertices)?;
+    let mut atlas = [255, 0, 0, 255].repeat(1024 * 1024);
+    for y in 64..128 {
+        for x in 64..66 {
+            let i = (y * 1024 + x) * 4;
+            atlas[i..i + 4].copy_from_slice(&[0, 255, 0, 255]);
+        }
+    }
+    r.set_texture(TextureId::ATLAS, 1024, 1024, &atlas)?;
+    // At depth 180/32 the quad covers 32 pixels, i.e. two texels per
+    // pixel. Its center repeat starts half a pixel before the probe.
+    let mut samples = Vec::new();
+    for depth in [5.60, 5.62, 5.63, 5.65] {
+        f.draws = vec![Draw::new(mesh, Vec3::NEG_Z * depth, Layer::Opaque)];
+        let rgb = center(&mut r, &f)?;
+        assert!(rgb[1] > rgb[0], "{rgb:?}");
+        samples.push(rgb);
+    }
+    for pair in samples.windows(2) {
+        assert!(
+            (0..3).all(|i| pair[0][i].abs_diff(pair[1][i]) < 12),
+            "{samples:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
 fn scaled_scene_keeps_single_pixel_ui_at_display_resolution() -> Result<()> {
     let (mut r, mut f) = fixture()?;
     f.ui.rect([159., 89., 1., 1.], [1., 0., 0., 1.]);
