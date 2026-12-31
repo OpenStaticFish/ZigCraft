@@ -59,10 +59,25 @@ pub(super) struct Rasters {
     deferred: [Vec<MapImage>; 2],
     overview: Option<MapView>,
     overview_pass: Option<MapPass>,
+    detail_request: Option<u64>,
     pub(super) detail: Option<(MapView, MapPass)>,
 }
 
 impl Rasters {
+    pub(super) fn ready(&self, view: MapView) -> bool {
+        self.detail == Some((view, MapPass::Full))
+            && self
+                .detail_request
+                .is_some_and(|id| self.active == Some((id, view)))
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_ready_for_test(&mut self, view: MapView) {
+        self.requested(1, view);
+        self.detail_request = Some(1);
+        self.detail = Some((view, MapPass::Full));
+    }
+
     pub(super) fn clear<B: Backend>(&mut self, renderer: &mut Renderer<B>) {
         *self = Self::default();
         renderer.remove_texture(TextureId::MAP);
@@ -170,6 +185,7 @@ impl Rasters {
                     self.overview = Some(view);
                     self.overview_pass = Some(image.pass);
                 } else {
+                    self.detail_request = Some(image.request);
                     self.detail = Some((view, image.pass));
                 }
                 pending.remove(best);
@@ -379,7 +395,7 @@ mod tests {
             tick(&mut map, &f);
             map.update(&mut worker, &mut renderer)?;
         }
-        assert!(map.ready());
+        assert!(!map.ready());
         assert_eq!(map.rasters.detail, Some((destination, MapPass::Full)));
         worker.incoming = Some(image(worker.id, destination, MapPass::Full));
         map.update(&mut worker, &mut renderer)?;
@@ -440,6 +456,14 @@ mod tests {
         map.center = map.target_center;
         map.update(&mut worker, &mut renderer)?;
         assert_eq!(map.rasters.detail, Some((destination, MapPass::Full)));
+        // The original pixels are visible without redelivery. A new
+        // worker request must still finish before a replay can capture.
+        assert!(!map.ready());
+        worker.incoming = Some(image(worker.id, worker.active.unwrap(), MapPass::Full));
+        map.update(&mut worker, &mut renderer)?;
+        assert_eq!(worker.active, Some(destination));
+        worker.incoming = Some(image(worker.id, destination, MapPass::Full));
+        map.update(&mut worker, &mut renderer)?;
         assert!(map.ready());
         Ok(())
     }

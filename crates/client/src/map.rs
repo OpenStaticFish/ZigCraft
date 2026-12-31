@@ -44,7 +44,7 @@ pub struct Map {
     target_zoom: f32,
     velocity: Vec2,
     keyboard: Vec3,
-    opposed: [bool; 3],
+    navigation_down: Vec<ButtonId>,
     suppressed: Vec<ButtonId>,
     suppress_pan_stick: bool,
     drag: Option<Vec2>,
@@ -63,7 +63,7 @@ impl Default for Map {
             target_zoom: 4.,
             velocity: Vec2::ZERO,
             keyboard: Vec3::ZERO,
-            opposed: [false; 3],
+            navigation_down: Vec::new(),
             suppressed: Vec::new(),
             suppress_pan_stick: false,
             drag: None,
@@ -115,7 +115,7 @@ impl Map {
     pub fn ready(&self) -> bool {
         self.center == self.target_center
             && self.zoom == self.target_zoom
-            && self.rasters.detail == Some((self.view(), MapPass::Full))
+            && self.rasters.ready(self.view())
     }
     fn project(&self, square: Rect, world: DVec2) -> egui::Pos2 {
         let offset = (world - self.center).as_vec2() * (square.width() / (self.zoom * MAP_UNITS));
@@ -250,7 +250,7 @@ mod tests {
         assert!(map.target_zoom < map.zoom && map.zoom < 4.);
         assert!(0. < map.center.x && map.center.x < map.target_center.x);
         let destination = Map::raster(map.target_center, map.target_zoom);
-        map.rasters.detail = Some((destination, MapPass::Full));
+        map.rasters.set_ready_for_test(destination);
         assert!(!map.ready());
         input = InputFrame::default();
         for _ in 0..30 {
