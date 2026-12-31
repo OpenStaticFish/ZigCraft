@@ -1,6 +1,7 @@
 [
   {
     "name": "LOW",
+    "atlas_mipmaps": false,
     "shadow_quality": 0,
     "shadow_distance": 150.0,
     "shadow_pcf_samples": 4,
@@ -32,6 +33,7 @@
   },
   {
     "name": "MEDIUM",
+    "atlas_mipmaps": true,
     "shadow_quality": 1,
     "shadow_distance": 250.0,
     "shadow_pcf_samples": 4,
@@ -59,6 +61,7 @@
   },
   {
     "name": "HIGH",
+    "atlas_mipmaps": true,
     "shadow_quality": 2,
     "shadow_distance": 500.0,
     "shadow_pcf_samples": 9,
@@ -86,6 +89,7 @@
   },
   {
     "name": "ULTRA",
+    "atlas_mipmaps": true,
     "shadow_quality": 3,
     "shadow_distance": 1000.0,
     "shadow_pcf_samples": 16,
@@ -113,6 +117,7 @@
   },
   {
     "name": "EXTREME",
+    "atlas_mipmaps": true,
     "shadow_quality": 3,
     "shadow_distance": 1000.0,
     "shadow_pcf_samples": 16,
