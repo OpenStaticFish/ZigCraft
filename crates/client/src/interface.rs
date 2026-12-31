@@ -692,6 +692,12 @@ mod tests {
                     }
                     6 => f.push(InputEvent::Focus(false)),
                     7 => f.push(InputEvent::Focus(true)),
+                    8 => f.push(InputEvent::Button {
+                        button: pan,
+                        down: true,
+                        repeat: true,
+                        pointer: f.pointer,
+                    }),
                     _ => {}
                 }
                 sample(f, matches!(frame, 3..=5 | 7..=8));

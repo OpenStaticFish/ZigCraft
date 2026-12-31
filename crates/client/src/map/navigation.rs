@@ -175,14 +175,16 @@ impl Map {
         if direct {
             // Empty polls between motion samples are common on fast displays.
             // Expire a stationary hold by time, including the release poll.
-            self.drag_idle += dt;
+            // Saturate rather than restart the clock: a small correction
+            // after a long hold always uses the same sampling interval.
+            const HOLD_SECONDS: f32 = 0.08;
+            self.drag_idle = (self.drag_idle + dt).min(HOLD_SECONDS);
             if travel != Vec2::ZERO {
                 self.velocity =
                     (travel / self.drag_idle.max(0.001)).clamp_length_max(900. * self.zoom);
                 self.drag_idle = 0.;
-            } else if self.drag_idle >= 0.08 {
+            } else if self.drag_idle >= HOLD_SECONDS {
                 self.velocity = Vec2::ZERO;
-                self.drag_idle = 0.;
             }
             return;
         } else if keyboard != Vec3::ZERO {
@@ -222,7 +224,7 @@ mod tests {
 
     #[test]
     fn release_only_flick_coasts_equally_despite_empty_polls() {
-        let coast = |hz: usize, gap: f32| {
+        let coast = |hz: usize, gap: f32, correction: f32| {
             let mut map = Map::default();
             let mut f = InputFrame::default();
             let mut tick = |f: &mut InputFrame| {
@@ -246,6 +248,9 @@ mod tests {
             for _ in 1..(gap * hz as f32).round() as usize {
                 tick(&mut f);
             }
+            if correction != 0. {
+                f.push(InputEvent::Pointer(f.pointer - Vec2::X * correction));
+            }
             f.button(ButtonId::Mouse(1), false);
             let release = tick(&mut f);
             for _ in 1..hz {
@@ -253,12 +258,15 @@ mod tests {
             }
             tick(&mut f) - release
         };
-        let low = coast(20, 0.05);
+        let low = coast(20, 0.05, 0.);
         assert!(low > 30.);
-        assert!((low - coast(144, 0.05)).abs() < 0.1);
+        assert!((low - coast(144, 0.05, 0.)).abs() < 0.1);
         for hz in [20, 144] {
-            assert_eq!(coast(hz, 0.15), 0.);
+            assert_eq!(coast(hz, 0.15, 0.), 0.);
         }
+        let resumed = coast(20, 0.25, 4.);
+        assert!(resumed > 0. && resumed < low);
+        assert!((resumed - coast(144, 0.25, 4.)).abs() < 0.1);
     }
 
     #[test]

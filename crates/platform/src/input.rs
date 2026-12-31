@@ -166,13 +166,15 @@ impl InputFrame {
                 button,
                 down,
                 pointer,
-                ..
+                repeat,
             } => {
-                if *down {
-                    self.held.insert(*button);
-                } else {
+                if !down {
                     self.held.remove(button);
                     self.muted.remove(button);
+                } else if !repeat {
+                    // Repeats still reach text/UI consumers, but must not
+                    // recreate a held key discarded on focus loss.
+                    self.held.insert(*button);
                 }
                 self.pointer = *pointer;
             }
