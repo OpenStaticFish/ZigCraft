@@ -2,6 +2,15 @@
 //! generator implementations are linked.
 use serde::{Deserialize, Serialize};
 
+/// Revision 3 is the only Overworld format predating revision metadata.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u32)]
+pub enum OverworldRevision {
+    V3 = 3,
+    #[default]
+    V4 = 4,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[repr(u8)]
 pub enum GeneratorId {
@@ -56,7 +65,8 @@ impl GeneratorId {
 
     pub const fn version(self) -> u32 {
         match self {
-            Self::Overworld | Self::OverworldV2 => 3,
+            Self::Overworld => OverworldRevision::V4 as u32,
+            Self::OverworldV2 => 3,
             Self::Flat | Self::ShadowTest => 1,
         }
     }

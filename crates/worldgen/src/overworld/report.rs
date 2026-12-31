@@ -4,7 +4,7 @@ use super::{
     region::{Focus, Role},
     surface::{ModifierGrid, slope},
 };
-use crate::{GeneratorOptions, decimal};
+use crate::{GeneratorOptions, OverworldRevision, decimal};
 use std::io::{self, Write};
 use zc_voxel::Biome;
 
@@ -39,6 +39,8 @@ pub struct Statistics {
     pub mean_slope: f64,
     pub sea_level_coverage: f64,
     pub ocean_ratio: f64,
+    pub ocean_water_ratio: f64,
+    pub inland_water_ratio: f64,
     pub mountain_coverage: f64,
 }
 
@@ -68,6 +70,10 @@ pub struct TerrainReport {
 
 impl TerrainReport {
     pub fn sample(seed: u64, area: Area) -> io::Result<Self> {
+        Self::sample_revision(seed, area, OverworldRevision::default())
+    }
+
+    pub fn sample_revision(seed: u64, area: Area, revision: OverworldRevision) -> io::Result<Self> {
         if area.width == 0
             || area.depth == 0
             || area.width.checked_mul(area.depth).is_none()
@@ -79,7 +85,7 @@ impl TerrainReport {
                 "invalid terrain report area",
             ));
         }
-        let terrain = Overworld::new(seed, GeneratorOptions::default());
+        let terrain = Overworld::new(seed, GeneratorOptions::default(), revision);
         let statistics = area.measure(&terrain, None);
         let role_profiles = [
             ("transit", Role::Transit, Focus::None),
@@ -175,6 +181,7 @@ impl Area {
         let (mut low, mut high) = (i32::MAX, i32::MIN);
         let (mut height_sum, mut slope_sum) = (0i64, 0i64);
         let (mut below, mut ocean, mut mountain) = (0u32, 0u32, 0u32);
+        let (mut ocean_water, mut inland_water) = (0u32, 0u32);
         let width = self.width as usize;
         let depth = self.depth as usize;
         for start_z in (0..depth).step_by(TILE) {
@@ -200,6 +207,10 @@ impl Area {
                         slope_sum += i64::from(gradient);
                         below += u32::from(h <= terrain.sea());
                         ocean += u32::from(s.ocean);
+                        if s.raw_height < terrain.sea() as f32 {
+                            ocean_water += u32::from(s.ocean);
+                            inland_water += u32::from(!s.ocean);
+                        }
                         mountain += u32::from(h >= terrain.sea() + 48 || s.ridge >= 0.65);
                         counts[s.biome(gradient) as usize] += 1;
                     }
@@ -217,6 +228,8 @@ impl Area {
             mean_slope: slope_sum as f64 / n,
             sea_level_coverage: f64::from(below) / n,
             ocean_ratio: f64::from(ocean) / n,
+            ocean_water_ratio: f64::from(ocean_water) / n,
+            inland_water_ratio: f64::from(inland_water) / n,
             mountain_coverage: f64::from(mountain) / n,
         }
     }
@@ -230,7 +243,8 @@ fn tile(
     depth: usize,
     controls: Option<Controls>,
 ) -> Vec<Sample> {
-    let modifiers = ModifierGrid::new(terrain, ox, oz, width, depth);
+    let modifiers = (terrain.revision == OverworldRevision::V3)
+        .then(|| ModifierGrid::new(terrain, ox, oz, width, depth));
     let mut columns = Vec::with_capacity(width * depth);
     for z in 0..depth {
         for x in 0..width {
@@ -242,7 +256,7 @@ fn tile(
                 wz as f32,
                 0,
                 control,
-                Some(modifiers.blend(x, z)),
+                modifiers.as_ref().map(|grid| grid.blend(x, z)),
             ));
         }
     }

@@ -1,5 +1,5 @@
-//! The original overworld. A column is sampled first without a terrain
-//! modifier, then with the modifier blended from its surrounding biomes.
+//! Normal Overworld. Revision 3 additionally shapes relief with a second
+//! pass blending the terrain modifiers of surrounding biomes.
 pub mod biome;
 mod caves;
 mod decorate;
@@ -11,7 +11,7 @@ mod schematics;
 mod surface;
 mod terrain;
 
-use crate::{Column, GeneratorOptions, MapSample, MapWater};
+use crate::{Column, GeneratorOptions, MapSample, MapWater, OverworldRevision};
 use biome::{TerrainModifier, biome_definition};
 use caves::Caves;
 use noise::Fields;
@@ -20,6 +20,7 @@ use zc_voxel::Biome;
 
 #[derive(Debug)]
 pub(crate) struct Overworld {
+    pub(super) revision: OverworldRevision,
     seed: u64,
     options: GeneratorOptions,
     fields: Fields,
@@ -85,7 +86,7 @@ const OFFSETS: [(i32, i32); 9] = [
 
 impl Overworld {
     pub(crate) fn generate(&self, chunk: &mut zc_voxel::Chunk, blend_edges: bool) {
-        self.fill(chunk, blend_edges);
+        self.fill(chunk, self.revision == OverworldRevision::V4 || blend_edges);
         if self.options.caves {
             self.caves.carve(chunk, self.sea());
         }
@@ -93,8 +94,9 @@ impl Overworld {
             self.decorate(chunk);
         }
     }
-    pub fn new(seed: u64, options: GeneratorOptions) -> Self {
+    pub fn new(seed: u64, options: GeneratorOptions, revision: OverworldRevision) -> Self {
         Self {
+            revision,
             seed,
             options,
             fields: Fields::new(seed),
@@ -126,6 +128,9 @@ impl Overworld {
 
     pub(crate) fn sample(&self, x: f32, z: f32, r: u8) -> Sample {
         let controls = Controls::blended(self.region_seed(), x.floor() as i32, z.floor() as i32);
+        if self.revision == OverworldRevision::V4 {
+            return self.terrain(x, z, r, controls, None);
+        }
         let modifier = if r >= 2 {
             self.modifier_at(x, z, r)
         } else {
@@ -141,8 +146,13 @@ impl Overworld {
     }
 
     pub fn map(&self, x: f32, z: f32, r: u8) -> MapSample {
-        let controls = Controls::blended(self.region_seed(), x.floor() as i32, z.floor() as i32);
-        let s = self.terrain(x, z, r, controls, Some(self.modifier_at(x, z, r)));
+        let s = if self.revision == OverworldRevision::V3 {
+            let controls =
+                Controls::blended(self.region_seed(), x.floor() as i32, z.floor() as i32);
+            self.terrain(x, z, r, controls, Some(self.modifier_at(x, z, r)))
+        } else {
+            self.sample(x, z, r)
+        };
         let water = if s.raw_height >= self.sea() as f32 {
             MapWater::None
         } else if s.ocean {
