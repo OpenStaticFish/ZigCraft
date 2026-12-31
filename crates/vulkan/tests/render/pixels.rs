@@ -720,8 +720,15 @@ fn split_blends_only_when_both_filter_footprints_fit() -> Result<()> {
     let full = sample(&cmd)?;
     cmd.scene.shadow_params[1] = 1.;
     let blended = sample(&cmd)?;
-    // Keep the center in the next map but inside its two-texel margin.
-    cmd.shadows.matrices[1][3][0] = 1. - 2. / 256.;
+    // Pixel (160, 90) is half a pixel right of center at depth four.
+    // Its tap center fits, but the outer half of the linear filter does not.
+    let x = 4. / (320. * view.projection.x_axis.x);
+    let resolution = f.settings.shadow_resolution as f32;
+    let next = &mut cmd.shadows.matrices[1];
+    next[3][0] = 1. - 2. * 1.75 / resolution - next[0][0] * x;
+    let ndc = Mat4::from_cols_array_2d(next).project_point3(Vec3::new(x, 0., -4.));
+    let margin = (1. - ndc.x) * 0.5 * resolution;
+    assert!(margin > 1.5 && margin < 2., "{margin}");
     let edge = sample(&cmd)?;
     assert!(
         full > 190 && (80..full.saturating_sub(10)).contains(&blended),

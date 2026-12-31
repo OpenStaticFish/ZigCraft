@@ -18,6 +18,9 @@ fresh process.
 The seven channels are final output (0), raw shadow factor (1), cascade
 index (2), caster coverage (3), RGB block light (9), raw skylight (12) and
 raw vertex AO (13). Magenta coverage marks samples outside the cascade.
+In the separate seam diagnostic (4), blue marks **nominal overlap** from the
+split distances. It remains visible with blending disabled or when the next
+filter footprint does not fit. Use channel 1 for the applied shadow factor.
 
 ## Capture and compare
 
