@@ -1004,6 +1004,204 @@ fn msaa_resolves_diagonal_edges_and_ui_blends_at_display_resolution() -> Result<
 
 #[test]
 #[ignore = "requires Vulkan and validation layers"]
+fn grazing_receiver_stays_clear_and_caster_survives_split_crossings() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.debug_channel = 1;
+    f.settings.shadows = true;
+    f.settings.shadow_resolution = 1024;
+    f.settings.shadow_pcf_samples = 4;
+    // The quad faces +Z. A low light angle makes the depth vary by three
+    // texels per step across the map, even on this perfectly flat surface.
+    let light = Vec3::new(3., 0., 1.);
+    f.sky.sun_dir = light.normalize();
+    let mesh = r.upload_mesh(&quad())?;
+    let mut receiver = Draw::new(mesh, Vec3::ZERO, Layer::Opaque);
+    receiver.model *= Mat4::from_scale(Vec3::splat(12.));
+    f.draws.push(receiver);
+    let mut caster = Draw::new(mesh, light * 2., Layer::Opaque);
+    caster.model *= Mat4::from_scale(Vec3::splat(3.));
+    let view = camera::View::new(f.camera, 16. / 9., f.settings.water_level)?;
+    let maps = camera::cascades(&view, f.camera, &f.settings, f.sky.sun_dir);
+    for indirect in [false, true] {
+        f.settings.shadow_indirect = indirect;
+        f.settings.indirect = indirect;
+        f.settings.gpu_culling = indirect;
+        for i in 0..3 {
+            let end = maps.splits[i];
+            let width = end - maps.overlap[i + 1];
+            for offset in [-0.75, -0.25, 0., 0.25] {
+                f.camera.position.z = end + offset * width;
+                let clear = center(&mut r, &f)?[0];
+                f.draws.push(caster);
+                let shadow = center(&mut r, &f)?[0];
+                f.draws.pop();
+                assert!(
+                    clear < 10 && shadow > 190,
+                    "split={i} offset={offset} indirect={indirect} clear={clear} shadow={shadow}"
+                );
+            }
+        }
+    }
+    f.draws.push(caster);
+    f.settings.shadows = false;
+    assert_eq!(center(&mut r, &f)?, [0; 3]);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn split_blends_only_when_both_filter_footprints_fit() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.debug_channel = 1;
+    f.settings.shadows = true;
+    f.settings.indirect = false;
+    f.settings.shadow_indirect = false;
+    f.settings.shadow_pcf_samples = 4;
+    let mesh = r.upload_mesh(&quad())?;
+    for depth in [4., 2.] {
+        f.draws
+            .push(Draw::new(mesh, Vec3::NEG_Z * depth, Layer::Opaque));
+    }
+    // Feed the backend a shadowed layer and a clear layer. This isolates
+    // interpolation from caster culling and the normal frustum fit.
+    let view = camera::View::new(f.camera, 16. / 9., f.settings.water_level)?;
+    let mut maps = camera::cascades(&view, f.camera, &f.settings, Vec3::Z);
+    maps.splits[0] = 5.;
+    maps.overlap[1] = 3.;
+    let passes: Vec<_> = graph::schedule(&f, &[0]).collect();
+    let mut cmd = Commands {
+        frame: &f,
+        passes: &passes,
+        scene: Globals {
+            view_proj: view.view_proj.to_cols_array_2d(),
+            water_projection: [0.03, 10000., 1., 0.],
+            sun_dir: [0., 0., 1., 0.],
+            shadow_params: [4., 0., 1., 1.],
+            pbr_params: [0., 1., 1., 0.],
+            viewport_size: [320., 180., 1., 1.],
+            ..Default::default()
+        },
+        shadows: maps,
+        sky: SkyPush::default(),
+        reflection: view.reflection.to_cols_array_2d(),
+        projection: view.projection.to_cols_array_2d(),
+        render_extent: [320, 180],
+        visible: &[0],
+        candidates: &[],
+        casters: [&[1], &[], &[], &[]],
+        reflected: &[],
+        reflection_bounds: UvRect::FULL,
+        reset_history: true,
+    };
+    let mut sample = |cmd: &Commands<'_>| -> Result<u8> {
+        let out = r.backend_mut().submit(cmd)?;
+        Ok(pixel(&out.capture.unwrap(), 160, 90)[0])
+    };
+    let full = sample(&cmd)?;
+    cmd.scene.shadow_params[1] = 1.;
+    let blended = sample(&cmd)?;
+    // Pixel (160, 90) is half a pixel right of center at depth four.
+    // Its tap center fits, but the outer half of the linear filter does not.
+    let x = 4. / (320. * view.projection.x_axis.x);
+    let resolution = f.settings.shadow_resolution as f32;
+    let next = &mut cmd.shadows.matrices[1];
+    next[3][0] = 1. - 2. * 1.75 / resolution - next[0][0] * x;
+    let ndc = Mat4::from_cols_array_2d(next).project_point3(Vec3::new(x, 0., -4.));
+    let margin = (1. - ndc.x) * 0.5 * resolution;
+    assert!(margin > 1.5 && margin < 2., "{margin}");
+    let edge = sample(&cmd)?;
+    assert!(
+        full > 190 && (80..full.saturating_sub(10)).contains(&blended),
+        "{full} {blended}"
+    );
+    assert_eq!(edge, full);
+    assert_eq!(r.backend().validation_errors(), 0);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn grazing_diagonal_cutout_uses_the_rendered_plane() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.debug_channel = 1;
+    f.settings.shadows = true;
+    f.settings.shadow_resolution = 2048;
+    f.settings.shadow_pcf_samples = 4;
+    f.sky.sun_dir = Vec3::new(0.97, 0., 1.).normalize();
+    // Same diagonal and rounded octahedral normal as a crossed plant.
+    let mut plant = quad();
+    for v in &mut plant {
+        v.pos[0] *= 3.;
+        v.pos[2] = v.pos[0];
+        v.normal = 0xc000;
+        v.packed_meta |= 1;
+    }
+    let mut atlas = [255; 64 * 64 * 4];
+    atlas[4 * 4 + 3] = 0;
+    r.set_texture(TextureId::ATLAS, 64, 64, &atlas)?;
+    let receiver = r.upload_mesh(&plant)?;
+    let caster = r.upload_mesh(&quad())?;
+    let origin = Vec3::NEG_Z * 6.;
+    f.draws.push(Draw::new(receiver, origin, Layer::Opaque));
+    let clear = capture(&mut r, &f)?;
+    f.draws.push(Draw::new(
+        caster,
+        origin + f.sky.sun_dir * 4.,
+        Layer::Opaque,
+    ));
+    let blocked = capture(&mut r, &f)?;
+    for x in 150..170 {
+        let a = pixel(&clear, x, 94)[0];
+        let b = pixel(&blocked, x, 94)[0];
+        assert!(a < 10 && b > 190, "x={x} clear={a} blocked={b}");
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn stepped_caster_contacts_receiver_and_projects_away_from_light() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.debug_channel = 1;
+    f.settings.shadows = true;
+    f.settings.shadow_resolution = 1024;
+    f.camera.position.z = 10.;
+    f.sky.sun_dir = Vec3::new(2., 0., 1.).normalize();
+    let mesh = r.upload_mesh(&quad())?;
+    let mut floor = Draw::new(mesh, Vec3::ZERO, Layer::Opaque);
+    floor.model *= Mat4::from_scale(Vec3::splat(10.));
+    f.draws.push(floor);
+    // Look straight down at the XY floor. Each riser casts toward -X by
+    // twice its height. Add one at a time to check edits and base contact.
+    let pixels = 90. / (10. * (f.camera.fov_y * 0.5).tan());
+    for height in [1., 2., 3.] {
+        let y = 2. * (height - 2.);
+        let mut wall = Draw::new(mesh, Vec3::new(0., y, height * 0.5), Layer::Opaque);
+        wall.model *= Mat4::from_rotation_y(std::f32::consts::FRAC_PI_2)
+            * Mat4::from_scale(Vec3::new(height * 0.5, 1., 1.));
+        f.draws.push(wall);
+        for samples in [1, 4, 9, 16] {
+            f.settings.shadow_pcf_samples = samples;
+            let image = capture(&mut r, &f)?;
+            let at = |x: f32| {
+                pixel(
+                    &image,
+                    (160. + x * pixels) as u32,
+                    (90. - y * pixels) as u32,
+                )[0]
+            };
+            assert!(at(-0.3) > 180 && at(0.5) < 10, "base {height} {samples}");
+            assert!(
+                at(-2. * height + 0.5) > 180 && at(-2. * height - 0.5) < 10,
+                "tip {height} {samples}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
 fn offscreen_casters_cover_each_receiver_in_direct_and_indirect_shadow_draws() -> Result<()> {
     let (mut r, mut f) = fixture()?;
     f.settings.debug_channel = 1;
