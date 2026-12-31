@@ -162,8 +162,7 @@ bool shadowProjInBounds(vec3 projCoords, float margin) {
 }
 
 int shadowResolution() {
-    float invResolution = max(shadows.shadow_params.y, 1.0 / 4096.0);
-    return max(1, int(round(1.0 / invResolution)));
+    return textureSize(uShadowMapsRegular, 0).x;
 }
 
 ivec2 shadowTexelCoord(vec2 uv) {
@@ -229,25 +228,27 @@ int selectShadowCascade(vec3 fragPosWorld, float cascadeDistance) {
     return preferred;
 }
 
-float computeShadowFactor(vec3 projCoords, vec3 N, vec3 L, int layer) {
+float computeShadowFactor(vec3 projCoords, vec3 face, vec3 N, vec3 L, int layer) {
     int pcfSamples = int(global.shadow_params.x);
 
     float currentDepth = projCoords.z;
     float worldTexelSize = shadows.shadow_texel_sizes[layer];
     float depthSpan = max(shadows.shadow_depth_spans[layer], 0.0001);
-    float uvTexelSize = max(shadows.shadow_params.y, 1.0 / 4096.0);
+    float uvTexelSize = shadows.shadow_params.y;
     
     // Standard orthographic cascades scale both light axes by 1/radius.
     // Undo that scale and solve N dot delta = 0 in light space. Use the
     // geometric face, never the material normal. Keep archived comparisons.
-    float cosine = dot(vNormal, L);
+    float cosine = dot(face, L);
     if (global.reserved0.z > 0.5 && abs(cosine) > 0.001) {
         float radius = 0.5 * worldTexelSize / uvTexelSize;
-        vec2 normalXY = (mat3(shadows.light_space_matrices[layer]) * vNormal).xy * radius;
+        vec2 normalXY = (mat3(shadows.light_space_matrices[layer]) * face).xy * radius;
         vec2 slope = -normalXY * (worldTexelSize / (cosine * depthSpan));
         vec2 receiver = projCoords.xy / uvTexelSize - 0.5;
-        // Only account for floating-point projection and depth quantization.
-        float depth = currentDepth + 0.02 * worldTexelSize / depthSpan;
+        // Project subpixel rasterization error onto the depth axis. Even a
+        // 1/256 texel displacement matters for nearly edge-on triangles.
+        float rounding = dot(abs(slope), vec2(1.0 / 256.0));
+        float depth = currentDepth + 0.02 * worldTexelSize / depthSpan + rounding;
         if (pcfSamples <= 1) {
             ivec2 texel = shadowTexelCoord(projCoords.xy);
             float plane = depth + dot(vec2(texel) - receiver, slope);
@@ -295,12 +296,12 @@ float computeShadowFactor(vec3 projCoords, vec3 N, vec3 L, int layer) {
     return 1.0 - (shadow / float(tapCount));
 }
 
-float computeShadowCascades(vec3 fragPosWorld, vec3 N, vec3 L, float cascadeDistance, int layer) {
+float computeShadowCascades(vec3 fragPosWorld, vec3 face, vec3 N, vec3 L, float cascadeDistance, int layer) {
     if (global.shadow_params.z <= 0.0) return 0.0;
 
     vec3 coords = shadowProjCoords(fragPosWorld, layer);
     if (!shadowProjInBounds(coords, shadowMargin())) return 0.0;
-    float shadow = computeShadowFactor(coords, N, L, layer);
+    float shadow = computeShadowFactor(coords, face, N, L, layer);
     
     // Cascade blending transition (only when enabled).
     // shadow_params.y is packed as 1.0 (on) or 0.0 (off) from ShadowConfig.cascade_blend.
@@ -311,7 +312,7 @@ float computeShadowCascades(vec3 fragPosWorld, vec3 N, vec3 L, float cascadeDist
             vec3 nextCoords = shadowProjCoords(fragPosWorld, layer + 1);
             if (!shadowProjInBounds(nextCoords, shadowMargin())) return shadow;
             float blend = (cascadeDistance - blendThreshold) / (nextSplit - blendThreshold);
-            float nextShadow = computeShadowFactor(nextCoords, N, L, layer + 1);
+            float nextShadow = computeShadowFactor(nextCoords, face, N, L, layer + 1);
             shadow = mix(shadow, nextShadow, clamp(blend, 0.0, 1.0));
         }
     }
@@ -508,6 +509,10 @@ vec4 computeVolumetric(vec3 rayStart, vec3 rayEnd, float dither) {
 }
 
 void main() {
+    // Evaluate before divergent branches or cutout discard. Packed lighting
+    // normals lose enough precision to tilt a grazing diagonal receiver.
+    vec3 plane = cross(dFdx(vFragPosWorld), dFdy(vFragPosWorld));
+    vec3 face = plane * inversesqrt(max(dot(plane, plane), 1e-30));
     vec3 color;
     float outputAlpha = 1.0;
     float debugDirectKey = 0.0;
@@ -550,7 +555,7 @@ void main() {
     float shadowFactor = 0.0;
     if (global.shadow_params.z > 0.0 || inspectCascades) {
         layer = selectShadowCascade(vFragPosWorld, cascadeDistance);
-        shadowFactor = computeShadowCascades(vFragPosWorld, N, L, cascadeDistance, layer);
+        shadowFactor = computeShadowCascades(vFragPosWorld, face, N, L, cascadeDistance, layer);
         shadowFactor *= 1.0 - smoothstep(shadows.fade_params.x, shadows.fade_params.y, cascadeDistance);
         if (isCloud) shadowFactor = 0.0;
     }

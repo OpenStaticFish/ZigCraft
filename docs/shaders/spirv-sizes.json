@@ -31,7 +31,7 @@
     "assets/shaders/vulkan/ssao_blur.frag": 1760,
     "assets/shaders/vulkan/taa.frag": 9608,
     "assets/shaders/vulkan/taa.vert": 1160,
-    "assets/shaders/vulkan/terrain.frag": 65132,
+    "assets/shaders/vulkan/terrain.frag": 65724,
     "assets/shaders/vulkan/terrain.vert": 10440,
     "assets/shaders/vulkan/terrain_debug.frag": 1280,
     "assets/shaders/vulkan/ui.frag": 744,

@@ -670,6 +670,109 @@ fn grazing_receiver_stays_clear_and_caster_survives_split_crossings() -> Result<
 
 #[test]
 #[ignore = "requires Vulkan and validation layers"]
+fn split_blends_only_when_both_filter_footprints_fit() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.debug_channel = 1;
+    f.settings.shadows = true;
+    f.settings.indirect = false;
+    f.settings.shadow_indirect = false;
+    f.settings.shadow_pcf_samples = 4;
+    let mesh = r.upload_mesh(&quad())?;
+    for depth in [4., 2.] {
+        f.draws
+            .push(Draw::new(mesh, Vec3::NEG_Z * depth, Layer::Opaque));
+    }
+    // Feed the backend a shadowed layer and a clear layer. This isolates
+    // interpolation from caster culling and the normal frustum fit.
+    let view = camera::View::new(f.camera, 16. / 9., f.settings.water_level)?;
+    let mut maps = camera::cascades(&view, f.camera, &f.settings, Vec3::Z);
+    maps.splits[0] = 5.;
+    maps.overlap[1] = 3.;
+    let passes: Vec<_> = graph::schedule(&f, &[0]).collect();
+    let mut cmd = Commands {
+        frame: &f,
+        passes: &passes,
+        scene: Globals {
+            view_proj: view.view_proj.to_cols_array_2d(),
+            water_projection: [0.03, 10000., 1., 0.],
+            sun_dir: [0., 0., 1., 0.],
+            shadow_params: [4., 0., 1., 1.],
+            pbr_params: [0., 1., 1., 0.],
+            viewport_size: [320., 180., 1., 1.],
+            ..Default::default()
+        },
+        shadows: maps,
+        sky: SkyPush::default(),
+        reflection: view.reflection.to_cols_array_2d(),
+        projection: view.projection.to_cols_array_2d(),
+        render_extent: [320, 180],
+        visible: &[0],
+        candidates: &[],
+        casters: [&[1], &[], &[], &[]],
+        reflected: &[],
+        reflection_bounds: UvRect::FULL,
+        reset_history: true,
+    };
+    let mut sample = |cmd: &Commands<'_>| -> Result<u8> {
+        let out = r.backend_mut().submit(cmd)?;
+        Ok(pixel(&out.capture.unwrap(), 160, 90)[0])
+    };
+    let full = sample(&cmd)?;
+    cmd.scene.shadow_params[1] = 1.;
+    let blended = sample(&cmd)?;
+    // Keep the center in the next map but inside its two-texel margin.
+    cmd.shadows.matrices[1][3][0] = 1. - 2. / 256.;
+    let edge = sample(&cmd)?;
+    assert!(
+        full > 190 && (80..full.saturating_sub(10)).contains(&blended),
+        "{full} {blended}"
+    );
+    assert_eq!(edge, full);
+    assert_eq!(r.backend().validation_errors(), 0);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn grazing_diagonal_cutout_uses_the_rendered_plane() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.debug_channel = 1;
+    f.settings.shadows = true;
+    f.settings.shadow_resolution = 2048;
+    f.settings.shadow_pcf_samples = 4;
+    f.sky.sun_dir = Vec3::new(0.97, 0., 1.).normalize();
+    // Same diagonal and rounded octahedral normal as a crossed plant.
+    let mut plant = quad();
+    for v in &mut plant {
+        v.pos[0] *= 3.;
+        v.pos[2] = v.pos[0];
+        v.normal = 0xc000;
+        v.packed_meta |= 1;
+    }
+    let mut atlas = [255; 64 * 64 * 4];
+    atlas[4 * 4 + 3] = 0;
+    r.set_texture(TextureId::ATLAS, 64, 64, &atlas)?;
+    let receiver = r.upload_mesh(&plant)?;
+    let caster = r.upload_mesh(&quad())?;
+    let origin = Vec3::NEG_Z * 6.;
+    f.draws.push(Draw::new(receiver, origin, Layer::Opaque));
+    let clear = capture(&mut r, &f)?;
+    f.draws.push(Draw::new(
+        caster,
+        origin + f.sky.sun_dir * 4.,
+        Layer::Opaque,
+    ));
+    let blocked = capture(&mut r, &f)?;
+    for x in 150..170 {
+        let a = pixel(&clear, x, 94)[0];
+        let b = pixel(&blocked, x, 94)[0];
+        assert!(a < 10 && b > 190, "x={x} clear={a} blocked={b}");
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
 fn stepped_caster_contacts_receiver_and_projects_away_from_light() -> Result<()> {
     let (mut r, mut f) = fixture()?;
     f.settings.debug_channel = 1;

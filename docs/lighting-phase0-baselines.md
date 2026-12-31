@@ -76,3 +76,20 @@ filtered samples, blending on and fixed light (3, 0, 1) normalized. The clear
 receiver must stay black as the camera backs away along +Z. The test also
 runs direct draws and checks shadows off. Run `cargo xtask graphics integration`
 to include the stepped contact, cutout, offscreen caster and save/reload checks.
+
+The [Overworld flight](shaders/shadow-flight.jpg) shows checkpoints 0, 2 and 5.
+Rows: original shadow factor, corrected factor, cascade index and corrected
+beauty. At default settings on seed 12345 the camera starts at feet (0, 85, 0),
+yaw 0°, pitch −30°, then flies forward for 60 simulation ticks. The replay
+advances from noon and freezes at day fraction 0.7 before movement. Watch the
+tree crowns pass from blue to green: the broad false shading on open ground
+is gone while the narrow shadows still extend from their bases. Fine cutout
+edges still vary with distance. Repeat with channels 0, 1 and 2 in separate
+output directories:
+
+```sh
+timeout 240s devenv shell --profile graphics -- cargo run --locked -p craftination -- \
+  --skip-present --defaults --data-dir "$(mktemp -d)" --validation --no-audio \
+  --auto-world normal --seed 12345 --replay tests/replays/shadow-flight.json \
+  --replay-output screenshots/flight-factor --debug-shader 1
+```
