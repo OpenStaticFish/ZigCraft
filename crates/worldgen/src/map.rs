@@ -96,6 +96,10 @@ fn multiply(color: [u8; 3], factor: f32) -> [u8; 3] {
     color.map(|v| (f32::from(v) * factor) as u8)
 }
 
+fn tint(color: [u8; 3], ink: [u8; 3], amount: f32) -> [u8; 3] {
+    std::array::from_fn(|i| crate::overworld::lerp(color[i] as f32, ink[i] as f32, amount) as u8)
+}
+
 fn style(view: MapView, pixels: &[Pixel], i: usize) -> [u8; 3] {
     let w = view.width as usize;
     let p = pixels[i];
@@ -107,30 +111,37 @@ fn style(view: MapView, pixels: &[Pixel], i: usize) -> [u8; 3] {
         return if left.water && right.water && up.water && down.water {
             p.color
         } else {
-            multiply(p.color, 0.76)
+            // A light tidal rim inside the water, not on top of the beach.
+            tint(p.color, [150, 230, 219], 0.55)
         };
     }
-    let gradient = 1. / (view.scale * 2.).max(0.25);
+    // Low northwest light. Blend elevation into a warm stone band, then
+    // cool summits; maintain the biome hue even on steep slopes.
+    let rise = ((p.height - 76) as f32 / 72.).clamp(0., 1.);
+    let summit = ((p.height - 148) as f32 / 54.).clamp(0., 1.);
+    let land = tint(p.color, [202, 167, 112], 0.44 * rise);
+    let land = tint(land, [236, 242, 244], 0.82 * summit);
+    let gradient = 1. / (view.scale * 1.4).max(1.);
     let dx = (right.height - left.height) as f32 * gradient;
     let dz = (down.height - up.height) as f32 * gradient;
     let light = (dx * 0.557 + 0.743 + dz * 0.371) / (dx * dx + dz * dz + 1.).sqrt();
-    let color = multiply(p.color, (0.72 + light * 0.42).clamp(0.66, 1.20));
+    let color = multiply(land, (1. + (light - 0.743) * 0.48).clamp(0.62, 1.16));
+    if left.water || right.water || up.water || down.water {
+        return multiply(color, 0.76);
+    }
     let step = match view.scale {
-        v if v <= 2. => 8,
-        v if v <= 8. => 16,
-        v if v <= 32. => 32,
-        _ => 64,
+        v if v <= 0.5 => 4,
+        v if v <= 1.5 => 8,
+        v if v <= 4. => 16,
+        v if v <= 10. => 32,
+        _ => return color,
     };
     let contour = p.height.div_euclid(step);
     if left.height.div_euclid(step) != contour || up.height.div_euclid(step) != contour {
-        multiply(
-            color,
-            if p.height.rem_euclid(step * 4) == 0 {
-                0.68
-            } else {
-                0.82
-            },
-        )
+        let major = [left, up]
+            .iter()
+            .any(|other| other.height.div_euclid(step * 4) != contour.div_euclid(4));
+        multiply(color, if major { 0.74 } else { 0.87 })
     } else {
         color
     }
@@ -172,7 +183,21 @@ pub fn render(
                 let (height, water, rgb) = if let Some((height, b)) =
                     representative(x, z, view.scale * step as f32, &overlay)
                 {
-                    (i32::from(height), b == B::WATER, live_color(b))
+                    // A resident surface stores the waterline, not the bed.
+                    // Match depth tint across the residency boundary; the
+                    // snapshot still decides whether water is present.
+                    let water = b == B::WATER;
+                    let color = if water {
+                        let sample = generator.map_sample(x as f32, z as f32, r);
+                        if sample.water != MapWater::None && sample.sea_level == i32::from(height) {
+                            sample_color(sample)
+                        } else {
+                            live_color(b)
+                        }
+                    } else {
+                        live_color(b)
+                    };
+                    (i32::from(height), water, color)
                 } else {
                     let s = generator.map_sample(x as f32, z as f32, r);
                     (s.terrain_height, s.water != MapWater::None, sample_color(s))
@@ -217,20 +242,27 @@ pub fn render(
     for row in retry {
         render_rows(row, &mut pixels[row * cols..(row + band) * cols])?;
     }
+    let samples = MapView {
+        width: cols as u32,
+        height: rows as u32,
+        scale: view.scale * step as f32,
+        ..view
+    };
     let mut rgba = Vec::with_capacity(w * h * 4);
     for y in 0..h {
         if cancelled() {
             return None;
         }
-        for x in 0..w {
-            let i = x / step + y / step * cols;
-            let color = if step == 1 {
-                style(view, &pixels, i)
-            } else {
-                pixels[i].color
-            };
-            rgba.extend_from_slice(&color);
-            rgba.push(255);
+        if !y.is_multiple_of(step) {
+            rgba.extend_from_within(rgba.len() - w * 4..);
+            continue;
+        }
+        for x in (0..w).step_by(step) {
+            let color = style(samples, &pixels, x / step + y / step * cols);
+            for _ in 0..step.min(w - x) {
+                rgba.extend_from_slice(&color);
+                rgba.push(255);
+            }
         }
     }
     Some(rgba)
@@ -239,24 +271,22 @@ pub fn render(
 fn sample_color(s: MapSample) -> [f32; 3] {
     use Biome::*;
     if s.water == MapWater::None {
-        let elevation = ((s.terrain_height - s.sea_level) as f32 / 128.).clamp(0., 1.);
-        let shade = crate::overworld::lerp(0.92, 1.14, elevation);
-        return biome_color(s.biome).map(|v| v * shade);
+        return biome_color(s.biome);
     }
     if matches!(s.biome, FrozenOcean | FrozenRiver) {
         return [0.64, 0.82, 0.90];
     }
     let t = ((s.sea_level - s.terrain_height) as f32 / 48.).clamp(0., 1.);
     let shallow = match s.biome {
-        WarmOcean | Tropical => [0.08, 0.58, 0.78],
-        ColdOcean => [0.08, 0.38, 0.65],
-        _ if s.water == MapWater::Inland => [0.12, 0.48, 0.72],
-        _ => [0.08, 0.43, 0.76],
+        WarmOcean | Tropical => [0.22, 0.73, 0.78],
+        ColdOcean => [0.23, 0.53, 0.71],
+        _ if s.water == MapWater::Inland => [0.18, 0.53, 0.74],
+        _ => [0.21, 0.63, 0.76],
     };
     let deep = if matches!(s.biome, WarmOcean | Tropical) {
-        [0.03, 0.30, 0.58]
+        [0.07, 0.36, 0.56]
     } else {
-        [0.025, 0.16, 0.43]
+        [0.08, 0.24, 0.44]
     };
     std::array::from_fn(|i| crate::overworld::lerp(shallow[i], deep[i], t))
 }
@@ -278,24 +308,24 @@ fn biome_color(id: Biome) -> [f32; 3] {
         Biome::Badlands => [0.76, 0.34, 0.16],
         Biome::SnowTundra => [0.78, 0.88, 0.92],
         Biome::SnowyMountains => [0.90, 0.94, 0.98],
-        Biome::Mountains => [0.47, 0.38, 0.27],
-        Biome::Meadow => [0.40, 0.67, 0.28],
-        Biome::Grove => [0.20, 0.36, 0.22],
+        Biome::Mountains => [0.64, 0.58, 0.46],
+        Biome::Meadow => [0.66, 0.79, 0.47],
+        Biome::Grove => [0.26, 0.46, 0.32],
         Biome::SnowySlopes => [0.84, 0.90, 0.95],
         Biome::JaggedPeaks => [0.55, 0.55, 0.52],
         Biome::FrozenPeaks => [0.72, 0.87, 0.96],
         Biome::StonyPeaks => [0.58, 0.53, 0.42],
-        Biome::Foothills => [0.40, 0.56, 0.26],
-        Biome::Plains => [0.38, 0.68, 0.25],
-        Biome::DryPlains => [0.64, 0.62, 0.31],
-        Biome::Forest => [0.13, 0.43, 0.17],
-        Biome::BirchForest => [0.20, 0.55, 0.16],
-        Biome::DarkForest => [0.08, 0.26, 0.10],
-        Biome::FlowerForest => [0.28, 0.62, 0.20],
-        Biome::Jungle => [0.08, 0.50, 0.18],
-        Biome::BambooJungle => [0.12, 0.58, 0.10],
-        Biome::SparseJungle => [0.16, 0.54, 0.16],
-        Biome::Taiga => [0.18, 0.38, 0.31],
+        Biome::Foothills => [0.52, 0.64, 0.37],
+        Biome::Plains => [0.64, 0.75, 0.41],
+        Biome::DryPlains => [0.82, 0.72, 0.39],
+        Biome::Forest => [0.21, 0.46, 0.32],
+        Biome::BirchForest => [0.36, 0.58, 0.33],
+        Biome::DarkForest => [0.14, 0.33, 0.27],
+        Biome::FlowerForest => [0.38, 0.62, 0.35],
+        Biome::Jungle => [0.12, 0.50, 0.35],
+        Biome::BambooJungle => [0.23, 0.56, 0.31],
+        Biome::SparseJungle => [0.30, 0.54, 0.28],
+        Biome::Taiga => [0.21, 0.42, 0.36],
         Biome::SnowyTaiga => [0.50, 0.64, 0.58],
         Biome::OldGrowthTaiga => [0.12, 0.32, 0.22],
         Biome::Savanna => [0.68, 0.66, 0.28],
@@ -310,8 +340,12 @@ fn biome_color(id: Biome) -> [f32; 3] {
 }
 fn live_color(id: B) -> [f32; 3] {
     match id {
-        B::GRASS | B::TALL_GRASS | B::VINE | B::FLOWER_RED | B::FLOWER_YELLOW => [0.34, 0.66, 0.23],
-        B::LEAVES | B::JUNGLE_LEAVES | B::ACACIA_LEAVES | B::BIRCH_LEAVES => [0.11, 0.43, 0.13],
+        B::GRASS | B::TALL_GRASS | B::VINE | B::FLOWER_RED | B::FLOWER_YELLOW => {
+            biome_color(Biome::Plains)
+        }
+        B::LEAVES | B::JUNGLE_LEAVES | B::ACACIA_LEAVES | B::BIRCH_LEAVES => {
+            biome_color(Biome::Forest)
+        }
         B::SPRUCE_LEAVES => [0.15, 0.34, 0.27],
         B::MANGROVE_LEAVES => [0.13, 0.34, 0.18],
         B::WOOD
@@ -321,7 +355,7 @@ fn live_color(id: B) -> [f32; 3] {
         | B::BIRCH_LOG
         | B::SPRUCE_LOG
         | B::MUSHROOM_STEM => [0.38, 0.27, 0.15],
-        B::WATER | B::SEAGRASS | B::TALL_SEAGRASS | B::KELP | B::SEAWEED => [0.08, 0.43, 0.76],
+        B::WATER | B::SEAGRASS | B::TALL_SEAGRASS | B::KELP | B::SEAWEED => [0.21, 0.60, 0.72],
         B::SAND => [0.90, 0.78, 0.48],
         B::RED_SAND => [0.76, 0.34, 0.16],
         B::STONE | B::COBBLESTONE | B::MOSSY_COBBLESTONE | B::GRAVEL => [0.48, 0.49, 0.47],

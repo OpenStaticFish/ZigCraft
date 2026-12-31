@@ -13,30 +13,51 @@ fn direction(positive: bool, negative: bool) -> f32 {
     f32::from(u8::from(positive)) - f32::from(u8::from(negative))
 }
 
-/// All gesture distances are framebuffer pixels. Convert the same square
-/// to egui points once, before projecting any of the map layers.
+/// Keep Wave 1's gesture distances in framebuffer pixels. `side` is the
+/// reference length for zoom, independent of the rectangular crop.
+#[derive(Debug, Clone, Copy)]
 pub(super) struct Viewport {
     center: Vec2,
-    side: f32,
+    pub(super) side: f32,
+    pub(super) scale: f32,
+}
+
+impl Default for Viewport {
+    fn default() -> Self {
+        Self {
+            center: Vec2::new(512., 512. + atlas::STRIP),
+            side: 1024.,
+            scale: 1.,
+        }
+    }
 }
 
 impl Viewport {
-    pub(super) fn new([w, h]: [u32; 2]) -> Self {
+    pub(super) fn new([w, h]: [u32; 2], scale: f32) -> Self {
         Self {
             center: Vec2::new(w as f32, h as f32) * 0.5,
-            side: (w.min(h) as f32 * SCREEN_FRACTION).max(1.),
+            side: (w.min(h) as f32 * SCREEN_FRACTION)
+                .max(w.max(h) as f32 * 0.25)
+                .max(1.),
+            scale,
         }
     }
 
-    pub(super) fn square(&self, scale: f32) -> Rect {
-        Rect::from_center_size(
-            pos2(self.center.x, self.center.y) / scale,
-            egui::Vec2::splat(self.side / scale),
-        )
+    pub(super) fn terrain(self) -> Rect {
+        let center = pos2(self.center.x, self.center.y) / self.scale;
+        let size = vec2(center.x, center.y - atlas::STRIP).max(vec2(0.5, 0.5)) * 2.;
+        Rect::from_center_size(center, size)
+    }
+
+    pub(super) fn span(self, zoom: f32) -> DVec2 {
+        let size = self.terrain().size();
+        Vec2::new(size.x, size.y).as_dvec2()
+            * (f64::from(self.scale) * f64::from(MAP_UNITS * zoom) / f64::from(self.side))
     }
 
     fn contains(&self, pointer: Vec2) -> bool {
-        (pointer - self.center).abs().max_element() <= self.side * 0.5
+        self.terrain()
+            .contains(pos2(pointer.x, pointer.y) / self.scale)
     }
 
     fn offset(&self, pointer: Vec2) -> DVec2 {
@@ -45,6 +66,10 @@ impl Viewport {
 }
 
 impl Map {
+    pub(crate) fn resize(&mut self, extent: [u32; 2], scale: f32) {
+        self.viewport = Viewport::new(extent, scale);
+    }
+
     pub(crate) fn seed_navigation(&mut self, inputs: &InputFrame, bindings: &Bindings) {
         self.navigation_down.clear();
         self.navigation_down.extend(
@@ -68,6 +93,7 @@ impl Map {
     }
 
     pub fn interrupt(&mut self) {
+        self.pressed = None;
         self.navigation_down.clear();
         self.stop_motion();
     }
@@ -100,6 +126,8 @@ impl Map {
         true
     }
 
+    /// Return true only for a completed Close click. The interface owns
+    /// the transition, including consuming held controls and cancelling work.
     pub fn input(
         &mut self,
         inputs: &InputFrame,
@@ -107,16 +135,17 @@ impl Map {
         eye: Vec3,
         extent: [u32; 2],
         dt: f32,
-    ) {
+    ) -> bool {
         if inputs.interrupted() {
             self.interrupt();
             self.pointer = None;
             if !inputs.focused || inputs.minimized {
-                return;
+                return false;
             }
         }
         let dt = dt.clamp(0., 0.1);
-        let viewport = Viewport::new(extent);
+        self.resize(extent, self.viewport.scale);
+        let viewport = self.viewport;
         let scale = inputs.pointer_scale();
         if scale != self.pointer_scale || extent != self.pointer_extent {
             let rebase = |p: Vec2| {
@@ -128,10 +157,10 @@ impl Map {
             };
             self.pointer = self.pointer.map(rebase);
             if let Some(last) = self.drag {
-                // The square follows the shorter framebuffer axis, but the
+                // The zoom unit follows the shorter framebuffer axis, but the
                 // pointer scales independently on each axis. Keep the same
                 // world point under it before processing any new motion.
-                let previous = Viewport::new(self.pointer_extent);
+                let previous = Viewport::new(self.pointer_extent, viewport.scale);
                 let next = rebase(last);
                 let shift = previous.offset(last) - viewport.offset(next);
                 self.center = bounded(self.center + shift * f64::from(self.zoom));
@@ -170,7 +199,7 @@ impl Map {
                 _ => continue,
             }
             // Apply the coordinates carried by the release itself, even if
-            // there was no intervening motion event or we left the square.
+            // there was no intervening motion event or we left the terrain.
             if let Some(last) = self.drag {
                 self.drag = Some(pointer);
                 let delta = (last - pointer) * (self.zoom * MAP_UNITS / viewport.side);
@@ -206,7 +235,45 @@ impl Map {
                 // Snapshotting held state also sees later presses in this
                 // poll. Their own edge re-arms only that physical control.
                 self.suppressed.retain(|key| *key != button);
-                if down && bindings.buttons(Action::MapCenter).any(|key| key == button) {
+                let mut center =
+                    down && bindings.buttons(Action::MapCenter).any(|key| key == button);
+                if button == ButtonId::Mouse(1) && self.drag.is_none() {
+                    let hit = atlas::Control::hit(
+                        viewport.terrain().width(),
+                        pos2(pointer.x, pointer.y) / viewport.scale,
+                    );
+                    if down && hit.is_some() {
+                        self.pressed = hit;
+                        continue;
+                    }
+                    if !down && let Some(pressed) = self.pressed.take() {
+                        if hit != Some(pressed) {
+                            continue;
+                        }
+                        match pressed {
+                            atlas::Control::Close => return true,
+                            atlas::Control::Center => center = true,
+                            atlas::Control::In | atlas::Control::Out => {
+                                let factor = if pressed == atlas::Control::In {
+                                    0.5
+                                } else {
+                                    2.
+                                };
+                                let target = (self.target_zoom * factor)
+                                    .clamp(min_zoom(self.center), MAX_ZOOM);
+                                self.interrupt();
+                                self.suppress_navigation(inputs, bindings);
+                                self.target_zoom = target;
+                                taps.fill(0.);
+                                fresh.clear();
+                                travel = Vec2::ZERO;
+                                direct = false;
+                                continue;
+                            }
+                        }
+                    }
+                }
+                if center {
                     self.interrupt();
                     self.target_center = bounded(Vec2::new(eye.x, eye.z).as_dvec2());
                     taps.fill(0.);
@@ -296,7 +363,7 @@ impl Map {
                 if self.drag.is_none() {
                     self.last_motion_ns = None;
                 }
-                return;
+                return false;
             }
             // Legacy replays don't carry device timestamps.
             // Empty polls between motion samples are common on fast displays.
@@ -311,7 +378,7 @@ impl Map {
             } else if self.drag_idle >= HOLD_SECONDS {
                 self.velocity = Vec2::ZERO;
             }
-            return;
+            return false;
         } else if keyboard != Vec3::ZERO {
             if self.keyboard == Vec3::ZERO || keyboard.dot(self.keyboard) <= 0. {
                 self.stop_motion();
@@ -343,6 +410,7 @@ impl Map {
             approach(self.center.y, self.target_center.y, step, tolerance),
         );
         self.zoom = self.zoom.max(min_zoom(self.center));
+        false
     }
 }
 
@@ -411,7 +479,7 @@ mod tests {
         f.button(ButtonId::Mouse(1), true);
         f.finish_window_poll(logical, (1600, 900));
         tick(&mut map, &f);
-        let world = map.unproject(Viewport::new([1600, 900]).square(1.), pos2(925., 512.5));
+        let world = map.unproject(map.viewport.terrain(), pos2(925., 512.5));
 
         f.begin_window_poll();
         f.push_timed(InputEvent::Pointer(grab), 10_000_000);
@@ -419,7 +487,7 @@ mod tests {
         // The new scale becomes known only after both events were queued.
         f.finish_window_poll(logical, (1920, 900));
         tick(&mut map, &f);
-        let projected = map.project(Viewport::new([1920, 900]).square(1.), world);
+        let projected = map.project(map.viewport.terrain(), world);
         assert!(projected.distance(pos2(1110., 512.5)) < 0.001);
         assert!(map.drag.is_none());
         assert_eq!(map.velocity, Vec2::ZERO);
@@ -441,14 +509,15 @@ mod tests {
                 };
                 let start = [1280, 720];
                 let grab = pos2(720., 390.);
-                let world = map.unproject(Viewport::new(start).square(1.), grab);
+                map.resize(start, 1.);
+                let world = map.unproject(map.viewport.terrain(), grab);
                 f.push(InputEvent::Pointer(Vec2::new(grab.x, grab.y)));
                 f.button(ButtonId::Mouse(1), true);
                 f.push(InputEvent::Pointer(Vec2::new(740., 410.)));
                 tick(&mut map, &mut f, start);
                 f.set_pointer_scale(scale);
                 let check = |map: &Map, f: &InputFrame| {
-                    let projected = map.project(Viewport::new(extent).square(1.), world);
+                    let projected = map.project(map.viewport.terrain(), world);
                     assert!(projected.distance(pos2(f.pointer.x, f.pointer.y)) < 0.001);
                 };
                 if continued {
@@ -490,7 +559,7 @@ mod tests {
         f.push(InputEvent::Pointer(Vec2::new(660., 360.)));
         tick(&mut map, &f);
         assert_eq!(map.drag, Some(f.pointer));
-        let expected = -20. * MAP_UNITS * map.zoom / Viewport::new([1280, 720]).side;
+        let expected = -20. * MAP_UNITS * map.zoom / map.viewport.side;
         assert!((map.center.x - f64::from(expected)).abs() < 0.001);
     }
 
@@ -615,6 +684,7 @@ mod tests {
                     map.input(&f, &Bindings::default(), Vec3::ZERO, [1280, 720], 0.05);
                     f.begin();
                 }
+                map.resize([1280, 720], 1.);
                 let before = map.view();
                 f.button(ButtonId::Key(second), true);
                 map.input(&f, &Bindings::default(), Vec3::ZERO, [1280, 720], 0.05);
@@ -729,7 +799,7 @@ mod tests {
             map.input(&f, &Bindings::default(), Vec3::ZERO, [1280, 720], 0.05);
             let view = map.view();
             let first = view.world_point(0., 0.);
-            let last = view.world_point(1023., 1023.);
+            let last = view.world_point(view.width as f32 - 1., view.height as f32 - 1.);
             assert!(first[0] < x && last[0] > x);
             assert!(first[1] < -x && last[1] > -x);
         }
@@ -738,7 +808,7 @@ mod tests {
     #[test]
     fn close_zoom_keeps_subpixel_anchor_far_from_origin() {
         let extent = [3840, 2160];
-        let square = Viewport::new(extent).square(2.);
+        let terrain = Viewport::new(extent, 2.).terrain();
         let pixel = Vec2::new(2520., 780.);
         let point = pos2(pixel.x, pixel.y) / 2.;
         for x in [-1_048_576., 1_048_576.] {
@@ -747,14 +817,15 @@ mod tests {
                 ..Default::default()
             };
             map.open(Vec3::new(x, 0., -x));
-            let anchor = map.unproject(square, point);
+            map.resize(extent, 2.);
+            let anchor = map.unproject(terrain, point);
             let mut f = InputFrame::default();
             for _ in 0..24 {
                 f.begin();
                 f.push(InputEvent::Pointer(pixel));
                 f.push(InputEvent::Scroll(Vec2::new(0., 0.025)));
                 map.input(&f, &Bindings::default(), Vec3::ZERO, extent, 1. / 144.);
-                assert!(map.project(square, anchor).distance(point) * 2. < 1.);
+                assert!(map.project(terrain, anchor).distance(point) * 2. < 1.);
             }
             assert!(map.zoom < 0.052);
         }
@@ -882,11 +953,11 @@ mod tests {
         f.push(InputEvent::Pointer(Vec2::new(640., 360.)));
         f.button(ButtonId::Mouse(1), true);
         f.push(InputEvent::Pointer(Vec2::new(720., 360.)));
-        f.pointer.x = 140.;
+        f.pointer.x = -140.;
         f.button(ButtonId::Mouse(1), false);
         f.push(InputEvent::Pointer(Vec2::new(640., 360.)));
         tick(&mut map, &mut f);
-        assert!((map.center.x - 500. * 1024. / 655.2).abs() < 0.001);
+        assert!((map.center.x - 780. * 1024. / 655.2).abs() < 0.001);
         assert!(map.velocity.x > 0.);
         let release = map.view();
         f.button(ButtonId::Mouse(1), true);
@@ -902,16 +973,15 @@ mod tests {
     #[test]
     fn fractional_wheel_anchors_at_event_time_across_dpi_and_aspect_ratios() {
         for (extent, scale) in [([1280, 720], 1.), ([1170, 1755], 1.5), ([3840, 2160], 2.)] {
-            let square = Viewport::new(extent).square(scale);
-            let point = square.min + square.size() * vec2(0.27, 0.81);
+            let terrain = Viewport::new(extent, scale).terrain();
+            let point = terrain.min + terrain.size() * vec2(0.27, 0.81);
             let pixel = Vec2::new(point.x, point.y) * scale;
             let mut map = Map::default();
             map.open(Vec3::new(-3456., 0., -852.));
             map.velocity = Vec2::new(100., -300.);
             map.target_zoom = 2.;
-            let [x, z] = map
-                .view()
-                .world_point(0.27 * SIZE as f32, 0.81 * SIZE as f32);
+            map.resize(extent, scale);
+            let anchor = map.unproject(terrain, point);
             let mut f = InputFrame::default();
             for _ in 0..32 {
                 f.begin();
@@ -919,8 +989,7 @@ mod tests {
                 f.push(InputEvent::Scroll(Vec2::new(0., 0.025)));
                 f.push(InputEvent::Pointer(Vec2::ZERO));
                 map.input(&f, &Bindings::default(), Vec3::ZERO, extent, 1. / 20.);
-                let [u, v] = map.view().map_point(x, z);
-                let projected = square.min + vec2(u, v) * (square.width() / SIZE as f32);
+                let projected = map.project(terrain, anchor);
                 assert!(projected.distance(point) * scale < 1.);
                 assert_eq!(map.velocity, Vec2::ZERO);
             }
