@@ -188,10 +188,29 @@ impl Map {
             self.suppress_navigation(inputs, bindings);
         }
         let held = |action| {
-            let active = bindings.buttons(action).any(|key| {
-                (inputs.held(key) || taps.contains(&key)) && !self.suppressed.contains(&key)
-            });
-            f32::from(u8::from(active))
+            bindings
+                .buttons(action)
+                .any(|key| inputs.held(key) && !self.suppressed.contains(&key))
+        };
+        let axis = |positive, negative| {
+            let (plus, minus) = (held(positive), held(negative));
+            if plus || minus {
+                return f32::from(u8::from(plus)) - f32::from(u8::from(minus));
+            }
+            // A completed tap only fills an idle axis. If both directions
+            // were tapped, the most recent non-repeat press wins.
+            taps.iter()
+                .rev()
+                .find_map(|button| {
+                    if bindings.buttons(positive).any(|key| key == *button) {
+                        Some(1.)
+                    } else if bindings.buttons(negative).any(|key| key == *button) {
+                        Some(-1.)
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or(0.)
         };
         let stick = if self.suppress_pan_stick {
             Vec2::ZERO
@@ -199,12 +218,12 @@ impl Map {
             inputs.left_stick
         };
         let pan = (Vec2::new(
-            held(Action::MoveRight) - held(Action::MoveLeft),
-            held(Action::MoveForward) - held(Action::MoveBackward),
+            axis(Action::MoveRight, Action::MoveLeft),
+            axis(Action::MoveForward, Action::MoveBackward),
         ) + stick)
             .clamp_length_max(1.)
             * Vec2::new(1., -1.);
-        let rate = held(Action::MapZoomIn) - held(Action::MapZoomOut);
+        let rate = axis(Action::MapZoomIn, Action::MapZoomOut);
         let keyboard = pan.extend(rate);
         if keyboard == Vec3::ZERO {
             self.keyboard = Vec3::ZERO;
@@ -265,6 +284,30 @@ impl Map {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn completed_tap_does_not_mask_a_later_reversal() {
+        for (first, second) in [(100, 97), (61, 45)] {
+            for split in [false, true] {
+                let mut map = Map::default();
+                let mut f = InputFrame::default();
+                f.button(ButtonId::Key(first), true);
+                f.button(ButtonId::Key(first), false);
+                if split {
+                    map.input(&f, &Bindings::default(), Vec3::ZERO, [1280, 720], 0.05);
+                    f.begin();
+                }
+                let before = map.view();
+                f.button(ButtonId::Key(second), true);
+                map.input(&f, &Bindings::default(), Vec3::ZERO, [1280, 720], 0.05);
+                if second == 97 {
+                    assert!(map.view().center_x < before.center_x);
+                } else {
+                    assert!(map.view().scale > before.scale);
+                }
+            }
+        }
+    }
 
     #[test]
     fn timed_uncapped_release_uses_device_interval_not_poll_duration() {

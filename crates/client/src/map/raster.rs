@@ -157,20 +157,33 @@ impl Rasters {
         camera: Display,
         renderer: &mut Renderer<B>,
     ) -> Result<()> {
-        if let Some(image) = incoming
-            && self.active == Some((image.request, image.view))
-        {
-            self.received = true;
-            self.install(image, camera, renderer)?;
-        }
+        let incoming = incoming.filter(|image| self.active == Some((image.request, image.view)));
+        self.received |= incoming.is_some();
+        // Select against this frame's camera before overwriting either
+        // deferred slot. A newer, worse footprint can wait behind the winner.
         for index in 0..self.deferred.len() {
-            if self.deferred[index]
-                .as_ref()
-                .is_some_and(|image| camera.coverage(image.view) > 0.)
-                && let Some(image) = self.deferred[index].take()
+            let Some(waiting) = self.deferred[index].as_ref() else {
+                continue;
+            };
+            let area = camera.coverage(waiting.view);
+            if area == 0. {
+                continue;
+            }
+            if let Some(next) = &incoming
+                && usize::from(next.view.width == PREVIEW_SIZE) == index
+                && camera.coverage(next.view) >= area
+                && !(next.pass == MapPass::Coarse
+                    && waiting.pass == MapPass::Full
+                    && next.view == waiting.view)
             {
+                continue;
+            }
+            if let Some(image) = self.deferred[index].take() {
                 self.install(image, camera, renderer)?;
             }
+        }
+        if let Some(image) = incoming {
+            self.install(image, camera, renderer)?;
         }
         Ok(())
     }
@@ -393,6 +406,36 @@ mod tests {
         fn cancel(&mut self) {
             self.active = None;
         }
+    }
+
+    #[test]
+    fn better_waiting_detail_wins_when_another_result_arrives() -> Result<()> {
+        let mut renderer = Renderer::new(Recorder::default());
+        let mut map = Map::default();
+        let initial = map.view();
+        map.rasters.detail = Some((initial, MapPass::Full));
+        let mut worker = Delayed::default();
+        map.target_center = DVec2::X * 800.;
+        map.update(&mut worker, &mut renderer)?;
+        let middle = worker.active.unwrap();
+        worker.incoming = Some(image(worker.id, middle, MapPass::Full));
+        map.center.x = 100.;
+        map.target_center.x = 2400.;
+        // Finish the first detail, then the wide preview for the new target.
+        map.update(&mut worker, &mut renderer)?;
+        assert_eq!(map.rasters.detail, Some((initial, MapPass::Full)));
+        worker.incoming = Some(image(worker.id, worker.active.unwrap(), MapPass::Full));
+        map.update(&mut worker, &mut renderer)?;
+        let destination = worker.active.unwrap();
+        assert_eq!(destination.width, SIZE);
+        map.center.x = 700.;
+        worker.incoming = Some(image(worker.id, destination, MapPass::Full));
+        map.update(&mut worker, &mut renderer)?;
+        assert_eq!(map.rasters.detail, Some((middle, MapPass::Full)));
+        map.center = map.target_center;
+        map.update(&mut worker, &mut renderer)?;
+        assert!(map.ready());
+        Ok(())
     }
 
     #[test]
