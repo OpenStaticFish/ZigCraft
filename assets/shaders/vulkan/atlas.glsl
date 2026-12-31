@@ -11,10 +11,7 @@ AtlasUV atlasUV(int id, vec2 coord) {
     return AtlasUV(vec2(id % 16, id / 16), fract(coord), dFdx(coord), dFdy(coord));
 }
 
-// zc_meshing::LEAF_TILE tags world foliage above the 8-bit atlas index.
-bool leafTile(int id) {
-    return (id & 0xff00) == 0x100;
-}
+#include "leaf.glsl"
 
 AtlasUV cutoutUV(int id, vec2 coord) {
     return atlasUV(leafTile(id) ? id & 255 : id, coord);

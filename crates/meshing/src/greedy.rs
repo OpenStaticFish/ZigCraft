@@ -117,6 +117,7 @@ impl Slice {
             // advances a different fraction of a tile, so front and rear
             // holes don't coincide. Sixteenths wrap exactly across chunk
             // and section boundaries, even in the packed half-float UVs.
+            // Keep terrain_vertex.glsl's normal-map gradients in sync.
             let y0 = self.origin[1] as f32;
             points.map(|[x, y, z]| {
                 let y = y - y0;

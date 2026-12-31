@@ -27,6 +27,12 @@ Default, birch, acacia, jungle and mangrove, from top to bottom.
 
 ![Five other foliage materials against sky, bark and earth](foliage-species.jpg)
 
+Custom packs can override each species. If a leaf image fails to decode,
+the loader tries the remaining names in the pack before using the default
+leaves. For OpenGL normal maps, red follows increasing U at constant V;
+green points up the image. The terrain and camera-depth passes use the
+same axes, including where the projection mirrors on an opposite face.
+
 ## Shadows and grazing angles
 
 ![Shadow diagnostic and a grazing view of the canopy](foliage-shadows.jpg)
@@ -82,7 +88,7 @@ several rows of trees through the fog.
 | Feet and pitch | Median GPU ms, before → after | p95 GPU ms, before → after |
 | --- | --- | --- |
 | −440, 75, 968; −6° | 2.835 → 2.865 | 2.947 → 2.952 |
-| −440, 80, 963; −13° | 3.467 → 3.461 | 3.522 → 3.489 |
+| −440, 80, 963; −13° | 3.467 → 3.461 | 3.522 → 3.493 |
 
 These local timings include the whole frame. The extra mask samples
 use existing mip levels; they do not require a second draw or a new

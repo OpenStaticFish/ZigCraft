@@ -181,6 +181,102 @@ fn minified_leaf_mask_ignores_subpixel_pinholes_but_keeps_canopy_gaps() -> Resul
 
 #[test]
 #[ignore = "requires Vulkan and validation layers"]
+fn leaf_normal_maps_follow_the_fold_on_top_and_mirrored_side_faces() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.debug_channel = 7; // Direct sunlight only.
+    f.settings.pbr = true;
+    f.settings.pbr_quality = 2;
+    f.sky.sun_intensity = 4.;
+    for (normal, packed, up) in [
+        (Vec3::Y, 0x7fff_0000, Vec3::NEG_Z),
+        (Vec3::NEG_Z, 0x7fff_7fff, Vec3::Y),
+    ] {
+        let mut vertices = quad();
+        for v in &mut vertices {
+            let [x, y, _] = v.pos;
+            v.pos = (x * up.cross(normal) + y * up).to_array();
+            v.normal = packed;
+            v.packed_meta |= 0x100 | 17;
+        }
+        let mesh = r.upload_mesh(&vertices)?;
+        f.camera.forward = -normal;
+        f.camera.up = up;
+        f.draws = vec![Draw::new(mesh, -normal * 3., Layer::Opaque)];
+        // U slopes toward -Z on top and +Y on the side. Texture up
+        // slopes toward -X on both, even though handedness reverses.
+        for (map, light) in [
+            ([218, 128, 218, 255], up),
+            ([128, 218, 218, 255], Vec3::NEG_X),
+        ] {
+            r.set_texture(TextureId::NORMAL, 16, 16, &map.repeat(256))?;
+            f.sky.sun_dir = light;
+            let lit = center(&mut r, &f)?;
+            f.sky.sun_dir = -light;
+            let dark = center(&mut r, &f)?;
+            assert!(
+                lit[0].saturating_sub(dark[0]) > 40,
+                "{normal:?} {map:?}: {lit:?} vs {dark:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn tagged_leaf_gap_passes_sunlight_and_leaves_camera_depth_open() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    let mut atlas = vec![255; 256 * 256 * 4];
+    for y in 16..24 {
+        for x in 16..32 {
+            atlas[(y * 256 + x) * 4 + 3] = 0;
+        }
+    }
+    r.set_texture(TextureId::ATLAS, 256, 256, &atlas)?;
+    let mut vertices = quad();
+    for v in &mut vertices {
+        v.packed_meta |= 0x100 | 17;
+    }
+    let receiver = r.upload_mesh(&quad())?;
+    let leaf = r.upload_mesh(&vertices)?;
+    f.draws = vec![
+        Draw::new(receiver, Vec3::NEG_Z * 4., Layer::Opaque),
+        Draw::new(leaf, Vec3::new(3., 0., -1.), Layer::Opaque),
+    ];
+    f.settings.debug_channel = 1;
+    f.settings.shadows = true;
+    f.settings.shadow_strength = 1.;
+    f.settings.shadow_resolution = 512;
+    f.sky.sun_dir = Vec3::new(1., 0., 1.).normalize();
+    let shadow = capture(&mut r, &f)?;
+    assert!(pixel(&shadow, 160, 80)[0] > 140);
+    assert!(pixel(&shadow, 160, 100)[0] < 16);
+
+    // Move the leaf into view on the right. Measure occlusion on the
+    // receiver just left of its edge, away from the horizontal cutout.
+    f.settings.shadows = false;
+    f.settings.debug_channel = 0;
+    f.sky.sun_intensity = 0.;
+    f.draws[0].model = Mat4::from_translation(Vec3::NEG_Z * 3.);
+    f.draws[1].model = Mat4::from_translation(Vec3::new(1., 0., -2.5));
+    let clear = capture(&mut r, &f)?;
+    f.settings.ssao = true;
+    f.settings.ssao_radius = 1.2;
+    f.settings.ssao_samples = 64;
+    let depth = capture(&mut r, &f)?;
+    let darkening = |row| {
+        (row..row + 8)
+            .flat_map(|y| (154..160).map(move |x| (x, y)))
+            .map(|(x, y)| pixel(&clear, x, y)[0].saturating_sub(pixel(&depth, x, y)[0]) as u32)
+            .sum::<u32>()
+    };
+    let (solid, gap) = (darkening(68), darkening(104));
+    assert!(solid > gap * 2 + 20, "{solid} vs {gap}");
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
 fn sparse_leaf_fade_keeps_the_visible_color_when_all_probes_miss() -> Result<()> {
     let (mut r, mut f) = fixture()?;
     let mut vertices = quad();
