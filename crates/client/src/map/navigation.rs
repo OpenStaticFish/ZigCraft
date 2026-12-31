@@ -38,6 +38,10 @@ impl Viewport {
     fn contains(&self, pointer: Vec2) -> bool {
         (pointer - self.center).abs().max_element() <= self.side * 0.5
     }
+
+    fn offset(&self, pointer: Vec2) -> DVec2 {
+        (pointer - self.center).as_dvec2() * (f64::from(MAP_UNITS) / f64::from(self.side))
+    }
 }
 
 impl Map {
@@ -83,8 +87,7 @@ impl Map {
             return false;
         }
         let zoom = (self.zoom * (-lines * 0.28).exp()).clamp(min_zoom(self.center), MAX_ZOOM);
-        let offset = (pointer - viewport.center).as_dvec2()
-            * (f64::from(MAP_UNITS) / f64::from(viewport.side));
+        let offset = viewport.offset(pointer);
         let anchored =
             |scale: f32| bounded(self.center + offset * (f64::from(self.zoom) - f64::from(scale)));
         let zoom = zoom.max(min_zoom(anchored(zoom)));
@@ -115,17 +118,30 @@ impl Map {
         let dt = dt.clamp(0., 0.1);
         let viewport = Viewport::new(extent);
         let scale = inputs.pointer_scale();
-        if scale != self.pointer_scale {
-            // Preserve the logical anchor even if the first poll on the
-            // new display has no motion event, or only a button release.
-            let rebase = |p: Vec2| p / self.pointer_scale * scale;
+        if scale != self.pointer_scale || extent != self.pointer_extent {
+            let rebase = |p: Vec2| {
+                if scale == self.pointer_scale {
+                    p
+                } else {
+                    p / self.pointer_scale * scale
+                }
+            };
             self.pointer = self.pointer.map(rebase);
             if let Some(last) = self.drag {
-                self.drag = Some(rebase(last));
+                // The square follows the shorter framebuffer axis, but the
+                // pointer scales independently on each axis. Keep the same
+                // world point under it before processing any new motion.
+                let previous = Viewport::new(self.pointer_extent);
+                let next = rebase(last);
+                let shift = previous.offset(last) - viewport.offset(next);
+                self.center = bounded(self.center + shift * f64::from(self.zoom));
+                self.target_center = self.center;
+                self.drag = Some(next);
                 self.velocity = Vec2::ZERO;
                 self.drag_idle = 0.;
             }
             self.pointer_scale = scale;
+            self.pointer_extent = extent;
         }
         let mut pointer = self.pointer.unwrap_or(inputs.pointer);
         self.pointer = Some(inputs.pointer);
@@ -375,6 +391,52 @@ mod tests {
                 if movement == 0. {
                     tick(&mut map, &mut f);
                     assert_eq!(map.center, before);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn off_center_drag_keeps_the_grabbed_world_point_across_viewport_changes() {
+        for (scale, extent) in [
+            (Vec2::new(1.5, 1.25), [1920, 900]),
+            (Vec2::ONE, [900, 1080]),
+            (Vec2::splat(2.), [2560, 1440]),
+        ] {
+            for continued in [false, true] {
+                let mut map = Map::default();
+                let mut f = InputFrame::default();
+                let tick = |map: &mut Map, f: &mut InputFrame, size| {
+                    map.input(f, &Bindings::default(), Vec3::ZERO, size, 0.016);
+                    f.begin();
+                };
+                let start = [1280, 720];
+                let grab = pos2(720., 390.);
+                let world = map.unproject(Viewport::new(start).square(1.), grab);
+                f.push(InputEvent::Pointer(Vec2::new(grab.x, grab.y)));
+                f.button(ButtonId::Mouse(1), true);
+                f.push(InputEvent::Pointer(Vec2::new(740., 410.)));
+                tick(&mut map, &mut f, start);
+                f.set_pointer_scale(scale);
+                let check = |map: &Map, f: &InputFrame| {
+                    let projected = map.project(Viewport::new(extent).square(1.), world);
+                    assert!(projected.distance(pos2(f.pointer.x, f.pointer.y)) < 0.001);
+                };
+                if continued {
+                    tick(&mut map, &mut f, extent);
+                    check(&map, &f);
+                    assert_eq!(map.velocity, Vec2::ZERO);
+                    f.push(InputEvent::Pointer(f.pointer + Vec2::new(12., -8.)));
+                    tick(&mut map, &mut f, extent);
+                    check(&map, &f);
+                }
+                f.button(ButtonId::Mouse(1), false);
+                tick(&mut map, &mut f, extent);
+                check(&map, &f);
+                if !continued {
+                    assert_eq!(map.velocity, Vec2::ZERO);
+                    tick(&mut map, &mut f, extent);
+                    check(&map, &f);
                 }
             }
         }

@@ -58,6 +58,7 @@ pub struct Map {
     last_motion_ns: Option<u64>,
     pointer: Option<Vec2>,
     pointer_scale: Vec2,
+    pointer_extent: [u32; 2],
     rasters: raster::Rasters,
 }
 
@@ -78,6 +79,7 @@ impl Default for Map {
             last_motion_ns: None,
             pointer: None,
             pointer_scale: Vec2::ONE,
+            pointer_extent: [0; 2],
             rasters: raster::Rasters::default(),
         }
     }
