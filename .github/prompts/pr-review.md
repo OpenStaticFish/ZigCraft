@@ -57,7 +57,12 @@ If linked issues are found:
 Then provide 2-3 sentences summarizing the PR purpose, scope, and overall quality.
 
 ## 🔴 Critical Issues (Must Fix - Blocks Merge)
-**IMPORTANT:** Check previous reviews first. If critical issues were reported before, verify if they're fixed. If fixed, say "✅ All previously reported critical issues have been resolved."
+Check previous reviews first. In both blocking sections, put each resolved
+issue on one line starting `✅ **[FIXED]** `. When there are no unresolved
+findings, write only `None identified.` and any such fixed lines. Reserve
+`[CRITICAL]` and `[HIGH]` exclusively for unresolved finding headers in
+the corresponding section. Start each header at column one, exactly as
+shown below. Count those headers in the JSON; never repeat the tags elsewhere.
 
 Only report NEW critical issues that could cause crashes, security vulnerabilities, data loss, or major bugs.
 

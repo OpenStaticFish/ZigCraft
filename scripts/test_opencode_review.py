@@ -45,7 +45,12 @@ case "$*" in
   *collaborators*) echo '{"permission":"write"}' ;;
   *'pulls?'*) jq -s . "$FIX/pr" ;;
   *pulls/7) cat "$FIX/pr" ;;
-  *git/ref/pull/7/merge*) echo "${MERGE_REF:-$CANDIDATE}" ;;
+  *git/ref/pull/7/merge*)
+    if [[ ${DELAY:-} && ! -f "$FIX/retried" ]]; then
+      touch "$FIX/retried"
+      exit 1
+    fi
+    echo "${MERGE_REF:-$CANDIDATE}" ;;
   *git/commits/*) jq '{parents:[.base,.head]} | .parents[0].sha = (env.PARENT // .parents[0].sha)' "$FIX/pr" ;;
   *compare/*) echo 'diff --git a/a b/a' ;;
   *per_page*) echo '[]' ;;
@@ -75,14 +80,16 @@ class Review(unittest.TestCase):
                           event="pull_request", path=".github/workflows/dco.yml",
                           actor=self.pr["user"], head_repository=self.pr["head"]["repo"]),
                           inputs=dict(pr_number="7", head_sha=HEAD))
-        for name, text in (("gh", GH), ("opencode-ci", '#!/bin/bash\ncat "$FIX/result"\n')):
+        for name, text in (("gh", GH), ("sleep", "#!/bin/bash\nexit 0\n"),
+                           ("opencode-ci", '#!/bin/bash\ncat "$FIX/result"\n')):
             path = self.root / name
             path.write_text(text)
             path.chmod(0o755)
         headings = ("Summary", "Review Metadata", "Critical Issues", "High Priority Issues",
                     "Medium Priority Issues", "Low Priority Suggestions", "SOLID Principles Score",
                     "Final Assessment")
-        prose = "".join(f"## {title}\nReview prose\n" for title in headings)
+        prose = "".join(f"## {title}\nNone identified.\n" for title in headings)
+        prose = prose.replace("None identified.", "Review prose", 1)
         self.result = f"{prose}Review complete: {HEAD}\n```json\n{json.dumps(VERDICT)}\n```\n"
 
     def invoke(self, *args, ok=True, **env):
@@ -122,9 +129,27 @@ class Review(unittest.TestCase):
                             original.replace("```json", "Extra\n```json"),
                             original.replace("```json", f"Review complete: {HEAD}\n```json")):
             self.assertNotIn("state=success", self.invoke(ok=False))
-        self.result = original.replace('"critical_issues": 0', '"critical_issues": 1')
+        self.result = original.replace('"critical_issues": 0', '"critical_issues": 1').replace(
+            "Critical Issues\nNone identified.", "Critical Issues\n**[CRITICAL]** data loss")
         self.assertIn("context=ai-merge-gate -f state=failure", self.invoke(ok=False))
         self.assertFalse((self.root / "output").exists())
+
+    def test_contradictory_blockers(self):
+        original = self.result
+        for section, tag in (("High Priority Issues", "HIGH"), ("Critical Issues", "CRITICAL")):
+            self.result = original.replace(f"{section}\nNone identified.", f"{section}\n**[{tag}]** bug")
+            self.assertNotIn("state=success", self.invoke(ok=False))
+            self.assertFalse((self.root / "comment").exists())
+            self.assertFalse((self.root / "output").exists())
+        self.result = original.replace("None identified.", "✅ **[FIXED]** Previous issue: bug", 1)
+        self.invoke()
+
+    def test_delayed_merge_ref(self):
+        log = self.invoke("pending", DELAY="yes")
+        self.assertEqual(log.count("git/ref/pull/7/merge"), 2)
+        self.assertIn(f"candidate={CANDIDATE}", (self.root / "output").read_text())
+        stale = self.invoke("pending", PARENT="f" * 40, ok=False)
+        self.assertEqual(stale.count("git/ref/pull/7/merge"), 5)
 
     def test_eligibility_and_dispatch(self):
         self.assertIn("state=pending", self.invoke("pending", GITHUB_EVENT_NAME="workflow_dispatch"))

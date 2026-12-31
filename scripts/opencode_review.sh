@@ -75,9 +75,9 @@ check_target() {
 check_base() { jq -e --arg base "$base" '.base.sha == $base' "$tmp/pr" >/dev/null; }
 check_candidate() {
     local sha
-    sha=$(gh api "$repo/git/ref/pull/$number/merge" --jq .object.sha)
+    sha=$(gh api "$repo/git/ref/pull/$number/merge" --jq .object.sha) || return 1
     if [[ ${1:-} == bind ]]; then CANDIDATE=$sha; fi
-    [[ $sha =~ ^[a-f0-9]{40}$ && $sha == "$CANDIDATE" ]]
+    [[ $sha =~ ^[a-f0-9]{40}$ && $sha == "$CANDIDATE" ]] || return 1
     gh api "$repo/git/commits/$sha" |
         jq -e --arg base "$base" --arg head "$head" '[.parents[].sha] == [$base, $head]' >/dev/null
 }
@@ -87,7 +87,14 @@ if [[ ${1:-} == pending ]]; then
     # Clear any legacy passing head status. GitHub prefers a test-merge
     # status and falls back to the head if the merge ref is regenerated.
     status ai-merge-gate pending 'Review required on current test merge'
-    check_candidate bind
+    # GitHub may still be preparing the test merge after a push.
+    for delay in 2 4 8 16 0; do
+        if check_candidate bind; then break; fi
+        (( delay > 0 )) || exit 1
+        sleep "$delay"
+        check_target
+        check_base
+    done
 else
     check_candidate
 fi
