@@ -237,6 +237,125 @@ fn catalog_import_preserves_extensions_and_uses_directory_identity() {
 }
 
 #[test]
+fn legacy_extensions_named_like_the_envelope_survive_rewrites() {
+    for (value, plugin_revision) in [
+        (serde_json::json!("custom"), serde_json::json!(3)),
+        (
+            serde_json::json!({"seed": 7, "map": true}),
+            serde_json::Value::Null,
+        ),
+        (
+            serde_json::json!({"seed": 7, "generator_index": 0, "overworld_revision": "plugin-schema"}),
+            serde_json::json!("plugin-schema"),
+        ),
+        (
+            serde_json::json!({"seed": 7, "generator_index": 0, "overworld_revision": 4}),
+            serde_json::json!(4),
+        ),
+    ] {
+        let dir = tempdir().unwrap();
+        let original = serde_json::json!({"seed": 42, "generator_index": 0, "craftination_v2": value, "overworld_revision": plugin_revision});
+        fs::write(dir.path().join("level.dat"), original.to_string()).unwrap();
+        let level = Level::read(dir.path()).unwrap();
+        assert_eq!(level.extra["craftination_v2"], value);
+        SaveWorker::open(dir.path(), level)
+            .unwrap()
+            .save_metadata()
+            .unwrap();
+        let saved = Level::read(dir.path()).unwrap();
+        assert_eq!(saved.seed, 42);
+        assert_eq!(saved.overworld_revision, zc_voxel::OverworldRevision::V3);
+        assert_eq!(saved.extra["craftination_v2"], value);
+        assert_eq!(saved.extra["overworld_revision"], plugin_revision);
+    }
+}
+
+#[test]
+fn original_overworld_keeps_its_full_extension_budget() {
+    let dir = tempdir().unwrap();
+    let file = dir.path().join("level.dat");
+    let requested = Level::new("old", 42, GeneratorId::Overworld);
+    fs::write(
+        &file,
+        r#"{"name":"old","seed":42,"generator_id":"normal","extension":"PAD"}"#,
+    )
+    .unwrap();
+    SaveWorker::open(dir.path(), requested.clone())
+        .unwrap()
+        .save_metadata()
+        .unwrap();
+    let original = fs::read_to_string(&file).unwrap();
+    assert!(!original.contains("overworld_revision"));
+    let padding = "x".repeat(4096 - original.len() + 3);
+    fs::write(&file, original.replace("PAD", &padding)).unwrap();
+    SaveWorker::open(dir.path(), requested)
+        .unwrap()
+        .save_metadata()
+        .unwrap();
+    let level = Level::read(dir.path()).unwrap();
+    assert_eq!(level.extra["extension"], padding);
+    assert_eq!(level.overworld_revision, zc_voxel::OverworldRevision::V3);
+}
+
+#[test]
+fn new_overworld_fails_the_pre_revision_writer_metadata_check() {
+    // The previous Level::load requires this field before SaveWorker::open
+    // can check identity or create regions. Other fields were optional.
+    #[derive(serde::Deserialize)]
+    struct PreviousMetadata {
+        seed: u64,
+    }
+    let old = br#"{"seed":42,"generator_index":0}"#;
+    assert_eq!(
+        serde_json::from_slice::<PreviousMetadata>(old)
+            .unwrap()
+            .seed,
+        42
+    );
+    let root = tempdir().unwrap();
+    let catalog = Catalog::new(root.path());
+    let entry = catalog.create("new", 42, GeneratorId::Overworld).unwrap();
+    catalog.rename(&entry.dir, "renamed").unwrap();
+    let bytes = fs::read(entry.dir.join("level.dat")).unwrap();
+    assert!(serde_json::from_slice::<PreviousMetadata>(&bytes).is_err());
+    let level = Level::read(&entry.dir).unwrap();
+    assert_eq!(level.name, "renamed");
+    assert_eq!(level.seed, 42);
+    assert_eq!(level.generator, GeneratorId::Overworld);
+    assert_eq!(level.overworld_revision, zc_voxel::OverworldRevision::V4);
+}
+
+#[test]
+fn malformed_overworld_revisions_cannot_open_a_writer() {
+    let root = tempdir().unwrap();
+    let file = root.path().join("level.dat");
+    for text in [
+        r#"{"craftination_v2":{"seed":42,"generator_index":0}}"#,
+        r#"{"craftination_v2":{"seed":42,"generator_index":0,"overworld_revision":null}}"#,
+        r#"{"craftination_v2":{"seed":42,"generator_index":0,"overworld_revision":3}}"#,
+        r#"{"craftination_v2":{"seed":42,"generator_index":0,"overworld_revision":"plugin-schema"}}"#,
+        r#"{"craftination_v2":{"seed":42,"generator_index":0,"overworld_revision":4},"seed":42}"#,
+    ] {
+        fs::write(&file, text).unwrap();
+        assert!(
+            SaveWorker::open(root.path(), Level::new("test", 42, GeneratorId::Overworld)).is_err(),
+            "{text}"
+        );
+        assert_eq!(fs::read_to_string(&file).unwrap(), text);
+    }
+}
+
+#[test]
+fn future_overworld_revision_is_not_reinterpreted_as_legacy() {
+    let dir = tempdir().unwrap();
+    let file = dir.path().join("level.dat");
+    let future = br#"{"craftination_v2":{"seed":42,"generator_id":"zigcraft:overworld","overworld_revision":5}}"#;
+    fs::write(&file, future).unwrap();
+    assert!(matches!(Level::read(dir.path()), Err(Error::Metadata(_))));
+    assert_eq!(fs::read(file).unwrap(), future);
+}
+
+#[test]
 fn mismatched_or_malformed_world_metadata_stays_untouched() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("level.dat");

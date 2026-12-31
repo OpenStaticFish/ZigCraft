@@ -98,11 +98,23 @@ impl Play {
 fn find_spawn(world: &World, x: i32, z: i32) -> Vec3 {
     // Prefer the recorded point and the nearest gently sloping patch. Use the
     // loaded surface so existing structures and edits cannot bury a player.
+    let check_ground =
+        world.generator().overworld_revision() == Some(zc_voxel::OverworldRevision::V4);
     let surface = |x: i32, z: i32| {
-        world
-            .surface(x, z)
-            .filter(|(block, _)| block.def().is_solid && !block.def().is_fluid)
-            .map(|(_, h)| i32::from(h))
+        let (mut block, height) = world.surface(x, z)?;
+        let mut y = i32::from(height);
+        // Map surfaces include tall grass. Look through short non-colliding
+        // cover, but never through water or a player-built solid surface.
+        if check_ground {
+            for _ in 0..2 {
+                if block.def().is_solid || block.def().is_fluid {
+                    break;
+                }
+                y -= 1;
+                block = world.resident_block(BlockPos::new(x, y, z))?;
+            }
+        }
+        (block.def().is_solid && !block.def().is_fluid).then_some(y)
     };
     for r in 0i32..=12 {
         for dz in -r..=r {
@@ -131,4 +143,25 @@ fn find_spawn(world: &World, x: i32, z: i32) -> Vec3 {
         |(_, y)| i32::from(y),
     );
     Vec3::new(x as f32, (height.max(64) + 16) as f32, z as f32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normal_spawn_sees_ground_through_grass_but_avoids_water() {
+        let mut world = World::new(WorldConfig {
+            seed: 42,
+            workers: 1,
+            ..Default::default()
+        })
+        .unwrap();
+        world.load_square(ChunkPos::new(0, 0), 1).unwrap();
+        world.set_block(8, 69, 8, BlockId::TALL_GRASS).unwrap();
+        assert_eq!(find_spawn(&world, 8, 8), Vec3::new(8., 84., 8.));
+        world.set_block(8, 69, 8, BlockId::WATER).unwrap();
+        let spawn = find_spawn(&world, 8, 8);
+        assert_ne!((spawn.x, spawn.z), (8., 8.));
+    }
 }

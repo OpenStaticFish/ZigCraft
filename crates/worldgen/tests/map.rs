@@ -2,7 +2,92 @@
 use std::fmt::Write;
 use zc_voxel::BlockId;
 use zc_worldgen::map::{MapPass, MapView, render};
-use zc_worldgen::{Generator, GeneratorId, MapWater};
+use zc_worldgen::{Generator, GeneratorId, MapWater, OverworldRevision::V3};
+
+#[test]
+fn inland_channel_crosses_the_negative_region_boundary() {
+    use zc_voxel::ChunkPos;
+    let generator = Generator::new(GeneratorId::Overworld, 42);
+    let z = -924;
+    // A contiguous row of water across x=-1024, eight blocks on each side.
+    for start in [-1032, -1024] {
+        let pos = ChunkPos::from_world(start, z);
+        let chunk = generator.generate(pos);
+        for x in start..start + 8 {
+            let sample = generator.map_sample(x as f32, z as f32, 0);
+            assert_eq!(sample.water, MapWater::Inland);
+            assert!(sample.river_mask > 0.9);
+            let local_x = x.rem_euclid(16) as usize;
+            let local_z = z.rem_euclid(16) as usize;
+            assert_eq!(chunk.block(local_x, 64, local_z), BlockId::WATER, "{x}");
+            assert_eq!(
+                i32::from(chunk.heightmap[local_z * 16 + local_x]),
+                sample.terrain_height
+            );
+        }
+    }
+}
+
+#[test]
+fn normal_map_tracks_both_sides_of_the_shore_and_negative_seams() {
+    use zc_voxel::{CHUNK_AREA, ChunkPos};
+    let mut wet = 0;
+    let mut count = 0;
+    let mut coarse_error = 0;
+    let mut coarse_water_errors = 0;
+    for seed in zc_worldgen::report::REPRESENTATIVE_SEEDS {
+        let generator = Generator::with_options(
+            GeneratorId::Overworld,
+            seed,
+            zc_worldgen::GeneratorOptions {
+                caves: false,
+                decorations: false,
+                ..Default::default()
+            },
+        );
+        for (cx, cz) in [
+            (-1, -1),
+            (0, -1),
+            (-1, 0),
+            (0, 0),
+            (-12, 7),
+            (8, -13),
+            (15, 15),
+            (-65, -1),
+            (-64, -1),
+        ] {
+            let pos = ChunkPos::new(cx, cz);
+            let chunk = generator.generate(pos);
+            let (ox, oz) = pos.origin();
+            for (i, &height) in chunk.heightmap.iter().enumerate() {
+                let x = (ox + (i % 16) as i32) as f32;
+                let z = (oz + (i / 16) as i32) as f32;
+                let water = height < 64;
+                if water {
+                    assert!(matches!(
+                        chunk.blocks[64 * CHUNK_AREA + i],
+                        BlockId::WATER | BlockId::ICE
+                    ));
+                    wet += 1;
+                }
+                let sample = generator.map_sample(x, z, 0);
+                assert_eq!(sample.terrain_height, i32::from(height), "{seed} {x} {z}");
+                assert_eq!(sample.water != MapWater::None, water);
+                let coarse = generator.map_sample(x, z, 4);
+                coarse_error += (coarse.terrain_height - i32::from(height)).abs();
+                coarse_water_errors += i32::from((coarse.water != MapWater::None) != water);
+                count += 1;
+            }
+        }
+    }
+    assert!(wet > 0 && wet < count);
+    // Preview drops high octaves; bound aggregate drift, not individual banks.
+    assert!(coarse_error <= count * 5, "{coarse_error} over {count}");
+    assert!(
+        coarse_water_errors * 10 <= count,
+        "{coarse_water_errors} over {count}"
+    );
+}
 
 #[test]
 fn reduced_map_and_column_fields() {
@@ -10,7 +95,7 @@ fn reduced_map_and_column_fields() {
     let mut repaired = 0;
     for (i, id) in GeneratorId::ALL.into_iter().enumerate() {
         for seed in [42, 1337, 12345, 0, u64::MAX] {
-            let generator = Generator::new(id, seed);
+            let generator = Generator::with_revision(id, seed, Default::default(), V3);
             for (x, z) in [
                 (0., 0.),
                 (-1.25, -1.5),
@@ -198,7 +283,7 @@ fn map_pixels_match_original_live_terrain_shading_and_water() {
             [0x4f0a3935, 0xabacca5f, 0xfa35ff28],
         ),
     ] {
-        let g = Generator::new(id, seed);
+        let g = Generator::with_revision(id, seed, Default::default(), V3);
         let pixels = |v, p| crc32fast::hash(&render(&g, v, p, overlay, || false).unwrap());
         assert_eq!(pixels(first, MapPass::Full), 0xcd770bb5);
         assert_eq!(

@@ -14,6 +14,8 @@ use zc_voxel::{BlockId, BlockPos, ChunkPos};
 #[serde(deny_unknown_fields)]
 struct Recording {
     steps: Vec<Step>,
+    #[serde(default)]
+    show_hand: bool,
 }
 
 #[derive(Default, Deserialize)]
@@ -78,6 +80,7 @@ pub fn run<B: Backend>(
         if let Some(point) = step.feet {
             ensure!(point.is_finite(), "nonfinite replay position");
             play.game.player.teleport(point);
+            play.game.release_input();
             play.settle()?;
             scene.reset_history = true;
         }
@@ -158,7 +161,7 @@ pub fn run<B: Backend>(
                 "step {index} expected day fraction {expected}, got {time}"
             );
         }
-        let mut frame = scene.frame(renderer, play, materials, &settings, false)?;
+        let mut frame = scene.frame(renderer, play, materials, &settings, recording.show_hand)?;
         frame.capture = step.capture.is_some();
         let rendered = renderer.render(&frame)?;
         if let Some(gpu) = &rendered.stats.gpu {

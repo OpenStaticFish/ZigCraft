@@ -1,0 +1,9 @@
+{
+  "steps": [
+    { "ticks": 0, "capture": "spawn.png" },
+    { "feet": [8, 104, 8], "angles": [-90, -22], "ticks": 0, "capture": "start.png" },
+    { "ticks": 180, "input": { "controls": { "movement": [0, 1] } }, "capture": "mid.png" },
+    { "ticks": 180, "input": { "controls": { "movement": [0, 1] } }, "capture": "end.png" },
+    { "feet": [8, 158, 8], "angles": [-90, -89.9], "ticks": 0, "capture": "above.png" }
+  ]
+}

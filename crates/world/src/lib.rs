@@ -227,10 +227,16 @@ impl World {
                 SaveWorker::open(dir, Level::new(&config.name, config.seed, config.generator))
             })
             .transpose()?;
-        let generator = Arc::new(Generator::with_options(
+        // Only the level loaded under the writer lock knows whether this is
+        // a pre-revision save. Pool, map and direct queries share its generator.
+        let generator = Arc::new(Generator::with_revision(
             config.generator,
             config.seed,
             config.options,
+            store
+                .as_ref()
+                .map(|s| s.level().overworld_revision)
+                .unwrap_or_default(),
         ));
         let pool = Pool::new(
             config.workers,
