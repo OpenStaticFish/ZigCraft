@@ -57,6 +57,24 @@ fn time_rect(start: Vec2, index: usize) -> Rect {
     )
 }
 
+fn preview_rect(screen: Rect, pointer: Vec2, target: Option<Rect>) -> Rect {
+    let pointer = pos2(pointer.x, pointer.y);
+    // Leave the entire destination visible, even at its far left edge.
+    let right = target.map_or(pointer.x, |r| r.right());
+    let left = target.map_or(pointer.x, |r| r.left());
+    let x = if right + 54. <= screen.right() {
+        (pointer.x + 42.).max(right + 30.)
+    } else {
+        (pointer.x - 42.).min(left - 30.)
+    };
+    let y = if pointer.y < screen.top() + 64. {
+        pointer.y + 38.
+    } else {
+        pointer.y - 38.
+    };
+    Rect::from_center_size(screen.shrink(24.).clamp(pos2(x, y)), vec2(48., 48.))
+}
+
 fn hit(size: Vec2, p: Vec2) -> Option<Target> {
     let start = origin(size);
     (0..SLOTS)
@@ -90,9 +108,8 @@ impl Backpack {
         }
     }
 
-    fn navigate(&mut self, button: ButtonId, selected: usize) {
+    fn navigate(&mut self, button: ButtonId, target: Target) {
         use ButtonId::{Key, Pad};
-        let target = self.focus.or(self.hover).unwrap_or(Target::Slot(selected));
         let (i, columns) = match target {
             Target::Slot(i) => (i, HOTBAR),
             Target::Time(i) => (i, TIMES.len()),
@@ -177,22 +194,24 @@ impl Backpack {
                 InputEvent::Pointer(_) => self.focus = None,
                 InputEvent::Button {
                     button,
+                    pointer,
                     down: true,
                     repeat: false,
                     ..
                 } if self.pressed.is_none() => {
+                    // The final hover can be several motion events past this edge.
+                    let target = self
+                        .focus
+                        .or_else(|| hit(size, *pointer / scale))
+                        .unwrap_or(Target::Slot(inv.selected()));
                     if bindings.buttons(Action::UiConfirm).any(|b| b == *button) {
-                        let target = self
-                            .focus
-                            .or(self.hover)
-                            .unwrap_or(Target::Slot(inv.selected()));
                         self.focus = Some(target);
                         match target {
                             Target::Slot(i) => self.activate(inv, i),
                             Target::Time(i) => time = Some(TIMES[i].0),
                         }
                     } else {
-                        self.navigate(*button, inv.selected());
+                        self.navigate(*button, target);
                     }
                 }
                 _ => {}
@@ -290,6 +309,9 @@ impl Backpack {
         }
         let prompt = match (source, target) {
             (Some(_), Some(Target::Time(_))) => "Time control  ·  Drop on a slot instead".into(),
+            (Some(from), Some(Target::Slot(i))) if from == i && self.carried.is_none() => {
+                "Release to pick up  ·  Drag to another slot to swap".into()
+            }
             (Some(from), Some(Target::Slot(i))) if from == i => {
                 "Return to this slot to cancel".into()
             }
@@ -320,19 +342,10 @@ impl Backpack {
         if let Some(i) = source
             && self.focus.is_none()
         {
-            let pointer = pos2(self.pointer.x, self.pointer.y);
-            let offset = vec2(
-                if pointer.x > screen.right() - 68. {
-                    -42.
-                } else {
-                    42.
-                },
-                if pointer.y < 64. { 38. } else { -38. },
-            );
             slots::carried(
                 &painter,
                 materials,
-                Rect::from_center_size(pointer + offset, vec2(48., 48.)),
+                preview_rect(screen, self.pointer, focus.map(|i| slot_rect(start, i))),
                 inv.slots()[i],
             );
         }
@@ -349,6 +362,46 @@ mod tests {
         input.button(ButtonId::Mouse(1), true);
         input.button(ButtonId::Mouse(1), false);
         bag.input(&input, inv, [1350, 810], 1.5, &Bindings::default())
+    }
+
+    #[test]
+    fn confirm_uses_pointer_at_press_not_later_motion_in_the_same_poll() {
+        let mut bag = Backpack::default();
+        let mut inv = Inventory::default();
+        inv.remove(1, 7);
+        inv.remove(2, 23);
+        let mut expected = *inv.slots();
+        let slot = |i| location(origin(Vec2::new(900., 540.)), i) + Vec2::splat(20.);
+        click(&mut bag, &mut inv, slot(0));
+        let mut input = InputFrame::default();
+        input.push(InputEvent::Pointer(slot(1) * 1.5));
+        input.button(ButtonId::Key(13), true);
+        input.push(InputEvent::Pointer(slot(2) * 1.5));
+        bag.input(&input, &mut inv, [1350, 810], 1.5, &Bindings::default());
+        expected.swap(0, 1);
+        assert_eq!(*inv.slots(), expected);
+        assert_eq!(bag.source(), Some(0));
+        assert_eq!(bag.focus, None);
+        assert_eq!(bag.hover, Some(Target::Slot(2)));
+    }
+
+    #[test]
+    fn carried_preview_clears_every_slot_corner_at_minimum_size() {
+        let screen = Rect::from_min_size(pos2(0., 0.), vec2(760., 490.));
+        let start = origin(Vec2::new(screen.width(), screen.height()));
+        for i in 0..SLOTS {
+            let target = slot_rect(start, i);
+            for p in [
+                target.min,
+                target.right_top(),
+                target.max,
+                target.left_bottom(),
+            ] {
+                let preview = preview_rect(screen, Vec2::new(p.x, p.y), Some(target));
+                assert!(screen.contains_rect(preview));
+                assert!(!preview.intersects(target.expand(3.)));
+            }
+        }
     }
 
     #[test]

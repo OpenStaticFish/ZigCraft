@@ -10,24 +10,58 @@
   { "screen": "inventory", "pointer": [524, 282], "capture": "grid" },
   { "pointer": [410, 473], "mouse_down": 1 },
   { "pointer": [467, 473], "mouse_up": 1 },
-  { "held": 2, "stacks": [[0, 2, 64], [1, 1, 64]] },
+  {
+    "held": 2,
+    "stacks": [
+      [0, 2, 64],
+      [1, 1, 64]
+    ]
+  },
   { "click": [410, 473] },
   { "pointer": [467, 473], "capture": "drop" },
   { "click": [467, 473] },
-  { "held": 1, "stacks": [[0, 1, 64], [1, 2, 64]], "key": 109 },
+  {
+    "held": 1,
+    "stacks": [
+      [0, 1, 64],
+      [1, 2, 64]
+    ],
+    "key": 109
+  },
   { "screen": "map", "key": 109 },
   { "screen": "inventory", "capture": "returned" },
   { "click": [524, 473] },
-  { "held": 3, "stacks": [[0, 1, 64], [2, 3, 64]], "focus": false },
+  {
+    "held": 3,
+    "stacks": [
+      [0, 1, 64],
+      [2, 3, 64]
+    ],
+    "focus": false
+  },
   { "focus": true },
   { "click": [467, 473] },
-  { "held": 2, "stacks": [[1, 2, 64], [2, 3, 64]], "focus": false },
+  {
+    "held": 2,
+    "stacks": [
+      [1, 2, 64],
+      [2, 3, 64]
+    ],
+    "focus": false
+  },
   { "focus": true },
   { "pointer": [410, 473], "mouse_down": 1 },
   { "focus": false },
   { "focus": true },
   { "pointer": [467, 473], "mouse_up": 1 },
-  { "stacks": [[0, 1, 64], [1, 2, 64], [2, 3, 64]], "click": [830, 534] },
+  {
+    "stacks": [
+      [0, 1, 64],
+      [1, 2, 64],
+      [2, 3, 64]
+    ],
+    "click": [830, 534]
+  },
   { "hour": 0, "key": 105 },
   { "screen": "playing", "held": 2, "wait": 3, "capture": "dark" },
   { "key": 105 },
