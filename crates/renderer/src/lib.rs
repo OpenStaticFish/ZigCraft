@@ -440,6 +440,7 @@ fn globals(
         ],
         lpv_params: [flag(s.lpv), s.lpv_intensity, cell, grid],
         lpv_origin: lpv_origin.extend(0.).to_array(),
+        horizon_color: sky.horizon_color.extend(1.).to_array(),
         sky_color: sky.sky_color.extend(1. - sky.overcast).to_array(),
         // Projection column Z holds the negated NDC jitter. Undo it in
         // camera space and rotate back to the unjittered world ray.

@@ -127,6 +127,9 @@ impl Vulkan {
     pub fn supports_sample_shading(&self) -> bool {
         self.gpu.sample_shading
     }
+    pub fn dry_cloud_sample_mask(&self) -> u8 {
+        self.gpu.cloud_samples
+    }
     pub fn effective_samples(&self) -> Option<u32> {
         self.targets.as_ref().map(|t| t.key.samples.as_raw())
     }

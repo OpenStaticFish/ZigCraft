@@ -3,6 +3,21 @@ use Binding::Buffer as B;
 use std::collections::HashMap;
 use zc_render_api::UiVertex;
 
+#[repr(C, align(16))]
+#[derive(Clone, Copy, Default, bytemuck::Pod, bytemuck::Zeroable)]
+struct CloudResolve {
+    index: u32,
+    fog_end: f32,
+    padding: [f32; 2],
+    inverse_view_projection: zc_render_api::Matrix,
+}
+
+const _: () = {
+    assert!(size_of::<CloudResolve>() == 80);
+    assert!(std::mem::offset_of!(CloudResolve, fog_end) == 4);
+    assert!(std::mem::offset_of!(CloudResolve, inverse_view_projection) == 16);
+};
+
 impl Recording<'_> {
     /// All four cascades address one instance array with separate push
     /// constants. Opaque terrain and entities likewise share a
@@ -212,9 +227,30 @@ impl Recording<'_> {
         } else {
             &t.front
         };
+        let scene = &self.commands.scene;
+        let mut push = CloudResolve::default();
+        let split = t.water.as_ref().filter(|_| {
+            pass == Pass::Cloud
+                && self.commands.passes.contains(&Pass::Water)
+                && scene.params[2] > 0.5
+                && scene.fog_color[3] > 0.
+        });
+        let (rear, depth) = if let Some(water) = split {
+            push.fog_end = scene.fog_color[3];
+            push.inverse_view_projection = Mat4::from_cols_array_2d(&scene.view_proj)
+                .inverse()
+                .to_cols_array_2d();
+            (&water.behind, &water.water_depth)
+        } else {
+            (layer, layer)
+        };
         let p = self.bind(
             Program::CloudComposite,
-            &[self.sampled(layer, Sampler::Nearest)],
+            &[
+                self.sampled(layer, Sampler::Nearest),
+                self.sampled(rear, Sampler::Nearest),
+                self.sampled(depth, Sampler::Nearest),
+            ],
         )?;
         let count = if self.gpu.sample_shading {
             1
@@ -222,7 +258,8 @@ impl Recording<'_> {
             layer.samples.as_raw()
         };
         for sample in 0..count {
-            p.push(self.cmd, &sample);
+            push.index = sample;
+            p.push(self.cmd, &push);
             // SAFETY: Fullscreen vertex shader uses only gl_VertexIndex.
             // Use gl_SampleID, or a draw per sample on devices without it.
             unsafe { self.gpu.raw.cmd_draw(self.cmd, 3, 1, 0, 0) };

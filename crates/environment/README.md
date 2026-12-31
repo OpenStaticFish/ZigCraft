@@ -48,10 +48,14 @@ the cloud ray. Its horizontal stream fade scales cloud opacity before
 conversion to optical thickness. Nearby surfaces still block rear clouds.
 The nearest water depth at each coverage sample separates two optical-thickness
 accumulators, composited before and after water. Both retain scene MSAA
-coverage and use thickness-weighted color within each layer. Without sample
+coverage and use thickness-weighted color within each layer. As water
+fades, the front resolve shifts overlapping cloud colors toward their
+combined thickness ratio while preserving both opacities. Fully faded
+water gives the same result as a dry view. Without sample
 shading, enabling clouds and water together selects one scene sample so
 both depths are evaluated at the same position. With water disabled,
-masked instances address each dry depth sample on these devices. The
+masked instances reconstruct cloud depth and the ray at Vulkan standard
+2× or 4× sample positions. Unknown layouts use one sample. The
 sampled attachment limits apply only with clouds enabled; otherwise
 the scene uses attachment-only MSAA limits. Dry views need only one
 accumulator. Water depth and the rear accumulator are allocated on first
@@ -72,7 +76,8 @@ forward scattering in `atmosphere.glsl` and the same jittered volumetric
 integration in `sky_volume.glsl`. Under TAA, the surface determines the
 fade weight, but the atmosphere uses the unjittered sky ray and terrain
 velocity fades to zero with the surface. At and below the horizon they
-converge on the snapshot's linear horizon RGB. The star filter expands
+converge on the snapshot's linear horizon RGB, independent of the local
+fog color used for intermediate haze. The star filter expands
 to neighboring cells when the projected footprint crosses cell margins.
 The clear-sky fraction travels in the zenith's fourth component. In
 `sky_background.glsl`, `solarBody` is the only solid sun contribution; return zero

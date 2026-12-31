@@ -51,7 +51,7 @@ impl Program {
         match self {
             Shadow => &[(1, TEX), (5, SSBO)],
             Sky => &[(0, UBO), (2, UBO), (3, TEX)],
-            CloudComposite => &[(0, TEX)],
+            CloudComposite => &[(0, TEX), (1, TEX), (2, TEX)],
             Geometry => &[(0, UBO), (1, TEX), (5, SSBO), (6, TEX)],
             Outline | WaterDepth => &[(0, UBO), (5, SSBO)],
             CloudDry => &[(0, UBO), (2, TEX), (5, SSBO)],

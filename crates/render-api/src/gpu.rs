@@ -41,6 +41,8 @@ pub struct Globals {
     pub sky_color: [f32; 4],
     /// XYZ: world-space correction per clip W. W: moon intensity, negative if sky is off.
     pub sky_ray_offset: [f32; 4],
+    /// Sky background at the horizon, independent of local haze.
+    pub horizon_color: [f32; 4],
 }
 
 #[repr(C, align(16))]
@@ -80,7 +82,8 @@ const _: () = {
     assert!(offset_of!(Vertex, uv) == 20);
     assert!(offset_of!(Vertex, packed_meta) == 24);
     assert!(offset_of!(Vertex, blocklight) == 28);
-    assert!(size_of::<Globals>() == 384);
+    assert!(size_of::<Globals>() == 400);
+    assert!(offset_of!(Globals, horizon_color) == 384);
     assert!(offset_of!(Globals, sky_ray_offset) == 368);
     assert!(offset_of!(Globals, sky_color) == 352);
     assert!(offset_of!(Globals, water_projection) == 192);

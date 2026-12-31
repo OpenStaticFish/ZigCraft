@@ -950,7 +950,7 @@ fn sky_matches_elevated_terrain_and_water_at_the_stream_edge() -> Result<()> {
     f.sky.sun_dir = Vec3::new(0.35, 0.16, -1.).normalize();
     f.sky.sky_color = Vec3::new(0.05, 0.08, 0.35);
     f.sky.horizon_color = Vec3::new(0.8, 0.28, 0.09);
-    f.sky.fog_color = f.sky.horizon_color;
+    f.sky.fog_color = Vec3::new(0.02, 0.45, 0.7);
     let mesh = r.upload_mesh(&quad())?;
     for (height, volumetric) in [(340., false), (8., true)] {
         f.camera.position.y = height;
@@ -1152,6 +1152,10 @@ fn sky_no_sample_shading_uses_one_depth_at_a_sloping_water_crossing() -> Result<
         colors.push(pixel(&actual, 160, 90));
     }
     assert_ne!(colors[0], colors[1]);
+    // Only use masked instances for hardware with known sample locations.
+    if r.backend().dry_cloud_sample_mask() & 4 == 0 {
+        return Ok(());
+    }
     // With water disabled the compatibility compositor must retain 4x.
     // Place the right edge at x=160.25: one sample, but not the center.
     f.settings.water = false;
@@ -1170,6 +1174,36 @@ fn sky_no_sample_shading_uses_one_depth_at_a_sloping_water_crossing() -> Result<
     f.draws[0].model = Mat4::from_translation(Vec3::NEG_Z * 4.);
     let full = pixel(&capture(&mut r, &f)?, 160, 90);
     assert!(empty[0] < partial[0] && partial[0] < full[0]);
+
+    // Two opposite slopes intersect inside pixel 160. Compare to a cloud
+    // clipped geometrically at the crossing, in front of the same terrain.
+    f.settings.msaa_samples = 4;
+    f.settings.fog = false;
+    let mut terrain = quad();
+    for v in &mut terrain {
+        v.pos[2] = -0.25 * v.pos[0];
+    }
+    let terrain = r.upload_mesh(&terrain)?;
+    let slope = r.upload_mesh(&cloud)?;
+    let clipped = r.upload_mesh(&quad())?;
+    let mut crossings = Vec::new();
+    for offset in [0.25, 0.5, 0.75] {
+        let origin = Vec3::new(pixel_width * offset, 0., -4.);
+        f.draws = vec![
+            Draw::new(terrain, origin, Layer::Opaque),
+            Draw::new(slope, origin, Layer::Cloud),
+        ];
+        let actual = center(&mut r, &f)?;
+        f.draws[1] = Draw::new(
+            clipped,
+            Vec3::new(1. + origin.x * 0.75, 0., -3.),
+            Layer::Cloud,
+        );
+        let expected = center(&mut r, &f)?;
+        assert_eq!(actual, expected, "crossing at {offset}");
+        crossings.push(actual);
+    }
+    assert!(crossings.windows(2).all(|pair| pair[0] != pair[1]));
     Ok(())
 }
 
@@ -1316,6 +1350,46 @@ fn sky_failed_water_split_keeps_existing_dry_clouds() -> Result<()> {
     assert_eq!(changed_pixels(&wet, &capture(&mut r, &f)?), 0);
     f.draws.pop();
     assert_eq!(changed_pixels(&dry, &capture(&mut r, &f)?), 0);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn sky_faded_water_reunites_differently_lit_cloud_layers() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.clouds = true;
+    f.settings.water = true;
+    f.settings.fog = true;
+    f.settings.reflections = false;
+    f.sky.fog_end = 6.;
+    f.sky.fog_color = Vec3::splat(0.3);
+    let id = r.upload_mesh(&quad())?;
+    let mut thin = quad();
+    for v in &mut thin {
+        v.blocklight = 0xffff_ff64;
+    }
+    let mut front = Draw::new(r.upload_mesh(&thin)?, Vec3::NEG_Z * 3., Layer::Cloud);
+    front.tint = Vec3::new(107. / 255., 1. / 200., 0.1);
+    let mut rear = Draw::new(id, Vec3::NEG_Z * 9., Layer::Cloud);
+    rear.tint.z = 3.;
+    for samples in [1, 4] {
+        f.settings.msaa_samples = samples;
+        f.draws = vec![front, rear];
+        let dry = center(&mut r, &f)?;
+        let mut colors = Vec::new();
+        for distance in [3.25, 4.75, 5.95, 7.] {
+            f.draws
+                .push(Draw::new(id, Vec3::NEG_Z * distance, Layer::Water));
+            colors.push(center(&mut r, &f)?);
+            f.draws.pop();
+        }
+        assert!(
+            colors[0][0] < colors[1][0] && colors[1][0] < dry[0],
+            "{colors:?}"
+        );
+        assert!(colors[2][0].abs_diff(dry[0]) <= 1);
+        assert_eq!(colors[3], dry);
+    }
     Ok(())
 }
 

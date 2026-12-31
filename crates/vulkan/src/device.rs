@@ -398,8 +398,13 @@ impl Device {
                         | vk::ImageUsageFlags::TRANSFER_DST,
                 )?;
             if !sample_shading {
-                // The fallback cloud resolve writes one 32-bit sample mask.
-                cloud_samples &= !vk::SampleCountFlags::TYPE_64;
+                // cloud_dry_ms reconstructs the standard 2x and 4x positions.
+                // For unknown layouts only a single depth comparison is safe.
+                let mut known = vk::SampleCountFlags::TYPE_1;
+                if limits.standard_sample_locations != 0 {
+                    known |= vk::SampleCountFlags::TYPE_2 | vk::SampleCountFlags::TYPE_4;
+                }
+                cloud_samples &= known;
             }
             let caps = Capabilities {
                 device: CStr::from_ptr(props.device_name.as_ptr())
