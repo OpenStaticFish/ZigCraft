@@ -617,12 +617,15 @@ void main() {
                                   : edgeFog(color, vFragPosWorld, fogFactor, skyRay, skyPixel);
     }
 
-    float immersion = waterPathWeight(vFragPosWorld, vViewDepth, false);
-    if (immersion > 0.0) {
-        float transmission = waterTransmission(viewDistance * immersion);
+    WaterPath path = waterPath(vFragPosWorld, vViewDepth, false);
+    if (path.entry > 0.0 && path.coverage > 0.0) {
+        // Wet samples see the whole optical path. Coverage mixes linear
+        // colors, not distances: even a short fraction can saturate at depth.
+        float transmission = waterTransmission(viewDistance * path.entry);
         float light_level = clamp(global.lighting.x + vSkyLight * global.params.w * 0.25, 0.1, 1.0);
         float edge = global.params.z > 0.5 ? streamEdge(vFragPosWorld.xz, global.fog_color.w) : 0.0;
-        color = mix(color, waterTint(transmission) * light_level, (1.0 - transmission) * (1.0 - edge));
+        float absorption = (1.0 - transmission) * (1.0 - edge);
+        color = mix(color, waterTint(transmission) * light_level, absorption * path.coverage);
     }
 
     float debugChannel = global.viewport_size.w;

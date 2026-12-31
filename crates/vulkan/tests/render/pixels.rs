@@ -1137,6 +1137,18 @@ fn water_exit_budget_preserves_local_shading_and_recovers_after_resize() -> Resu
     for i in 0..3 {
         assert!(exit[i].abs_diff(wall[i]) <= 3, "{exit:?} vs {wall:?}");
     }
+    // A missing resolve target must not reduce the scene sample count.
+    if r.capabilities().msaa_samples & 4 != 0 {
+        f.settings.clouds = false;
+        f.settings.msaa_samples = 4;
+        f.settings.resolution_scale = 1.;
+        f.settings.water = true;
+        let wet = center(&mut r, &f)?;
+        assert!(r.backend().water_exit_fallback());
+        assert_eq!(r.backend().effective_samples(), Some(4));
+        f.camera_water = [[0.; 2]; 4];
+        assert_ne!(wet, center(&mut r, &f)?);
+    }
     Ok(())
 }
 
@@ -1206,8 +1218,12 @@ fn water_msaa_oblique_exit_tracks_subpixel_coverage_over_a_dry_wall() -> Result<
     f.settings.msaa_samples = 4;
     f.settings.reflections = false;
     f.settings.clouds = false;
-    f.camera_water = [[-1., 1.]; 4];
-    let mut wall = Draw::new(r.upload_mesh(&quad())?, Vec3::NEG_Z * 6., Layer::Opaque);
+    let mut backdrop = quad();
+    for v in &mut backdrop {
+        v.pos[0] *= 8.;
+        v.pos[1] *= 8.;
+    }
+    let mut wall = Draw::new(r.upload_mesh(&backdrop)?, Vec3::NEG_Z * 6., Layer::Opaque);
     wall.tint = Vec3::new(1., 0.1, 0.05);
     let mut edge = quad();
     for v in &mut edge {
@@ -1219,25 +1235,49 @@ fn water_msaa_oblique_exit_tracks_subpixel_coverage_over_a_dry_wall() -> Result<
     let pitch = z * (f.camera.fov_y * 0.5).tan() / 90.;
     // At this distance the interface itself is nearly transparent. The
     // wall should become dry by quarters, not all at once at pixel center.
-    let mut red = Vec::new();
-    for step in -2..=10 {
-        let pos = Vec3::new(step as f32 * pitch / 8., 0., -z);
-        f.draws = vec![wall, Draw::new(edge, pos, Layer::Water)];
-        red.push(center(&mut r, &f)?[0]);
-    }
-    assert_eq!(r.backend().effective_samples(), Some(4));
-    assert!(red[12].saturating_sub(red[0]) > 30, "{red:?}");
-    assert!(
-        red.windows(2).all(|w| w[0].saturating_sub(w[1]) <= 2),
-        "{red:?}"
-    );
-    let mut levels = vec![red[0]];
-    for value in &red {
-        if value.abs_diff(*levels.last().unwrap()) > 3 {
-            levels.push(*value);
+    for distance in [6., 100.] {
+        wall.model = Mat4::from_translation(Vec3::NEG_Z * distance);
+        f.draws = vec![wall];
+        f.camera_water = [[0.; 2]; 4];
+        let dry = center(&mut r, &f)?[0];
+        f.camera_water = [[-1., 1.]; 4];
+        let wet = center(&mut r, &f)?[0];
+        assert!(dry.saturating_sub(wet) > 30, "{wet} vs {dry}");
+        let mut red = Vec::new();
+        for step in -2..=10 {
+            let pos = Vec3::new(step as f32 * pitch / 8., 0., -z);
+            f.draws = vec![wall, Draw::new(edge, pos, Layer::Water)];
+            red.push(center(&mut r, &f)?[0]);
         }
+        assert_eq!(r.backend().effective_samples(), Some(4));
+        if r.backend().water_exit_fallback() {
+            assert!(red.iter().all(|v| v.abs_diff(wet) <= 3), "{red:?}");
+            return Ok(());
+        }
+        assert!(
+            red[0].abs_diff(wet) <= 3 && red[12].abs_diff(dry) <= 3,
+            "{red:?}"
+        );
+        assert!(
+            red.windows(2).all(|w| w[0].saturating_sub(w[1]) <= 2),
+            "{red:?}"
+        );
+        // Even against a fully saturated wet reference, an exit covering
+        // most of the pixel should look closer to dry than wet. Compare a
+        // range because tone mapping follows the linear-light blend.
+        assert!(
+            red.iter()
+                .any(|&v| v > wet.midpoint(dry) && dry.saturating_sub(v) > 3),
+            "distance={distance}, wet={wet}, dry={dry}, {red:?}"
+        );
+        let mut levels = vec![red[0]];
+        for value in &red {
+            if value.abs_diff(*levels.last().unwrap()) > 3 {
+                levels.push(*value);
+            }
+        }
+        assert!(levels.len() >= 4, "{red:?}");
     }
-    assert!(levels.len() >= 4, "{red:?}");
     Ok(())
 }
 
@@ -1280,6 +1320,9 @@ fn water_channel_exit_keeps_the_sky_and_wall_dry_across_a_footprint_shift() -> R
             f.camera_water[column + 2] = [-1., 1.];
             let wet = center(&mut r, &f)?;
             assert_ne!(wet, dry, "exit face invisible at {x}");
+            if r.backend().water_exit_fallback() {
+                break;
+            }
             samples.push(wet);
             // Keep the same exit shading but remove the horizon fill or
             // move the wall through dry air. Neither may change the pixel.
@@ -1292,6 +1335,9 @@ fn water_channel_exit_keeps_the_sky_and_wall_dry_across_a_footprint_shift() -> R
                 assert_eq!(wet, center(&mut r, &f)?);
                 f.settings.fog = true;
             }
+        }
+        if r.backend().water_exit_fallback() {
+            continue;
         }
         for i in 0..3 {
             assert!(samples[0][i].abs_diff(samples[1][i]) <= 3, "{samples:?}");

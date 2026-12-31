@@ -8,16 +8,25 @@ layout(set = 0, binding = 14) uniform sampler2D uWaterExit;
 
 // The nearest outward crossing ends the connected water span, even beyond
 // the near-plane columns. Internal steps have no face along a submerged ray.
-float waterPathWeight(vec3 ray, float view_z, bool horizon) {
-    float weight = waterEntryWeight(ray, view_z, false);
-    if (weight == 0.0 || global.horizon_color.w == 0.0) return weight;
+struct WaterPath {
+    float entry;
+    float coverage;
+};
+
+WaterPath waterPath(vec3 ray, float view_z, bool horizon) {
+    WaterPath path = WaterPath(waterEntryWeight(ray, view_z, false), 1.0);
+    if (path.entry == 0.0 || global.horizon_color.w == 0.0) return path;
     vec2 hit = waterExitHit(uWaterExit, ivec2(gl_FragCoord.xy));
-    if (hit.x == 0.0) return weight;
+    if (hit.x == 0.0) return path;
     float exit_z = waterViewDepth(hit.x);
-    if (!horizon) return exit_z < view_z * 0.99999 ? weight * (1.0 - hit.y) : weight;
-    // Fill behind the distant underside before its alpha starts to fade.
-    float fade = streamEdge(ray.xz * (exit_z / view_z), STREAM_FADE_START * global.fog_color.w);
-    return weight * mix(1.0, fade, hit.y);
+    if (horizon) {
+        // Fill behind the distant underside before its alpha starts to fade.
+        float fade = streamEdge(ray.xz * (exit_z / view_z), STREAM_FADE_START * global.fog_color.w);
+        path.coverage = mix(1.0, fade, hit.y);
+    } else if (exit_z < view_z * 0.99999) {
+        path.coverage = 1.0 - hit.y;
+    }
+    return path;
 }
 
 vec2 skyHash22(vec2 p) {
@@ -81,9 +90,9 @@ vec3 skyBackground(vec3 dir, vec3 horizon, vec4 sky, float height, vec3 sun,
     if (global.water_top != global.water_bottom && global.params.z > 0.5 && global.fog_color.w > 0.0) {
         vec3 ray = dir * (global.fog_color.w / max(length(dir.xz), 0.001));
         float view_z = (global.view_proj * vec4(ray, 0.0)).w;
-        float submerged = waterPathWeight(ray, view_z, true);
+        WaterPath path = waterPath(ray, view_z, true);
         float light_level = clamp(global.lighting.x + global.params.w * 0.25, 0.1, 1.0);
-        finalColor = mix(finalColor, waterTint(0.0) * light_level, submerged);
+        finalColor = mix(finalColor, waterTint(0.0) * light_level, path.entry * path.coverage);
     }
 
     // Static sub-code-value dither in approximately display space.

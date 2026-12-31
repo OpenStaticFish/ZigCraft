@@ -136,6 +136,10 @@ impl Vulkan {
     pub fn effective_samples(&self) -> Option<u32> {
         self.targets.as_ref().map(|t| t.key.samples.as_raw())
     }
+    /// The current generation attempted exit depth but had to use local shading.
+    pub fn water_exit_fallback(&self) -> bool {
+        self.targets.as_ref().is_some_and(|t| t.water_exit_failed)
+    }
     pub fn validation_errors(&self) -> u32 {
         self.gpu.validation_errors()
     }

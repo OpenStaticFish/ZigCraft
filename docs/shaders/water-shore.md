@@ -79,8 +79,11 @@ Exit depth works with clouds and the opaque prepass disabled.
 At 1× the shaders read the exit depth directly. With MSAA the pass borrows
 the scene depth attachment before its first clear for the main scene. A
 fullscreen resolve stores the nearest reverse-Z hit and the fraction of
-covered samples. Sky and terrain use that coverage for the handoff. At a
-partial exit the surface blends transmission and suppresses uncertain foam.
+covered samples. Terrain computes absorption over the full path for wet
+samples, then blends wet and dry colors in linear space. For example, if
+three of four rays exit before a distant wall, only a quarter of the pixel
+gets the submerged tint. The sky uses the same coverage for its handoff.
+At a partial exit the surface blends transmission and suppresses uncertain foam.
 This is a conservative approximation: covered samples share the nearest
 depth, even if they hit different faces.
 
@@ -126,10 +129,10 @@ planar reflection pass. Times are in milliseconds.
 
 | View | Whole frame | Water | WaterExit | Peak local MiB |
 | --- | ---: | ---: | ---: | ---: |
-| Above, Default | 9.470 → 9.581 | 0.338 → 0.352 | off → 0.093 | 368.04 → 384.06 |
-| Above, Low | 2.823 → 2.843 | 0.277 → 0.291 | off → 0.007 | 110.40 → 119.03 |
-| Immersed, Default | 13.849 → 14.055 | 0.184 → 0.224 | 0.017 → 0.118 | 541.59 → 548.98 |
-| Immersed, Low | 2.027 → 2.084 | 0.192 → 0.229 | 0.008 → 0.008 | 119.03 |
+| Above, Default | 9.470 → 9.586 | 0.338 → 0.352 | off → 0.094 | 368.04 → 384.06 |
+| Above, Low | 2.823 → 2.851 | 0.277 → 0.291 | off → 0.007 | 110.40 → 119.03 |
+| Immersed, Default | 13.849 → 14.049 | 0.184 → 0.224 | 0.017 → 0.119 | 541.59 → 548.98 |
+| Immersed, Low | 2.027 → 2.085 | 0.192 → 0.229 | 0.008 → 0.008 | 119.03 |
 
 The exit target stays with the scene targets. At 1080p the Default
 depth/coverage resolve adds 16.02 MiB on first use, including 7.39 MiB
