@@ -85,7 +85,10 @@ timeout 360s cargo run --locked --features rmlui -- --skip-present \
 ## World controls
 
 The passive HUD accepts no keyboard, pointer or clipboard events. It
-shows slot numbers, stack counts and active creative and flight modes.
+shows the selected block name, bound shortcuts, stack counts and active
+creative and flight modes. A dash in a shortcut badge means unbound.
+The mode labels move to the lower left when the timing panel or shadow
+preview is visible. Save warnings take priority over passive diagnostics.
 F2 includes position, chunk queues, time of day, sunlight and region
 role. F5 reports the selected block, neighboring face, both light samples,
 tile indices and pack. These readouts work without the ImGui feature.
@@ -100,8 +103,23 @@ F3 or Escape returns to play.
 Inventory clicks carry a slot by index. The item stays in that slot until
 the player places it, so closing the inventory or losing focus is safe.
 Placing on an occupied slot carries its previous contents. Clicking outside
-cancels and dragging performs a single swap. The time presets share the
-same clock fractions as the inspector and preserve the frozen-sun setting.
+cancels and dragging performs a single swap. Arrows or the D-pad move
+focus between slots and time presets. Use UI Confirm (Enter or the south
+button by default) to pick up, place or return a stack. The time presets
+share the same clock fractions as the inspector and preserve the frozen-sun
+setting.
+
+The [HUD replay](../tests/replays/hud.json) exercises both menu frontends
+in the UI and DPI suites. It checks hotbar changes, stack IDs and counts,
+map return, interrupted carries and drags, and the total number of world
+edits. To replay at a different aspect ratio, scale `pointer` and `click`
+coordinates around the center of the original 1280×720 frame:
+`point = framebuffer_center + ui_scale * (point - [640, 360])`.
+
+See the [before/after crops](hud-comparison.webp) and [frontend comparison](hud-matrix.webp)
+at 1280×720 (1×), 2560×1440 (2×) and 2520×1080 (1.5×). These use the normal
+generator, seed 4242, spawn camera, default settings with distance 5, and
+the frozen clock at noon, midnight and dusk with diagnostic readouts.
 
 Opening inventory or the map holds the player in place. Wind, actors and
 the clock keep their fixed updates. N freezes or resumes the sun and F12

@@ -217,7 +217,12 @@ impl Session<'_> {
         Ok(false)
     }
 
-    fn update(&mut self, dt: f64, freeze: bool) -> Result<()> {
+    fn update(
+        &mut self,
+        dt: f64,
+        freeze: bool,
+        mut recording: Option<&mut crate::ui_replay::Recording>,
+    ) -> Result<()> {
         let h = &mut self.host;
         let input = self.ui.input(
             &mut h.renderer,
@@ -236,6 +241,9 @@ impl Session<'_> {
                 self.play.advance(dt, input)?;
                 for event in self.play.game.drain_events() {
                     if let Event::Edited { pos, after, .. } = event {
+                        if let Some(recording) = &mut recording {
+                            recording.edits += 1;
+                        }
                         h.platform
                             .audio
                             .impact(pos.as_vec3(), if after == BlockId::AIR { 1.3 } else { 0.8 });
@@ -328,8 +336,7 @@ impl Session<'_> {
                 self.play.game.release_input();
             }
             if events.interrupted() {
-                // Minimized frames skip the map's normal input pass below.
-                self.ui.map.interrupt();
+                self.ui.interrupt();
             }
             self.play.game.set_input_interrupted(blocked);
             if events.quit {
@@ -364,7 +371,7 @@ impl Session<'_> {
                 None
             };
             let (dt, elapsed) = clock.tick(now);
-            self.update(dt, freeze)?;
+            self.update(dt, freeze, recording.as_mut())?;
             loading = loading && !self.preview && self.play.world.terrain_pending();
             let h = &mut self.host;
             let mut frame = self.scene.frame(

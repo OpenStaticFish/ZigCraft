@@ -274,6 +274,11 @@ impl Args {
         let height = (720. * scale) as u32;
         for (name, options) in [
             ("menu", &[][..]),
+            ("hud", &["--auto-world", "normal", "--seed", "4242"][..]),
+            (
+                "hud-rmlui",
+                &["--auto-world", "normal", "--seed", "4242", "--ui", "rmlui"][..],
+            ),
             ("inspector", &["--auto-world", "normal"][..]),
             ("basic-inspector", &["--auto-world", "flat"][..]),
             ("probe", &["--auto-world", "flat"][..]),
@@ -287,15 +292,15 @@ impl Args {
             if name.ends_with("-rmlui") && !self.features.rmlui {
                 continue;
             }
-            let file = if name.starts_with("keyboard") {
-                "keyboard"
-            } else {
-                name
+            let file = match name {
+                "keyboard-rmlui" => "keyboard",
+                "hud-rmlui" => "hud",
+                _ => name,
             };
             let mut recording = PathBuf::from(format!("tests/replays/{file}.json"));
             let mut output = self.output.join(name);
             if scale != 1. {
-                if !name.starts_with("menu") && name != "basic-inspector" {
+                if !matches!(file, "menu" | "menu-rmlui" | "hud" | "basic-inspector") {
                     continue;
                 }
                 let mut data: Vec<serde_json::Value> =
@@ -331,8 +336,10 @@ impl Args {
                     .arg("--replay-output")
                     .arg(&output),
             )?;
-            if name.starts_with("menu") {
-                for label in [
+            let captures: &[&str] = if file == "hud" {
+                &["bright", "dark", "busy", "grid", "drop", "returned"]
+            } else if name.starts_with("menu") {
+                &[
                     "home",
                     "settings",
                     "world",
@@ -343,14 +350,17 @@ impl Args {
                     "reopened",
                     "delete",
                     "deleted",
-                ] {
-                    let path = output.join(format!("{label}.png"));
-                    ensure!(
-                        image::image_dimensions(&path)? == (width, height),
-                        "unexpected dimensions in {}",
-                        path.display()
-                    );
-                }
+                ]
+            } else {
+                &[]
+            };
+            for label in captures {
+                let path = output.join(format!("{label}.png"));
+                ensure!(
+                    image::image_dimensions(&path)? == (width, height),
+                    "unexpected dimensions in {}",
+                    path.display()
+                );
             }
         }
         Ok(())
