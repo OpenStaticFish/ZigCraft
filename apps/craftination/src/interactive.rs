@@ -335,9 +335,7 @@ impl Session<'_> {
                 // but accept fresh input generated after focus returned.
                 self.play.game.release_input();
             }
-            if events.interrupted() {
-                self.ui.interrupt();
-            }
+            self.ui.interrupt_if_needed(events);
             self.play.game.set_input_interrupted(blocked);
             if events.quit {
                 if bounded

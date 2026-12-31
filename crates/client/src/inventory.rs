@@ -200,18 +200,22 @@ impl Backpack {
                     ..
                 } if self.pressed.is_none() => {
                     // The final hover can be several motion events past this edge.
-                    let target = self
-                        .focus
-                        .or_else(|| hit(size, *pointer / scale))
-                        .unwrap_or(Target::Slot(inv.selected()));
+                    let target = self.focus.or_else(|| hit(size, *pointer / scale));
+                    let selected = Target::Slot(inv.selected());
                     if bindings.buttons(Action::UiConfirm).any(|b| b == *button) {
+                        // Selection can seed a pickup, never an implicit drop.
+                        let target = match target {
+                            Some(target) => target,
+                            None if self.carried.is_none() => selected,
+                            None => continue,
+                        };
                         self.focus = Some(target);
                         match target {
                             Target::Slot(i) => self.activate(inv, i),
                             Target::Time(i) => time = Some(TIMES[i].0),
                         }
                     } else {
-                        self.navigate(*button, target);
+                        self.navigate(*button, target.unwrap_or(selected));
                     }
                 }
                 _ => {}
@@ -362,6 +366,28 @@ mod tests {
         input.button(ButtonId::Mouse(1), true);
         input.button(ButtonId::Mouse(1), false);
         bag.input(&input, inv, [1350, 810], 1.5, &Bindings::default())
+    }
+
+    #[test]
+    fn confirm_over_margin_keeps_backpack_stack_in_hand() {
+        let mut bag = Backpack::default();
+        let mut inv = Inventory::default();
+        inv.select(4);
+        inv.remove(12, 17);
+        let expected = *inv.slots();
+        let start = origin(Vec2::new(900., 540.));
+        click(&mut bag, &mut inv, location(start, 12) + Vec2::splat(20.));
+        for confirm in [ButtonId::Key(13), ButtonId::Pad(PadButton::South)] {
+            let mut input = InputFrame::default();
+            input.push(InputEvent::Pointer((start - Vec2::X * 10.) * 1.5));
+            input.button(confirm, true);
+            input.button(confirm, false);
+            bag.input(&input, &mut inv, [1350, 810], 1.5, &Bindings::default());
+            assert_eq!(bag.source(), Some(12));
+            assert_eq!(bag.focus, None);
+            assert_eq!(inv.selected(), 4);
+            assert_eq!(*inv.slots(), expected);
+        }
     }
 
     #[test]

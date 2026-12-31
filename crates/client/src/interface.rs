@@ -185,9 +185,11 @@ impl Interface {
     }
 
     /// A minimized window can skip input routing until after focus returns.
-    pub fn interrupt(&mut self) {
-        self.map.interrupt();
-        self.bag = Backpack::default();
+    pub fn interrupt_if_needed(&mut self, events: &InputFrame) {
+        if events.interrupted() {
+            self.map.interrupt();
+            self.bag = Backpack::default();
+        }
     }
 
     fn toggle(&mut self, frame: &InputFrame, settings: &mut Settings) {
@@ -618,6 +620,48 @@ impl Interface {
 mod tests {
     use super::*;
     use zc_renderer::recording::Recorder;
+
+    #[test]
+    fn minimized_poll_cancels_inventory_before_input_routing() -> Result<()> {
+        use crate::{Paths, Presets, bindings::Bindings};
+        use zc_platform::{ButtonId, InputEvent};
+
+        let root = tempfile::tempdir()?;
+        let assets =
+            Assets::new(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets"));
+        let menu = Menu::new(
+            &assets,
+            &Paths::discover(Some(root.path())),
+            &Presets::load(assets.path())?,
+            &Settings::default(),
+            Bindings::default(),
+            true,
+        );
+        let mut ui = Interface::new(menu, &assets, false)?;
+        ui.menu.screen = Screen::Inventory;
+        let mut inv = zc_game::Inventory::default();
+        let before = *inv.slots();
+        let mut frame = InputFrame::default();
+        let click =
+            |ui: &mut Interface, frame: &mut InputFrame, inv: &mut zc_game::Inventory, x| {
+                frame.begin();
+                frame.push(InputEvent::Pointer(glam::Vec2::new(x, 473.)));
+                frame.button(ButtonId::Mouse(1), true);
+                frame.button(ButtonId::Mouse(1), false);
+                ui.bag.input(frame, inv, [1280, 720], 1., &ui.menu.bindings);
+            };
+        click(&mut ui, &mut frame, &mut inv, 467.);
+        assert_eq!(inv.selected(), 1);
+        // This poll exits before normal input. The next poll only sees restore.
+        frame.begin();
+        frame.minimized = true;
+        ui.interrupt_if_needed(&frame);
+        frame.minimized = false;
+        click(&mut ui, &mut frame, &mut inv, 524.);
+        assert_eq!(inv.selected(), 2);
+        assert_eq!(*inv.slots(), before);
+        Ok(())
+    }
 
     #[test]
     fn map_input_never_reaches_gameplay_on_close_or_focus_loss() -> Result<()> {
