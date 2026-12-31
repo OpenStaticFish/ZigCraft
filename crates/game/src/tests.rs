@@ -437,7 +437,14 @@ fn sustained_focus_loss_keeps_interpolating_but_discards_pending_input() -> anyh
         Appearance::from(BlockId::STONE),
     ));
     game.set_input_interrupted(true);
-    game.advance(&mut terrain, TICK, Input::default())?;
+    let click = Input {
+        commands: vec![Command::Break],
+        ..Default::default()
+    };
+    game.advance(&mut terrain, TICK, click.clone())?;
+    assert!(game.target.is_some());
+    assert!(terrain.0.is_empty());
+    assert_eq!(game.drain_events().count(), 0);
     let start = game.visible_actors()[0].0.center.y;
     let pending = Input {
         commands: vec![Command::Select(1)],
@@ -451,6 +458,9 @@ fn sustained_focus_loss_keeps_interpolating_but_discards_pending_input() -> anyh
     game.set_input_interrupted(false);
     game.advance(&mut terrain, TICK * 0.5, Input::default())?;
     assert_eq!(game.inventory.selected(), 0);
+    assert!(terrain.0.is_empty());
+    game.advance(&mut terrain, TICK, click)?;
+    assert_eq!(terrain.0.len(), 1);
     Ok(())
 }
 

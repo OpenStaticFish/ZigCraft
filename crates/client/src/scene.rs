@@ -357,21 +357,65 @@ mod tests {
     use zc_world::WorldConfig;
 
     const CENTER: ChunkPos = ChunkPos::new(0, 0);
-    #[test]
-    fn hand_stays_right_of_crosshair_even_at_full_extension() {
+    fn check_clearance(pose: Vec4) {
         for extent in [[360, 800], [800, 800], [1920, 1080], [3440, 1440]] {
             let aspect = extent[0] as f32 / extent[1] as f32;
             for fov in [30_f32, 70., 90., 120.] {
                 let angle = fov.to_radians();
                 // Bound all rotations with the cube's enclosing sphere.
-                let model = hand_model(Vec4::new(-0.20, 0.23, -0.05, 0.), angle, extent);
+                let model = hand_model(pose, angle, extent);
                 let radius = model.x_axis.length() * 3_f32.sqrt() / 2.;
                 let center = model.w_axis;
                 let left =
                     (center.x - radius) / ((-center.z + radius) * aspect * (angle / 2.).tan());
-                assert!(left > 0.015, "{extent:?} at {fov}: {left}");
+                assert!(left > 0.015, "{pose:?} on {extent:?} at {fov}: {left}");
             }
         }
+    }
+
+    #[test]
+    fn hand_stays_right_of_crosshair_even_at_full_extension() -> Result<()> {
+        use zc_game::{Command, Event, Input, TICK};
+        let mut play = Play::open(
+            WorldConfig {
+                generator: GeneratorId::Flat,
+                render_distance: 1,
+                workers: 1,
+                ..Default::default()
+            },
+            &Settings::default(),
+            [[0; 3]; 256],
+            None,
+        )?;
+        play.game.player.teleport(Vec3::new(8.5, 65., 8.5));
+        play.game.player.yaw = 0.;
+        play.game.player.pitch = -32_f32.to_radians();
+        let mut edits = 0;
+        let mut landed = false;
+        for frame in 0..200 {
+            let mut input = Input::default();
+            match frame {
+                0 => input.commands.push(Command::Select(1)),
+                20 => input.commands.push(Command::Place),
+                52 | 128 => input.commands.push(Command::Break),
+                90 => input.commands.push(Command::ToggleFlight),
+                _ => {}
+            }
+            if frame >= 84 {
+                input.controls.movement.x = 1.;
+            }
+            play.advance(TICK / 2., input)?;
+            check_clearance(play.game.hand_pose());
+            for event in play.game.drain_events() {
+                match event {
+                    Event::Edited { .. } => edits += 1,
+                    Event::Landed => landed = true,
+                }
+            }
+        }
+        assert_eq!(edits, 3);
+        assert!(landed);
+        Ok(())
     }
     #[test]
     fn unchanged_cloud_field_retries_a_failed_upload_and_retires_old_mesh() -> Result<()> {

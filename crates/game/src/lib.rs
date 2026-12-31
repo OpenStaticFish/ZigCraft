@@ -161,12 +161,8 @@ impl Session {
     /// An unfocused but visible window can keep simulating. Discard pending
     /// input throughout the interruption, but snap motion only on entry.
     pub fn set_input_interrupted(&mut self, interrupted: bool) {
-        if interrupted {
-            if self.interrupted {
-                self.pending = Input::default();
-            } else {
-                self.release_input();
-            }
+        if interrupted && !self.interrupted {
+            self.release_input();
         }
         self.interrupted = interrupted;
     }
@@ -201,6 +197,11 @@ impl Session {
         elapsed: f64,
         input: Input,
     ) -> anyhow::Result<u32> {
+        if self.interrupted {
+            // Entry cleared the FIFO. Keep simulating with neutral controls
+            // even if a caller submits fresh commands while blocked.
+            return self.advance_ticks(terrain, elapsed, true);
+        }
         let previous = self.pending.controls.look;
         self.pending.controls = input.controls;
         if !self.pending.controls.movement.is_finite() {
