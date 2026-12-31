@@ -51,6 +51,7 @@ body {
 h1 { display: block; margin: 7dp 0 5dp; font-size: 27dp; line-height: 1.14; }
 h2 { display: block; margin: 0 0 6dp; font-size: 22dp; }
 .copy { display: block; margin: 0; color: #AFC2C7; font-size: 14dp; line-height: 1.4; }
+#wizard-subtitle.generator { display: block; color: #A2E9AE; }
 .header-meta { position: absolute; right: 28dp; top: 35dp; color: #A2E9AE; font-size: 14dp; }
 #status { word-break: break-all; color: #A2E9AE; }
 

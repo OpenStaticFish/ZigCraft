@@ -284,7 +284,6 @@ fn line_edit(
             .hint_text(hint)
             .font(FontId::proportional(17.))
             .margin(Margin::symmetric(12, 10))
-            .char_limit(64)
             .desired_width(f32::INFINITY),
     );
     indicator(ui, &response, false);
@@ -748,7 +747,7 @@ fn contents(ui: &mut Ui, page: &Page, actions: &mut Vec<Action>) {
                         for (key, value) in [
                             ("World name", name.trim()),
                             ("Generator", &terrain.title),
-                            ("Seed", seed.as_str()),
+                            ("Seed", seed.trim()),
                         ] {
                             detail(ui, key);
                             label(ui, value);

@@ -164,6 +164,56 @@ fn controller_traverses_pause_and_long_library_selection_scrolls_into_view() {
 }
 
 #[test]
+fn compact_details_show_changed_generator_and_preserve_long_seed_pastes() {
+    let _lock = GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let mut renderer = Renderer::new(Recorder {
+        size: [420, 360],
+        ..Default::default()
+    });
+    let mut runtime = RmlUi::new(&assets).unwrap();
+    let mut input = InputFrame::default();
+    let mut render = |step, selected, input: &InputFrame| {
+        let page = Page::Create {
+            step,
+            selected,
+            name: "Hill".into(),
+            seed: String::new(),
+            terrains: vec![
+                Row {
+                    title: "Flat".into(),
+                    ..row()
+                },
+                row(),
+            ],
+        };
+        let mut ui = Ui::default();
+        let actions = runtime
+            .render(&page, input, None, &mut renderer, &mut ui)
+            .unwrap();
+        // Count visible mint glyphs in the fixed header, above the steps.
+        let mint = zc_renderer::UiVertex::linear_rgba([162, 233, 174, 255]);
+        let header = ui
+            .vertices
+            .iter()
+            .filter(|v| v.color == mint && v.position[1] < 52.)
+            .count();
+        (actions, header)
+    };
+    let (_, flat) = render(0, 0, &input);
+    render(1, 1, &input);
+    let (_, forest) = render(0, 1, &input);
+    assert!(flat > 0 && forest > flat, "header: {flat} -> {forest}");
+
+    input.button(ButtonId::Key(9), true);
+    input.button(ButtonId::Key(9), false);
+    let paste = "🌲".repeat(300);
+    input.push(InputEvent::Text(paste.clone()));
+    assert_eq!(render(0, 1, &input).0, [Action::Seed(paste)]);
+    runtime.shutdown(&mut renderer);
+}
+
+#[test]
 fn confirm_on_current_terrain_advances_the_wizard() {
     let _lock = GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
     let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");

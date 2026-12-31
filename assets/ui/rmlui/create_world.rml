@@ -22,11 +22,11 @@
           <div class="wizard-body">
             <div id="details-page" class="wizard-page active">
               <label for="world-name">World name</label>
-              <input id="world-name" type="text" maxlength="64" placeholder="Enter a world name" />
+              <input id="world-name" type="text" placeholder="Enter a world name" />
               <div id="name-error" class="field-error"></div>
               <label for="world-seed">Seed (optional)</label>
               <div class="input-row">
-                <div class="input-grow"><input id="world-seed" type="text" maxlength="64" placeholder="Leave blank for a random seed" /></div>
+                <div class="input-grow"><input id="world-seed" type="text" placeholder="Leave blank for a random seed" /></div>
                 <button id="random-seed">Randomize</button>
               </div>
               <span class="help" id="seed-help"></span>

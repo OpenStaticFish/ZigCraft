@@ -199,7 +199,7 @@ impl Layout {
             Modal::Error(message) => ("World library error", message.as_str(), "Close"),
         };
         let body = match modal {
-            Modal::Rename(_) => r#"<label for="rename-input">New name</label><input id="rename-input" type="text" maxlength="64" /><div id="name-error" class="field-error"></div>"#.into(),
+            Modal::Rename(_) => r#"<label for="rename-input">New name</label><input id="rename-input" type="text" /><div id="name-error" class="field-error"></div>"#.into(),
             Modal::Delete => selected.map_or_else(String::new, |world| format!("<p>{}</p>", escaped(&world.name))),
             _ => String::new(),
         };
@@ -250,29 +250,36 @@ impl Layout {
             .get(selected)
             .map_or("Unavailable", |t| t.title.as_str());
         let subtitle = match step {
-            0 => format!(
-                "Play with {} now, or choose another terrain generator.",
-                escaped(generator)
-            ),
+            0 => format!("Generator: {}", escaped(generator)),
             1 => "Choose the terrain for your world.".into(),
             _ => "Check your world before you start building.".into(),
         };
         let help = crate::seed_help(seed);
         let invalid = crate::world_name(name).is_err() || help.is_err();
         let mut review = String::new();
-        for (label, value) in [
-            ("World name", name.trim()),
-            ("Generator", generator),
-            ("Seed", if seed.is_empty() { "Random" } else { seed }),
-        ] {
-            write!(
-                review,
-                r#"<div class="summary-item"><strong>{label}</strong><span>{}</span></div>"#,
-                escaped(value)
-            )
-            .unwrap();
+        if step == 2 {
+            for (label, value) in [
+                ("World name", name.trim()),
+                ("Generator", generator),
+                (
+                    "Seed",
+                    if seed.is_empty() {
+                        "Random"
+                    } else {
+                        seed.trim()
+                    },
+                ),
+            ] {
+                write!(
+                    review,
+                    r#"<div class="summary-item"><strong>{label}</strong><span>{}</span></div>"#,
+                    escaped(value)
+                )
+                .unwrap();
+            }
         }
         self.updates.extend([
+            Class("wizard-subtitle", "generator", step == 0),
             Inner("wizard-subtitle", subtitle),
             Class("quick-create", "hidden", step != 0),
             Disabled("quick-create", invalid || step != 0),
