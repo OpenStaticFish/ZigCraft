@@ -29,7 +29,7 @@ layout(set = 0, binding = 0) uniform GlobalUniforms {
     vec4 fog_color; // linear horizon, horizontal streaming distance
     vec4 reserved0; // z = standard projection (water_projection on the host)
     vec4 params; // x = time, y = fog_density, z = fog_enabled, w = sun_intensity
-    vec4 lighting; // x = ambient, y = use_texture, z = pbr_enabled, w = reserved
+    vec4 lighting; // x = ambient, y = use_texture, z = pbr_enabled, w = voxel-backed LPV
     vec4 render_flags; // x = atlas tap limit (0 disables mips), z = post effects
     vec4 shadow_params; // x = pcf_samples, y = cascade_blend, z = shadow strength, w = apply to beauty
     vec4 pbr_params; // x = pbr_quality, y = exposure, z = saturation, w = ssao_strength
@@ -63,6 +63,9 @@ const int DEBUG_BLOCK_LIGHT = 9;
 const int DEBUG_OUTDOOR_FACTOR = 10;
 const int DEBUG_SKYLIGHT = 12;
 const int DEBUG_AMBIENT_OCCLUSION = 13;
+const int DEBUG_LPV = 14;
+const int DEBUG_SSAO = 15;
+const int DEBUG_BLOCK_FILL = 16;
 
 float skyVisibilityFactor(float skyLight) {
     return smoothstep(0.05, 0.25, clamp(skyLight, 0.0, 1.0));
@@ -319,7 +322,7 @@ float computeShadowCascades(vec3 fragPosWorld, vec3 face, vec3 N, vec3 L, float 
 
 // PBR functions
 const float MAX_ENV_MIP_LEVEL = 8.0; 
-const float SUN_RADIANCE_TO_IRRADIANCE = 4.0;
+const float SUN_IRRADIANCE = 3.0;
 const float SUN_VOLUMETRIC_INTENSITY = 3.0;   
 const vec3 IBL_CLAMP = vec3(3.0);             
 const float VOLUMETRIC_DENSITY_FACTOR = 0.1;  
@@ -394,18 +397,18 @@ vec3 sampleLPVAtlas(vec3 worldPos, vec3 normal) {
         return vec3(0.0);
     }
 
-    // Normalize to [0,1] UV range for hardware trilinear sampling
-    vec3 uvw = (local + 0.5) / gridSize;
+    // Injection is at (cell + 0.5), already the hardware texel center.
+    vec3 uvw = local / gridSize;
 
     // Sample 4 SH coefficients per color channel
     vec4 sh_r = texture(uLPVGrid, uvw);
     vec4 sh_g = texture(uLPVGridG, uvw);
     vec4 sh_b = texture(uLPVGridB, uvw);
 
-    // Reconstruct directional irradiance using the surface normal
-    float irr_r = evaluateLPVSH(sh_r, normal);
-    float irr_g = evaluateLPVSH(sh_g, normal);
-    float irr_b = evaluateLPVSH(sh_b, normal);
+    // SH encodes travel from source to receiver, opposite the facing normal.
+    float irr_r = evaluateLPVSH(sh_r, -normal);
+    float irr_g = evaluateLPVSH(sh_g, -normal);
+    float irr_b = evaluateLPVSH(sh_b, -normal);
 
     // Clamp to prevent overexposure from accumulated SH values
     return clamp(vec3(irr_r, irr_g, irr_b) * global.lpv_params.y, vec3(0.0), vec3(2.0));
@@ -428,32 +431,51 @@ float baselineOutdoorFactor(float skyLight) {
     return smoothstep(0.86, 0.98, clamp(skyLight, 0.0, 1.0));
 }
 
-float debugOutdoorFactor(float skyLight) {
-    return baselineOutdoorFactor(skyLight);
-}
+struct SurfaceLight {
+    vec3 direct;
+    vec3 sky;
+    vec3 block;
+    vec3 bounce;
+};
 
-vec3 computeTerrainLighting(vec3 albedo, vec3 N, vec3 V, vec3 L, float roughness, float totalShadow, float skyLight, float skyVisibility, vec3 blockLight, float ao, float ssao, out float directKeyOut, out float skyFillOut, out float blockLightOut, out float outdoorOut) {
+SurfaceLight computeTerrainLighting(vec3 albedo, vec3 N, vec3 V, vec3 L, float roughness,
+                                    float totalShadow, float skyVisibility, float ao, float ssao) {
+    SurfaceLight light;
     float outdoor = baselineOutdoorFactor(skyVisibility);
-    float nDotL = max(dot(N, L), 0.0);
-    vec3 sunRadiance = global.sun_color.rgb * global.params.w * SUN_RADIANCE_TO_IRRADIANCE / PI;
-    vec3 direct = computeBRDF(albedo, N, V, L, roughness) * sunRadiance * nDotL * (1.0 - totalShadow) * outdoor;
-    float indirectSky = sqrt(clamp(skyLight, 0.0, 1.0)) * clamp(skyVisibility, 0.0, 1.0);
-    vec3 outdoorIrradiance = min(computeIBLAmbient(N, roughness), IBL_CLAMP);
-    vec3 tunnelIrradiance = vec3(0.42);
-    vec3 skyIrradiance = mix(tunnelIrradiance, outdoorIrradiance, outdoor) * indirectSky;
-    vec3 groundBounce = vec3(0.018) * indirectSky * max(-N.y, 0.0) * outdoor;
-    vec3 propagated = sampleLPVAtlas(absoluteWorldPos(vFragPosWorld), N);
-    vec3 indirect = albedo * (skyIrradiance + groundBounce + propagated + blockLight);
-    // AO is an indirect-diffuse visibility term: do not darken sunlight or specular.
-    indirect *= ao * ssao;
-    float readableFloor = smoothstep(0.002, 0.08, max(skyLight, max(blockLight.r, max(blockLight.g, blockLight.b))));
-    indirect += albedo * vec3(0.012) * readableFloor;
+    float clear = global.sky_color.w;
+    // The BRDF already contains the Lambert 1/pi. Cloud cover spreads the
+    // remaining sunlight across the sky instead of keeping a hard key.
+    vec3 sun = global.sun_color.rgb * global.params.w * SUN_IRRADIANCE * mix(0.24, 1.0, clear);
+    light.direct = computeBRDF(albedo, N, V, L, roughness) * sun
+                 * max(dot(N, L), 0.0) * (1.0 - totalShadow) * outdoor;
 
-    directKeyOut = clamp(max(max(direct.r, direct.g), direct.b), 0.0, 1.0);
-    skyFillOut = clamp(max(max((albedo * (skyIrradiance + groundBounce + propagated)).r, (albedo * (skyIrradiance + groundBounce + propagated)).g), (albedo * (skyIrradiance + groundBounce + propagated)).b), 0.0, 1.0);
-    blockLightOut = clamp(max(blockLight.r, max(blockLight.g, blockLight.b)), 0.0, 1.0);
-    outdoorOut = outdoor;
-    return direct + indirect;
+    // Treat the environment map (white by default) as a directional modifier,
+    // not a second white sun. Diffuse light reaches recesses continuously,
+    // without the outdoor gate used for direct sun.
+    float up = N.y * 0.5 + 0.5;
+    vec3 dome = mix(global.horizon_color.rgb, global.sky_color.rgb, 0.35 + 0.4 * up);
+    // Compress the daylight range before applying voxel visibility: open
+    // night surfaces stay above the AgX toe, sealed rooms still receive zero.
+    vec3 fill = vec3(0.23, 0.27, 0.33) * sqrt(saturate(global.lighting.x))
+              + dome * mix(0.46, 0.24, clear);
+    vec3 environment = min(computeIBLAmbient(N, roughness), IBL_CLAMP);
+    float access = skyVisibility * skyVisibility * mix(0.64, 1.0, up);
+
+    // Vertex AO and SSAO often describe the same corner. Limit their combined
+    // attenuation and leave the direct term (including highlights) alone.
+    vec3 diffuse = albedo * ao * mix(0.45, 1.0, ssao);
+    light.sky = diffuse * fill * environment * access;
+
+    // Voxel levels encode distance, not radiance. Shape the peak once so
+    // the color ratios survive falloff and even dim amber light stays warm.
+    float peak = max(vBlockLight.r, max(vBlockLight.g, vBlockLight.b));
+    light.block = diffuse * vBlockLight * (0.45 + 0.36 * peak);
+    vec3 bounce = sampleLPVAtlas(absoluteWorldPos(vFragPosWorld), N);
+    // Coarse LPV cells can straddle a wall. Only add voxel bounce where
+    // the fine, occlusion-aware light field actually reaches the receiver.
+    if (global.lighting.w > 0.5) bounce = min(bounce, 0.25 * vBlockLight);
+    light.bounce = diffuse * bounce;
+    return light;
 }
 
 // Henyey-Greenstein Phase Function for Mie Scattering (Phase 4)
@@ -504,10 +526,6 @@ void main() {
     float skyPixel = skyFootprint(skyRay);
     vec3 color;
     float outputAlpha = 1.0;
-    float debugDirectKey = 0.0;
-    float debugSkyFill = 0.0;
-    float debugBlockLight = clamp(max(vBlockLight.r, max(vBlockLight.g, vBlockLight.b)), 0.0, 1.0);
-    float debugOutdoor = baselineOutdoorFactor(vSkyLight);
     const float AO_FADE_DISTANCE = 128.0;
     const float TEXTURE_FADE_START = 32.0;
     const float TEXTURE_FADE_END = 128.0;
@@ -552,7 +570,7 @@ void main() {
     if (global.pbr_params.w > 0.0) {
         ssao = mix(1.0, texture(uSSAOMap, gl_FragCoord.xy / global.viewport_size.xy).r, global.pbr_params.w);
     }
-    float ao = mix(1.0, vAO, mix(0.4, 0.05, clamp(viewDistance / AO_FADE_DISTANCE, 0.0, 1.0)));
+    float ao = mix(1.0, vAO, mix(0.62, 0.05, clamp(viewDistance / AO_FADE_DISTANCE, 0.0, 1.0)));
 
     vec3 albedo = vColor;
     vec3 texColor = vec3(1.0);
@@ -572,7 +590,9 @@ void main() {
         }
     }
     vec3 V = normalize(-vFragPosWorld);
-    color = computeTerrainLighting(albedo, N, V, L, clamp(roughness, 0.05, 1.0), totalShadow, vSkyLight * global.lighting.x, skyVisibility, vBlockLight, ao, ssao, debugDirectKey, debugSkyFill, debugBlockLight, debugOutdoor);
+    SurfaceLight light = computeTerrainLighting(albedo, N, V, L, clamp(roughness, 0.05, 1.0),
+                                                totalShadow, skyVisibility, ao, ssao);
+    color = light.direct + light.sky + light.block + light.bounce;
 
     if (global.volumetric_params.x > 0.5) {
         float shaftDither = interleavedGradientNoise(gl_FragCoord.xy + vec2(global.params.x));
@@ -627,17 +647,23 @@ void main() {
                 texColor = atlasColor(uTexture, uv, global.render_flags.x);
             color = texColor;
         } else if (debugChannel < DEBUG_DIRECT_KEY + 0.5) {
-            color = mix(vec3(0.02, 0.02, 0.02), vec3(1.0, 0.80, 0.28), debugDirectKey);
+            color = light.direct;
         } else if (debugChannel < DEBUG_SKY_FILL + 0.5) {
-            color = mix(vec3(0.02, 0.02, 0.02), vec3(0.30, 0.70, 1.0), debugSkyFill);
+            color = light.sky;
         } else if (debugChannel < DEBUG_BLOCK_LIGHT + 0.5) {
             color = clamp(vBlockLight, 0.0, 1.0);
         } else if (debugChannel < DEBUG_OUTDOOR_FACTOR + 0.5) {
-            color = vec3(debugOutdoor);
+            color = vec3(baselineOutdoorFactor(skyVisibility));
         } else if (debugChannel < DEBUG_SKYLIGHT + 0.5) {
             color = vec3(clamp(vSkyLight, 0.0, 1.0));
         } else if (debugChannel < DEBUG_AMBIENT_OCCLUSION + 0.5) {
             color = vec3(clamp(vAO, 0.0, 1.0));
+        } else if (debugChannel < DEBUG_LPV + 0.5) {
+            color = light.bounce;
+        } else if (debugChannel < DEBUG_SSAO + 0.5) {
+            color = vec3(ssao);
+        } else if (debugChannel < DEBUG_BLOCK_FILL + 0.5) {
+            color = light.block;
         }
     }
 

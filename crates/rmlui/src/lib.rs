@@ -16,6 +16,38 @@ pub fn world_name(text: &str) -> Result<&str, &'static str> {
     }
 }
 
+/// A blank seed requests randomization. Words are deterministic; don't
+/// silently interpret an overflowing decimal number as a word.
+pub fn seed_help(seed: &str) -> Result<&'static str, &'static str> {
+    let seed = seed.trim();
+    if seed.is_empty() {
+        Ok("Leave blank for a random seed, or enter a number or word.")
+    } else if seed.chars().count() > 64 || seed.chars().any(char::is_control) {
+        Err("Use up to 64 printable characters.")
+    } else if seed.bytes().all(|c| c.is_ascii_digit()) && seed.parse::<u64>().is_err() {
+        Err("Use a number up to 18446744073709551615, or a word.")
+    } else {
+        Ok("Use the same seed and generator to recreate this terrain.")
+    }
+}
+
+pub const SETTINGS_HINTS: [&str; 6] = [
+    "Choose a preset, window size and interface scale.",
+    "Adjust your view, mouse speed and camera effects.",
+    "Set how far you can see and how the sky, clouds and water look.",
+    "Tune texture detail, smoothing, shadows and lighting.",
+    "Balance the overall volume and individual channels.",
+    "Choose + for a primary key or − for an alternate. Backspace clears a binding.",
+];
+
+pub fn draft_status(dirty: bool) -> &'static str {
+    if dirty {
+        "Unsaved changes   ·   Cancel to discard"
+    } else {
+        "Showing active settings"
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
     pub title: String,
@@ -30,12 +62,24 @@ pub struct WorldRow {
     pub last_played: String,
 }
 
+impl WorldRow {
+    pub fn summary(&self, first: bool) -> String {
+        let prefix = if first && self.last_played != "Unknown" {
+            "Last played   ·   "
+        } else {
+            ""
+        };
+        format!("{prefix}{}   ·   {}", self.terrain, self.last_played)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Setting {
     pub title: String,
     pub detail: String,
     pub value: String,
     pub toggle: bool,
+    pub active: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -66,6 +110,7 @@ pub enum Page {
     Settings {
         tab: usize,
         rows: Vec<Setting>,
+        dirty: bool,
     },
     ResourcePacks {
         status: String,
@@ -161,6 +206,7 @@ pub enum Action {
     Seed(String),
     RenameText(String),
     RandomSeed,
+    QuickCreate,
     Continue,
     Tab(usize),
     Adjust(usize, i32),

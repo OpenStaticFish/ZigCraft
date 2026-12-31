@@ -21,6 +21,8 @@ use zc_worldgen::parse_seed;
 
 mod soundscape;
 
+pub(super) const FRAME_UPLOAD_BYTES: usize = 16 << 20;
+
 pub(super) fn preview_config(args: &Options, settings: &Settings) -> WorldConfig {
     WorldConfig {
         seed: args.seed.as_deref().map(parse_seed).unwrap_or(12345),
@@ -130,7 +132,7 @@ impl Session<'_> {
     fn change_world(&mut self, config: WorldConfig, preview: bool) -> Result<()> {
         self.play
             .prepare_close()
-            .context("finish saving current world")?;
+            .context("Could not save. Your world is still open. Check disk space and retry")?;
         let mut next = Play::open(config, &self.host.settings, self.host.materials.tiles, None)?;
         if preview {
             preview_camera(&mut next);
@@ -202,7 +204,8 @@ impl Session<'_> {
             Transition::Forward => Cue::Confirm,
             Transition::Back => Cue::Back,
             Transition::Title => {
-                self.change_world(preview_config(self.args, &self.host.settings), true)?;
+                self.change_world(preview_config(self.args, &self.host.settings), true)
+                    .context("Could not return to the menu")?;
                 Cue::Back
             }
             Transition::Open(entry) => {
@@ -216,7 +219,8 @@ impl Session<'_> {
                     workers: self.args.worker_count(),
                     ..WorldConfig::default()
                 };
-                self.change_world(config, false)?;
+                self.change_world(config, false)
+                    .context("Could not open world")?;
                 Cue::Confirm
             }
             Transition::Apply => {
@@ -228,7 +232,12 @@ impl Session<'_> {
         Ok(false)
     }
 
-    fn update(&mut self, dt: f64, freeze: bool) -> Result<()> {
+    fn update(
+        &mut self,
+        dt: f64,
+        freeze: bool,
+        recording: Option<&mut crate::ui_replay::Recording>,
+    ) -> Result<()> {
         let h = &mut self.host;
         let input = self.ui.input(
             &mut h.renderer,
@@ -251,12 +260,16 @@ impl Session<'_> {
                 self.play.world.tick(self.play.game.center())?;
             }
         }
+        // Soundscape drains the events even in silent offscreen runs.
+        if let Some(recording) = recording {
+            recording.edits += self.play.game.pending_edits();
+        }
         self.soundscape.update(
             &mut h.platform.audio,
             self.play,
             !self.preview && self.ui.menu.screen.in_world(),
         );
-        self.stream(16 << 20)?;
+        self.stream(FRAME_UPLOAD_BYTES)?;
         Ok(())
     }
 
@@ -330,10 +343,7 @@ impl Session<'_> {
                 // but accept fresh input generated after focus returned.
                 self.play.game.release_input();
             }
-            if events.interrupted() {
-                // Minimized frames skip the map's normal input pass below.
-                self.ui.map.interrupt();
-            }
+            self.ui.interrupt_if_needed(events);
             self.play.game.set_input_interrupted(blocked);
             if events.quit {
                 if bounded
@@ -367,7 +377,7 @@ impl Session<'_> {
                 None
             };
             let (dt, elapsed) = clock.tick(now);
-            self.update(dt, freeze)?;
+            self.update(dt, freeze, recording.as_mut())?;
             loading = loading && !self.preview && self.play.world.terrain_pending();
             let h = &mut self.host;
             let mut frame = self.scene.frame(
@@ -454,6 +464,11 @@ impl Session<'_> {
                     }
                 }
                 if before != self.ui.menu.screen {
+                    if matches!(before, Screen::Library | Screen::Create)
+                        && self.ui.menu.screen == Screen::Playing
+                    {
+                        loading = !no_hud && !freeze;
+                    }
                     tracing::debug!(screen=?self.ui.menu.screen,"screen changed");
                     clock.last = Instant::now();
                     break;

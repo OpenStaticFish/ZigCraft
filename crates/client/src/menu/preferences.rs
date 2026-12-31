@@ -9,12 +9,7 @@ use zc_platform::{ButtonId, InputFrame};
 use zc_rmlui::Setting;
 
 pub const TABS: [&str; 6] = [
-    "Display",
-    "Camera",
-    "World",
-    "Rendering",
-    "Audio",
-    "Controls",
+    "Display", "Camera", "World", "Graphics", "Sound", "Controls",
 ];
 const SIZES: [(u32, u32); 7] = [
     (1280, 720),
@@ -69,6 +64,15 @@ impl Preferences {
         presets: &Presets,
         change: Option<(usize, i32)>,
     ) -> Result<Vec<Setting>> {
+        self.rows_with_active(presets, change, None)
+    }
+
+    pub(super) fn rows_with_active(
+        &mut self,
+        presets: &Presets,
+        change: Option<(usize, i32)>,
+        active: Option<&Settings>,
+    ) -> Result<Vec<Setting>> {
         let mut rows = Vec::new();
         let s = &mut self.settings;
         macro_rules! direction {
@@ -85,6 +89,7 @@ impl Preferences {
                     detail: $detail.into(),
                     value: $value.into(),
                     toggle: $toggle,
+                    active: None,
                 })
             };
         }
@@ -96,14 +101,36 @@ impl Preferences {
                 row!($title, $detail, if s.$field { "On" } else { "Off" }, true);
             }};
         }
+        // Opposite floating-point steps need not cancel exactly. When the
+        // display returns to the active value, restore its stored precision.
+        macro_rules! restore_active {
+            ($field:ident, $fmt:literal) => {
+                if let Some(original) = active
+                    && format!($fmt, s.$field) == format!($fmt, original.$field)
+                {
+                    s.$field = original.$field;
+                }
+            };
+        }
         macro_rules! range {
             ($title:expr,$field:ident,$min:expr,$max:expr,$step:expr,$fmt:literal,$detail:expr) => {{
                 let direction = direction!();
                 if direction != 0 {
                     s.$field = ((s.$field as f64 + f64::from(direction) * $step as f64)
                         .clamp($min as f64, $max as f64)) as _;
+                    restore_active!($field, $fmt);
                 }
-                row!($title, $detail, format!($fmt, s.$field), false);
+                let limits = if ($max as f64) == i32::MAX as f64 {
+                    format!("{}+", $min)
+                } else {
+                    format!("{}–{}", $min, $max)
+                };
+                row!(
+                    $title,
+                    format!("{}   ·   {limits}", $detail),
+                    format!($fmt, s.$field),
+                    false
+                );
             }};
         }
         macro_rules! choice {
@@ -201,14 +228,22 @@ impl Preferences {
                     "{:.2}×",
                     "Lowest dynamic resolution"
                 );
-                range!(
+                // Raising the minimum can also raise the maximum. Reflect the
+                // same bound as Settings::sanitize before formatting either edit.
+                let min = s.dynamic_resolution_min_scale;
+                let step = direction!();
+                if change.is_some() {
+                    s.dynamic_resolution_max_scale =
+                        (s.dynamic_resolution_max_scale + step as f32 * 0.05).clamp(min, 1.);
+                    if step != 0 && active.is_some_and(|a| a.dynamic_resolution_max_scale >= min) {
+                        restore_active!(dynamic_resolution_max_scale, "{:.2}×");
+                    }
+                }
+                row!(
                     "Maximum scale",
-                    dynamic_resolution_max_scale,
-                    0.25,
-                    1.,
-                    0.05,
-                    "{:.2}×",
-                    "Highest dynamic resolution"
+                    format!("Highest dynamic resolution   ·   {min:.2}–1"),
+                    format!("{:.2}×", s.dynamic_resolution_max_scale),
+                    false
                 );
                 range!(
                     "Target frame rate",
@@ -683,6 +718,35 @@ impl Preferences {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn maximum_scale_tracks_minimum_through_edits_and_reload() -> Result<()> {
+        let presets = Presets::default();
+        let mut draft = Preferences::new(&Settings::default(), &Bindings::default());
+        let rows = draft.rows(&presets, None)?;
+        let index = |title| rows.iter().position(|r| r.title == title).unwrap();
+        let min = index("Minimum scale");
+        let max = index("Maximum scale");
+        for _ in 0..12 {
+            draft.rows(&presets, Some((max, -1)))?;
+        }
+        let at_floor = draft.rows(&presets, None)?;
+        assert_eq!(at_floor[max].value, "0.50×");
+        assert!(at_floor[max].detail.ends_with("0.50–1"));
+        let raised = draft.rows(&presets, Some((min, 1)))?;
+        assert_eq!(raised[max].value, "0.55×");
+        assert!(raised[max].detail.ends_with("0.55–1"));
+        let blocked = draft.rows(&presets, Some((max, -1)))?;
+        assert_eq!(blocked[max], raised[max]);
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("settings.json");
+        draft.settings.save(&path)?;
+        let mut reopened = Preferences::new(&Settings::load(&path)?, &Bindings::default());
+        let loaded = reopened.rows(&presets, None)?;
+        assert_eq!(loaded[min], raised[min]);
+        assert_eq!(loaded[max], raised[max]);
+        Ok(())
+    }
 
     #[test]
     fn distance_can_cross_sixty_four_without_wrapping_at_the_numeric_limit() -> Result<()> {

@@ -82,10 +82,41 @@ timeout 360s cargo run --locked --features rmlui -- --skip-present \
   --ui-replay tests/replays/keyboard.json --replay-output screenshots/immediate-1080
 ```
 
+## Library, creation and settings
+
+The library keeps its selection by save directory across refreshes. The
+first row marks the most recently played world. Up/Down on the keyboard or
+d-pad moves the selection, scrolling it into view. D-pad Right/Left follows
+Tab/Shift+Tab through the list, detail actions and footer. Play opens the selected save. Delete
+and Delete all worlds each require an explicit confirmation. Invalid names
+stay in the editor; storage failures go through the host's error path.
+
+New world → **Create and play** uses the displayed generator and a random
+seed if left blank. **Choose terrain** or Enter takes the longer route
+through generator selection and review. Returning to Details preserves
+the generator and the chosen seed. A word is a reproducible seed; a decimal
+number must fit an unsigned 64-bit value.
+
+The six Settings tabs edit a draft. Changed rows show the active value
+alongside the draft, and the footer tracks changes across tabs. Apply
+reports success only after the host commits the changes. Cancel or Escape
+discards them and returns to the opener, including pause. Resource packs
+and Sky & lighting apply on selection instead.
+
+The paired recordings below show egui on the left and RmlUi on the right
+at 1280×720, UI scale 1. From top to bottom: the previous library, the new
+library, creation, a camera edit before Apply, invalid rename and pause.
+The new recordings use Cedar Hills (Overworld, seed 4242) in both views.
+
+![Matched offscreen menu recordings](menu-flows.webp)
+
 ## World controls
 
 The passive HUD accepts no keyboard, pointer or clipboard events. It
-shows slot numbers, stack counts and active creative and flight modes.
+shows the selected block name, bound shortcuts, stack counts and active
+creative and flight modes. A dash in a shortcut badge means unbound.
+The mode labels move to the lower left when the timing panel or shadow
+preview is visible. Save warnings take priority over passive diagnostics.
 F2 includes position, chunk queues, time of day, sunlight and region
 role. F5 reports the selected block, neighboring face, both light samples,
 tile indices and pack. These readouts work without the ImGui feature.
@@ -100,8 +131,23 @@ F3 or Escape returns to play.
 Inventory clicks carry a slot by index. The item stays in that slot until
 the player places it, so closing the inventory or losing focus is safe.
 Placing on an occupied slot carries its previous contents. Clicking outside
-cancels and dragging performs a single swap. The time presets share the
-same clock fractions as the inspector and preserve the frozen-sun setting.
+cancels and dragging performs a single swap. Arrows or the D-pad move
+focus between slots and time presets. Use UI Confirm (Enter or the south
+button by default) to pick up, place or return a stack. The time presets
+share the same clock fractions as the inspector and preserve the frozen-sun
+setting.
+
+The [HUD replay](../tests/replays/hud.json) exercises both menu frontends
+in the UI and DPI suites. It checks hotbar changes, stack IDs and counts,
+map return, interrupted carries and drags, and the total number of world
+edits. To replay at a different aspect ratio, scale `pointer` and `click`
+coordinates around the center of the original 1280×720 frame:
+`point = framebuffer_center + ui_scale * (point - [640, 360])`.
+
+See the [before/after crops](hud-comparison.webp) and [frontend comparison](hud-matrix.webp)
+at 1280×720 (1×), 2560×1440 (2×) and 2520×1080 (1.5×). These use the normal
+generator, seed 4242, spawn camera, default settings with distance 5, and
+the frozen clock at noon, midnight and dusk with diagnostic readouts.
 
 Opening inventory or the map holds the player in place. Wind, actors and
 the clock keep their fixed updates. N freezes or resumes the sun and F12
@@ -146,7 +192,9 @@ the map, pausing and returning to the title. Both [egui](../tests/replays/menu.j
 [RmlUi](../tests/replays/menu-rmlui.json) rename the selected world, reopen
 it with the original seed, cancel deletion and finally confirm removal.
 The recordings check the selected name, open dialog and entry count at
-each transition. The [probe recording](../tests/replays/probe.json)
+each transition. They submit an empty rename, correct it in place, apply
+and discard camera edits, resume a paused world, and finish by creating a
+world with defaults in one click. The [probe recording](../tests/replays/probe.json)
 descends until the ground is within reach, toggles F6 and checks the target
 and [shadow probe](lighting-architecture.md#shadow-diagnostics) state. The
 [egui inspector recording](../tests/replays/basic-inspector.json)

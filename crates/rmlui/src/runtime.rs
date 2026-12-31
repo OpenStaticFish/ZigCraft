@@ -88,6 +88,15 @@ impl RmlUi {
             frame.update()?;
             if matches!(page, Page::Home) {
                 frame.focus(crate::HOME[origin].0)?;
+            } else if let Page::Library {
+                selected: Some(i),
+                modal: None,
+                ..
+            } = page
+                && !matches!(&self.page, Some(Page::Library {selected: Some(old), modal: None, ..}) if i == old)
+            {
+                // Selection follows arrows and the d-pad, independently of Tab focus.
+                frame.reveal(&format!("select-{i}"))?;
             } else if let (Some(Page::Settings { tab: old, .. }), Page::Settings { tab, .. }) =
                 (&self.page, page)
                 && old != tab

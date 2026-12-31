@@ -441,6 +441,12 @@ bool zigcraft_rmlui_document_focus(ZigCraftRmlUiDocument *document, const char *
     return element && element->Focus(focus_visible);
 }
 
+void zigcraft_rmlui_document_reveal(ZigCraftRmlUiDocument *document, const char *element_id) {
+    if (!document || !element_id) return;
+    if (auto *element = as_document(document)->GetElementById(element_id))
+        element->ScrollIntoView(Rml::ScrollIntoViewOptions(Rml::ScrollAlignment::Nearest));
+}
+
 bool zigcraft_rmlui_context_has_focus(ZigCraftRmlUiContext *context, const char *element_id) {
     if (!context || !element_id) return false;
     auto *focused = as_context(context)->GetFocusElement();

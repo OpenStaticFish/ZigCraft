@@ -98,6 +98,39 @@ fn terrain_and_ui_readback() -> Result<()> {
 
 #[test]
 #[ignore = "requires Vulkan and validation layers"]
+fn deferred_readbacks_preserve_each_submission_through_slot_reuse_and_resize() -> Result<()> {
+    let mut renderer = Renderer::new(Vulkan::new(None, options())?);
+    let mut receipts = Vec::new();
+    for channel in [0, 1, 2, 0] {
+        let mut frame = Frame {
+            capture: true,
+            defer_capture: true,
+            ..Default::default()
+        };
+        let mut color = [0., 0., 0., 1.];
+        color[channel] = 1.;
+        frame.ui.rect([10., 10., 60., 20.], color);
+        let output = renderer.render(&frame)?;
+        assert!(output.capture.is_none());
+        let receipt = output.deferred_capture.unwrap();
+        assert!(matches!(
+            receipt.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Empty)
+        ));
+        receipts.push((receipt, color.map(|c| (c * 255.) as u8)));
+    }
+    renderer.resize(256, 156)?;
+    for (receipt, expected) in receipts {
+        let image = receipt.try_recv().unwrap();
+        assert_eq!((image.width, image.height), (320, 180));
+        assert_eq!(pixel(&image, 15, 12), expected);
+    }
+    assert_eq!(renderer.backend().validation_errors(), 0);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
 fn graph_variants_and_recovery() -> Result<()> {
     let device = Vulkan::new(None, options())?;
     let mut renderer = Renderer::new(device);

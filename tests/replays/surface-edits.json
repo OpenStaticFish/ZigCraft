@@ -1,0 +1,62 @@
+{
+  "steps": [
+    {
+      "feet": [12.5, 64, 32.5],
+      "angles": [0, -28],
+      "time": 0.5,
+      "input": { "commands": ["toggle_clock", { "swap": [0, 17] }] },
+      "expect": [[[15, 64, 32], "air"]],
+      "capture": "before.png"
+    },
+    {
+      "input": { "commands": ["place"] },
+      "expect": [[[15, 64, 32], "glowstone"]],
+      "changed_chunks": [
+        [0, 2],
+        [1, 2]
+      ],
+      "capture": "placed.png"
+    },
+    { "ticks": 0, "feet": [14.5, 64, 31.5], "angles": [0, -12], "capture": "west.png" },
+    { "ticks": 6, "input": { "controls": { "movement": [0, 1] } }, "capture": "near.png" },
+    {
+      "ticks": 6,
+      "input": { "controls": { "movement": [0, 1] } },
+      "expect_chunk": [1, 1],
+      "capture": "east.png"
+    },
+    {
+      "feet": [18.5, 64, 32.5],
+      "angles": [180, -22],
+      "input": { "commands": ["break"] },
+      "expect": [[[15, 64, 32], "air"]],
+      "changed_chunks": [
+        [0, 2],
+        [1, 2]
+      ]
+    },
+    { "ticks": 0, "feet": [12.5, 64, 32.5], "angles": [0, -28], "capture": "removed.png" },
+    {
+      "feet": [15.5, 65, 32.5],
+      "angles": [0, 89],
+      "input": { "commands": ["break"] },
+      "expect": [[[15, 70, 32], "air"]],
+      "changed_chunks": [
+        [0, 2],
+        [1, 2]
+      ]
+    },
+    { "ticks": 0, "feet": [12.5, 64, 32.5], "angles": [0, -28], "capture": "open.png" },
+    {
+      "feet": [14.5, 65, 32.5],
+      "angles": [0, 69],
+      "input": { "commands": [{ "select": 7 }, "place"] },
+      "expect": [[[15, 70, 32], "cobblestone"]],
+      "changed_chunks": [
+        [0, 2],
+        [1, 2]
+      ]
+    },
+    { "ticks": 0, "feet": [12.5, 64, 32.5], "angles": [0, -28], "capture": "closed.png" }
+  ]
+}

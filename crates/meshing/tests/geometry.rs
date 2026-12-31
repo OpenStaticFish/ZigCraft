@@ -147,6 +147,56 @@ fn biome_tint_colored_light_and_ambient_occlusion() {
 }
 
 #[test]
+fn a_diagonal_occluder_has_the_same_weight_at_every_corner() {
+    let mut chunk = Chunk::new(ChunkPos::default());
+    chunk.set_block(8, 7, 8, B::STONE);
+    for x in [7, 9] {
+        for z in [7, 9] {
+            chunk.set_block(x, 8, z, B::STONE);
+        }
+    }
+    let mesh = Mesh::build(&chunk, Neighbors::default(), &TILES);
+    let ao: Vec<_> = mesh
+        .solid
+        .iter()
+        .filter(|v| v.packed_meta & 0xffff == 5 && v.pos[1] == 8.)
+        .map(|v| v.packed_meta >> 24)
+        .collect();
+    assert_eq!(ao, [204; 6]);
+}
+
+#[test]
+fn one_side_occluder_counts_once_at_a_chunk_corner() {
+    let corner_ao = |i: usize| {
+        let mut chunk = Chunk::new(ChunkPos::default());
+        let mut east = Chunk::new(ChunkPos::new(1, 0));
+        chunk.set_block(i, 7, i, B::STONE);
+        if i == 15 {
+            east.set_block(0, 8, i, B::STONE);
+        } else {
+            chunk.set_block(i + 1, 8, i, B::STONE);
+        }
+        let mesh = Mesh::build(
+            &chunk,
+            Neighbors {
+                east: Some(&east),
+                ..Default::default()
+            },
+            &TILES,
+        );
+        let high = (i + 1) as f32;
+        let vertex = mesh
+            .solid
+            .iter()
+            .find(|v| v.packed_meta & 0xffff == 5 && v.pos == [high, 8., high])
+            .unwrap();
+        vertex.packed_meta >> 24
+    };
+    assert_eq!(corner_ao(8), 204);
+    assert_eq!(corner_ao(15), corner_ao(8));
+}
+
+#[test]
 fn rebuilding_a_section_equals_a_full_rebuild() {
     let mut c = Chunk::new(ChunkPos::default());
     c.set_block(4, 40, 0, B::STONE);

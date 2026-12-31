@@ -1,5 +1,5 @@
 //! Deterministic, tick-based recordings exercise the same rules and renderer as
-//! interactive play. Every checkpoint waits for edited geometry and lighting.
+//! interactive play. Checkpoints settle by default; live steps draw every tick.
 use anyhow::{Context, Result, ensure};
 use glam::Vec3;
 use serde::Deserialize;
@@ -16,6 +16,7 @@ struct Recording {
     steps: Vec<Step>,
     #[serde(default)]
     show_hand: bool,
+    lpv: Option<bool>,
 }
 
 #[derive(Default, Deserialize)]
@@ -25,6 +26,8 @@ struct Step {
     /// Yaw and pitch in degrees.
     angles: Option<[f32; 2]>,
     ticks: Option<u32>,
+    /// Keep normal streaming budgets and temporal history between frames.
+    live: bool,
     input: Input,
     expect: Vec<([i32; 3], String)>,
     changed_chunks: Vec<[i32; 2]>,
@@ -38,6 +41,8 @@ struct Step {
     expect_drift: Option<glam::DVec2>,
     expect_time: Option<f32>,
     capture: Option<String>,
+    /// Also save the intermediate frames of a live checkpoint.
+    capture_ticks: bool,
 }
 
 pub fn run<B: Backend>(
@@ -53,9 +58,24 @@ pub fn run<B: Backend>(
     let recording: Recording = serde_json::from_slice(&data)?;
     ensure!(!recording.steps.is_empty(), "empty replay");
     let mut settings = settings.clone();
+    if let Some(enabled) = recording.lpv {
+        settings.lpv_enabled = enabled;
+    }
     play.settle()?;
     scene.sync(renderer, &mut play.world, usize::MAX)?;
     for (index, step) in recording.steps.into_iter().enumerate() {
+        if let Some(name) = &step.capture {
+            ensure!(
+                Path::new(name)
+                    .file_name()
+                    .is_some_and(|s| s == name.as_str()),
+                "invalid screenshot name"
+            );
+        }
+        ensure!(
+            !step.capture_ticks || (step.live && step.capture.is_some()),
+            "step {index} needs a named live capture"
+        );
         if let Some(time) = step.time {
             ensure!((0.0..1.0).contains(&time), "invalid time in step {index}");
             play.game.environment.clock.set(time);
@@ -81,7 +101,9 @@ pub fn run<B: Backend>(
             ensure!(point.is_finite(), "nonfinite replay position");
             play.game.player.teleport(point);
             play.game.release_input();
-            play.settle()?;
+            if !step.live {
+                play.settle()?;
+            }
             scene.reset_history = true;
         }
         if let Some([yaw, pitch]) = step.angles {
@@ -97,14 +119,47 @@ pub fn run<B: Backend>(
             })
             .collect();
         let mut input = step.input;
-        for _ in 0..step.ticks.unwrap_or(1) {
+        let ticks = step.ticks.unwrap_or(1);
+        ensure!(!step.live || ticks > 0, "live step {index} needs a tick");
+        // Let readbacks retire with the normal frames in flight. Keep the
+        // receipts in tick order and encode only after the edit window.
+        let mut captures = Vec::new();
+        if step.capture_ticks {
+            let [width, height] = renderer.extent().map(u128::from);
+            ensure!(
+                width * height * 4 * u128::from(ticks - 1) <= 256 << 20,
+                "step {index} exceeds 256 MiB of live captures"
+            );
+        }
+        for tick in 0..ticks {
             play.advance(TICK, input.clone())?;
             input.commands.clear();
             input.controls.look = glam::Vec2::ZERO;
             play.game.drain_events().for_each(drop);
+            if step.live {
+                scene.stream(
+                    renderer,
+                    &mut play.world,
+                    crate::interactive::FRAME_UPLOAD_BYTES,
+                )?;
+                // The last tick is drawn by the common checkpoint path.
+                if tick + 1 < ticks {
+                    let mut frame =
+                        scene.frame(renderer, play, materials, &settings, recording.show_hand)?;
+                    frame.capture = step.capture_ticks;
+                    frame.defer_capture = step.capture_ticks;
+                    let rendered = renderer.render(&frame)?;
+                    ensure!(rendered.rendered, "skipped live frame in step {index}");
+                    if step.capture_ticks {
+                        captures.push(rendered.deferred_capture.context("missing live receipt")?);
+                    }
+                }
+            }
         }
-        play.settle()?;
-        scene.sync(renderer, &mut play.world, usize::MAX)?;
+        if !step.live {
+            play.settle()?;
+            scene.sync(renderer, &mut play.world, usize::MAX)?;
+        }
         if let Some(expected) = step.expect_grounded_actors {
             let actual = play
                 .game
@@ -169,16 +224,17 @@ pub fn run<B: Backend>(
         }
         ensure!(rendered.rendered, "replay frame was skipped");
         if let Some(name) = step.capture {
-            ensure!(
-                Path::new(&name)
-                    .file_name()
-                    .is_some_and(|s| s == name.as_str()),
-                "invalid screenshot name"
-            );
+            if !captures.is_empty() {
+                renderer.wait_idle()?;
+            }
             crate::capture::write(
-                &out.join(name),
+                &out.join(&name),
                 &rendered.capture.context("missing replay capture")?,
             )?;
+            for (i, receipt) in captures.into_iter().enumerate() {
+                let capture = receipt.try_recv().context("missing retired live frame")?;
+                crate::capture::write(&out.join(format!("{name}.{:02}.png", i + 1)), &capture)?;
+            }
         }
         tracing::info!(
             step = index,

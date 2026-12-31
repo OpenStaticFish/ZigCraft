@@ -9,22 +9,23 @@
         <div class="header">
           <div class="kicker">PREFERENCES</div>
           <h1>Settings</h1>
-          <p class="copy">Adjust your preferences, then apply your changes.</p>
+          <p id="settings-hint" class="copy"></p>
         </div>
         <div class="tabs">
-          <button id="tab-display" class="active">DISPLAY</button>
-          <button id="tab-camera">CAMERA</button>
-          <button id="tab-world">WORLD</button>
-          <button id="tab-rendering">RENDERING</button>
-          <button id="tab-audio">AUDIO</button>
-          <button id="tab-controls">CONTROLS</button>
+          <button id="tab-display" class="active">Display</button>
+          <button id="tab-camera">Camera</button>
+          <button id="tab-world">World</button>
+          <button id="tab-rendering">Graphics</button>
+          <button id="tab-audio">Sound</button>
+          <button id="tab-controls">Controls</button>
         </div>
         <div class="content">
           <div id="settings-list" class="settings-list"></div>
         </div>
         <div class="footer">
-          <button id="cancel">CANCEL</button>
-          <div class="footer-right"><button id="apply" class="primary">APPLY</button></div>
+          <button id="cancel">Cancel</button>
+          <span id="draft-status" class="status"></span>
+          <div class="footer-right"><button id="apply" class="primary">Apply</button></div>
         </div>
       </div>
     </div>

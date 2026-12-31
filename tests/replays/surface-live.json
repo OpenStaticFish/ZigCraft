@@ -1,0 +1,108 @@
+{
+  "lpv": true,
+  "steps": [
+    {
+      "feet": [12.5, 64, 32.5],
+      "angles": [0, -28],
+      "time": 0.5,
+      "weather": { "wind": [0, 0], "coverage": 0.42 },
+      "input": { "commands": ["toggle_clock", { "swap": [0, 17] }] },
+      "capture": "before.png"
+    },
+    {
+      "live": true,
+      "ticks": 30,
+      "capture_ticks": true,
+      "input": { "commands": ["place"] },
+      "expect": [[[15, 64, 32], "glowstone"]],
+      "changed_chunks": [
+        [0, 2],
+        [1, 2]
+      ],
+      "capture": "lit.png"
+    },
+    { "live": true, "ticks": 4, "capture": "stable.png" },
+    { "live": true, "feet": [14.5, 64, 31.5], "angles": [0, -12], "capture": "west.png" },
+    {
+      "live": true,
+      "ticks": 6,
+      "input": { "controls": { "movement": [0, 1] } },
+      "capture": "near.png"
+    },
+    { "live": true, "input": { "controls": { "movement": [0, 1] } }, "capture": "stride1.png" },
+    { "live": true, "input": { "controls": { "movement": [0, 1] } }, "capture": "stride2.png" },
+    { "live": true, "input": { "controls": { "movement": [0, 1] } }, "capture": "stride3.png" },
+    { "live": true, "input": { "controls": { "movement": [0, 1] } }, "capture": "stride4.png" },
+    { "live": true, "input": { "controls": { "movement": [0, 1] } }, "capture": "stride5.png" },
+    {
+      "live": true,
+      "input": { "controls": { "movement": [0, 1] } },
+      "expect_chunk": [1, 1],
+      "capture": "east.png"
+    },
+    { "live": true, "feet": [18.5, 64, 32.5], "angles": [180, -22], "capture": "east-lit.png" },
+    {
+      "live": true,
+      "ticks": 30,
+      "capture_ticks": true,
+      "input": { "commands": ["break"] },
+      "expect": [[[15, 64, 32], "air"]],
+      "changed_chunks": [
+        [0, 2],
+        [1, 2]
+      ],
+      "capture": "removed.png"
+    },
+    { "live": true, "ticks": 4, "capture": "dark.png" },
+    { "live": true, "feet": [15.5, 65, 32.5], "angles": [0, 89], "capture": "roof.png" },
+    {
+      "live": true,
+      "ticks": 30,
+      "capture_ticks": true,
+      "input": { "commands": ["break"] },
+      "expect": [[[15, 70, 32], "air"]],
+      "changed_chunks": [
+        [0, 2],
+        [1, 2]
+      ],
+      "capture": "open.png"
+    },
+    { "live": true, "ticks": 4, "capture": "open-stable.png" },
+    { "live": true, "feet": [14.5, 65, 32.5], "angles": [0, 69], "capture": "hole.png" },
+    {
+      "live": true,
+      "ticks": 30,
+      "capture_ticks": true,
+      "input": { "commands": [{ "select": 7 }, "place"] },
+      "expect": [[[15, 70, 32], "cobblestone"]],
+      "changed_chunks": [
+        [0, 2],
+        [1, 2]
+      ],
+      "capture": "closed.png"
+    },
+    { "live": true, "ticks": 4, "capture": "closed-stable.png" },
+    { "feet": [9.5, 66, 25.5], "angles": [-118, -13], "ticks": 0, "capture": "clear.png" },
+    {
+      "live": true,
+      "ticks": 10,
+      "weather": { "wind": [6, 0], "coverage": 0.6 },
+      "expect_drift": [1, 0],
+      "capture": "gather.png"
+    },
+    {
+      "live": true,
+      "ticks": 10,
+      "weather": { "wind": [6, 0], "coverage": 0.7 },
+      "expect_drift": [2, 0],
+      "capture": "cloudy.png"
+    },
+    {
+      "live": true,
+      "ticks": 10,
+      "weather": { "wind": [6, 0], "coverage": 0.82 },
+      "expect_drift": [3, 0],
+      "capture": "overcast.png"
+    }
+  ]
+}
