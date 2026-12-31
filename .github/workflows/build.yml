@@ -38,7 +38,7 @@ jobs:
   affected:
     needs: changes
     if: needs.changes.outputs.affected == 'true'
-    runs-on: celesto-memory
+    runs-on: celesto-small
     permissions:
       contents: read
     timeout-minutes: 30
@@ -81,7 +81,7 @@ jobs:
     if: needs.changes.outputs.game == 'true'
     permissions:
       contents: read
-    runs-on: celesto-memory
+    runs-on: celesto-small
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -152,7 +152,7 @@ jobs:
     if: needs.changes.outputs.game == 'true'
     permissions:
       contents: read
-    runs-on: celesto-memory
+    runs-on: ${{ matrix.profile == 'debug' && 'celesto-small' || 'celesto-memory' }}
     timeout-minutes: 60
     needs: changes
     strategy:
