@@ -93,6 +93,7 @@ pub fn schedule(frame: &Frame, visible: &[usize]) -> impl Iterator<Item = Pass> 
     }
     let has = |layer: Layer| layers[layer as usize];
     let water = s.water && has(Layer::Water);
+    let clouds = s.clouds && has(Layer::Cloud);
     let shadows = s.needs_shadow_maps();
     let geometry = s.ssao_active() || s.taa_active() || (water && s.water_uses_depth());
     let ui = s.shadow_map_preview.is_some() || !frame.ui.batches.is_empty();
@@ -110,10 +111,10 @@ pub fn schedule(frame: &Frame, visible: &[usize]) -> impl Iterator<Item = Pass> 
         // Also establishes a clear for a frame with only UI.
         Some(Pass::Opaque),
         has(Layer::Entity).then_some(Pass::Entity),
-        has(Layer::Cloud).then_some(Pass::CloudLayer),
-        (water && has(Layer::Cloud)).then_some(Pass::CloudBehindWater),
+        clouds.then_some(Pass::CloudLayer),
+        (water && clouds).then_some(Pass::CloudBehindWater),
         water.then_some(Pass::Water),
-        has(Layer::Cloud).then_some(Pass::Cloud),
+        clouds.then_some(Pass::Cloud),
         has(Layer::Outline).then_some(Pass::Outline),
         has(Layer::Hand).then_some(Pass::Hand),
         s.taa_active().then_some(Pass::Taa),
@@ -137,6 +138,22 @@ pub fn build(frame: &Frame, visible: &[usize]) -> Vec<Pass> {
 mod tests {
     use super::*;
     use glam::Vec3;
+
+    #[test]
+    fn disabled_clouds_cannot_be_scheduled_by_visible_indices() {
+        let mut frame = Frame::default();
+        frame.settings.water = true;
+        frame.settings.clouds = false;
+        frame.settings.msaa_samples = 4;
+        for layer in [Layer::Water, Layer::Cloud] {
+            frame.draws.push(Draw::new(MeshId(1), Vec3::NEG_Z, layer));
+        }
+        let water_only = build(&frame, &[0]);
+        assert!(water_only.contains(&Pass::Water));
+        assert_eq!(build(&frame, &[0, 1]), water_only);
+        frame.settings.clouds = true;
+        assert!(build(&frame, &[0, 1]).contains(&Pass::CloudBehindWater));
+    }
 
     #[test]
     fn optional_fallbacks_do_not_hide_out_of_order_producers() {

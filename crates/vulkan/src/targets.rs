@@ -173,6 +173,7 @@ pub struct Targets {
     // Lazy and retained with this extent's framebuffer cache. Visibility
     // changes must not replace the scene targets or reset temporal history.
     pub clouds: Option<CloudTargets>,
+    pub cloud_allocation_failed: bool,
     pub ao: Image,
     pub blur: Image,
     pub taa: [Image; 2],
@@ -193,28 +194,37 @@ pub struct CloudWater {
 }
 
 impl Targets {
-    pub fn ensure_clouds(&mut self, gpu: &Gpu, water: bool) -> Result<()> {
-        let layer = |format| {
-            Image::new(
+    pub fn ensure_clouds(&mut self, gpu: &Gpu, water: bool, budget: u64) -> Result<()> {
+        let layer = |format, limit| {
+            Image::new_with_limit(
                 gpu,
                 ImageInfo {
                     samples: self.key.samples,
                     ..ImageInfo::target(self.key.size, format)
                 },
+                limit,
             )
         };
+        let split = |front: &Image| {
+            let remaining = budget.saturating_sub(front.allocation_bytes());
+            let behind = layer(HDR, remaining)?;
+            let water_depth = layer(DEPTH, remaining - behind.allocation_bytes())?;
+            Ok::<_, RenderError>(CloudWater {
+                behind,
+                water_depth,
+            })
+        };
+        // Publish the set only after all requested images exist. Failed
+        // additions drop their private images without disturbing in-flight views.
         if self.clouds.is_none() {
-            self.clouds = Some(CloudTargets {
-                front: layer(HDR)?,
-                water: None,
-            });
-        }
-        let clouds = self.clouds.as_mut().unwrap();
-        if water && clouds.water.is_none() {
-            clouds.water = Some(CloudWater {
-                behind: layer(HDR)?,
-                water_depth: layer(DEPTH)?,
-            });
+            let front = layer(HDR, budget)?;
+            let water = water.then(|| split(&front)).transpose()?;
+            self.clouds = Some(CloudTargets { front, water });
+        } else if let Some(clouds) = &mut self.clouds
+            && water
+            && clouds.water.is_none()
+        {
+            clouds.water = Some(split(&clouds.front)?);
         }
         Ok(())
     }
@@ -276,6 +286,7 @@ impl Targets {
             velocity: geometry_output(VELOCITY, key.taa)?,
             geometry_depth: target(geometry, DEPTH)?,
             clouds: None,
+            cloud_allocation_failed: false,
             ao: target(single(key.ssao), AO)?,
             blur: target(single(key.ssao), AO)?,
             taa: [target(single(key.taa), HDR)?, target(single(key.taa), HDR)?],

@@ -1024,6 +1024,9 @@ fn sky_no_sample_shading_uses_one_depth_at_a_sloping_water_crossing() -> Result<
         },
     )?);
     assert!(!r.backend().supports_sample_shading());
+    if r.capabilities().msaa_samples & 4 == 0 {
+        return Ok(());
+    }
     let mut f = Frame {
         capture: true,
         ..Default::default()
@@ -1061,6 +1064,7 @@ fn sky_no_sample_shading_uses_one_depth_at_a_sloping_water_crossing() -> Result<
         let expected = capture(&mut r, &f)?;
         f.settings.msaa_samples = 4;
         let actual = capture(&mut r, &f)?;
+        assert_eq!(r.backend().effective_samples(), Some(1));
         assert_eq!(changed_pixels(&expected, &actual), 0);
         colors.push(pixel(&actual, 160, 90));
     }
@@ -1073,14 +1077,13 @@ fn sky_no_sample_shading_uses_one_depth_at_a_sloping_water_crossing() -> Result<
 fn sky_dry_clouds_allocate_only_one_accumulator() -> Result<()> {
     let (mut r, mut f) = fixture()?;
     f.settings.msaa_samples = 4;
-    f.settings.water = false;
+    f.settings.water = true;
     f.settings.clouds = true;
     let id = r.upload_mesh(&quad())?;
     let base = r.render(&f)?.stats.texture_count;
     f.draws.push(Draw::new(id, Vec3::NEG_Z * 5., Layer::Cloud));
     let dry = r.render(&f)?;
     assert_eq!(dry.stats.texture_count, base + 1);
-    f.settings.water = true;
     f.draws.push(Draw::new(id, Vec3::NEG_Z * 4., Layer::Water));
     r.render(&f)?;
     f.draws.pop();
@@ -1090,6 +1093,43 @@ fn sky_dry_clouds_allocate_only_one_accumulator() -> Result<()> {
         0
     );
     assert_eq!(r.backend().validation_errors(), 0);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn sky_failed_cloud_allocation_keeps_water_and_recovers_on_resize() -> Result<()> {
+    // 320x180 at 1x needs over 1 MiB for a split layer. At quarter
+    // scale all three images fit, including driver padding.
+    let mut r = Renderer::new(Vulkan::new(
+        None,
+        VulkanOptions {
+            cloud_budget: 900 * 1024,
+            ..options()
+        },
+    )?);
+    let mut f = Frame {
+        capture: true,
+        ..Default::default()
+    };
+    f.settings.shadows = false;
+    f.settings.reflections = false;
+    f.settings.water = true;
+    f.settings.clouds = true;
+    f.settings.msaa_samples = 1;
+    let id = r.upload_mesh(&quad())?;
+    f.draws.push(Draw::new(id, Vec3::NEG_Z * 6., Layer::Water));
+    let baseline = r.render(&f)?;
+    f.draws.push(Draw::new(id, Vec3::NEG_Z * 4., Layer::Cloud));
+    let failed = r.render(&f)?;
+    assert_eq!(failed.stats.texture_count, baseline.stats.texture_count);
+    let water = baseline.capture.unwrap();
+    assert_eq!(changed_pixels(&water, &failed.capture.unwrap()), 0);
+    assert_eq!(changed_pixels(&water, &capture(&mut r, &f)?), 0);
+    f.settings.resolution_scale = 0.25;
+    let recovered = capture(&mut r, &f)?;
+    f.draws.pop();
+    assert_ne!(changed_pixels(&recovered, &capture(&mut r, &f)?), 0);
     Ok(())
 }
 

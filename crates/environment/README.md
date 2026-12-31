@@ -49,7 +49,10 @@ coverage and use thickness-weighted color within each layer. Without sample
 shading, enabling clouds and water together selects one scene sample so
 both depths are evaluated at the same position. Dry views need only one
 accumulator. Water depth and the rear accumulator are allocated on first
-joint use and retained with the scene generation.
+joint use and retained with the scene generation. If optional images
+do not fit, the backend retries after retiring an overlapping generation
+when present, then omits clouds until the next target generation. The
+user's cloud and water settings are preserved.
 Volume boundaries each carry half the thickness and fade within three
 blocks of the eye, so the far boundary remains visible during flight
 through a cloud. Flat clouds are two-sided. The opaque shadow maps
