@@ -1,6 +1,8 @@
 # Water depth and shore contacts
 
-Left: `e867e312`. Right: depth and shoreline changes alone. From the top:
+Left: `e867e312`. Right: `2d82a03e`, depth and shoreline changes alone.
+These captures isolate the change before the [reflection work](water-reflection.md).
+From the top:
 river bend, bank, sand shelf, deep ocean, grazing view and looking up
 through the surface. The sand shelf is one block deep; the ocean bed at
 the last camera location is twelve blocks below the surface.
@@ -51,6 +53,15 @@ connected to water. They are empty for reflections and the hand. This
 approximation covers the normal 0.03-block near plane and assumes the last
 column continues beyond the footprint. It does not trace multiple pools.
 
+At the streaming limit, submerged rays can miss both the bed and the
+underside. The fading bed and the background use the same deep-water
+tint there. Upward rays that exit before the fade retain the sky behind
+the visible surface. The Low sunset `below.png` in the
+[reflection replay](../../tests/replays/water-reflection.json) shows
+the boundary before (`3f11e645`, left) and after the fix (right).
+
+![Underwater sunset at the streaming limit, before and after](water-horizon.webp)
+
 The two bounds add 32 bytes to the scene uniform. The CPU shares an
 immutable chunk snapshot with each uploaded mesh group so an edit cannot
 change the tint ahead of the visible surface. Changes to voxels or lighting
@@ -61,13 +72,18 @@ metadata) until the replacement uploads or the chunk is evicted.
 
 Radeon RX 5700 XT (RADV NAVI10), Vulkan 1.3, offscreen release, one
 serialized run per configuration. Median GPU timestamps, milliseconds,
-before → after. The last column is the highest reported application-local
-allocation, unchanged in each pair.
+`e867e312` → `2d82a03e`. The last column is the highest reported
+application-local allocation, unchanged in each pair.
 
 | Settings | Whole frame | Water pass | Local MiB |
 | --- | ---: | ---: | ---: |
 | Default, distance 15, 4× MSAA | 9.941 → 10.094 | 0.776 → 0.789 | 368.04 |
 | Low, distance 6, 1× | 3.290 → 3.348 | 0.654 → 0.659 | 117.42 |
+
+With the reflection changes (`f817de4f`) and underwater horizon fix,
+the same run measured 9.930 ms Default and 3.213 ms Low, including
+0.813 and 0.673 ms for water. Peak local allocation was 368.04 and
+110.40 MiB respectively. Low now skips the planar pass.
 
 For timing, keep just the first step, remove `capture`, set pitch to −48°
 and append 304 copies of `{"live": true}`. Run as above at 1920×1080

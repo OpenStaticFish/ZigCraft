@@ -22,7 +22,7 @@ layout(set = 0, binding = 0) uniform GlobalUniforms {
     vec4 sun_dir;
     vec4 sun_color;
     vec4 fog_color;
-    vec4 reserved0;
+    vec4 water_projection;
     vec4 params;
     vec4 lighting;
     vec4 render_flags;
@@ -30,6 +30,13 @@ layout(set = 0, binding = 0) uniform GlobalUniforms {
     vec4 pbr_params;
     vec4 volumetric_params;
     vec4 viewport_size;
+    vec4 lpv_params;
+    vec4 lpv_origin;
+    vec4 sky_color;
+    vec4 sky_ray_offset;
+    vec4 horizon_color;
+    vec4 water_bottom;
+    vec4 water_top;
 } global;
 
 #include "sky_background.glsl"

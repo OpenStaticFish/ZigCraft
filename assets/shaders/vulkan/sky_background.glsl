@@ -1,6 +1,8 @@
 #include "atmosphere.glsl"
 #include "sky_volume.glsl"
 #include "solar_body.glsl"
+#include "stream_edge.glsl"
+#include "water_optics.glsl"
 
 vec2 skyHash22(vec2 p) {
     float n = skyHash(p);
@@ -57,6 +59,16 @@ vec3 skyBackground(vec3 dir, vec3 horizon, vec4 sky, float height, vec3 sun,
     }
 
     finalColor = skyVolume(finalColor, dir);
+
+    // The sky and the fading bed must agree where streamed ocean geometry
+    // ends. Leave rays that exit through a visible surface to water.frag.
+    if (global.water_top != global.water_bottom && global.params.z > 0.5 && global.fog_color.w > 0.0) {
+        vec3 ray = dir * (global.fog_color.w / max(length(dir.xz), 0.001));
+        float view_z = (global.view_proj * vec4(ray, 0.0)).w;
+        float submerged = waterPathWeight(ray, view_z, WATER_HORIZON);
+        float light_level = clamp(global.lighting.x + global.params.w * 0.25, 0.1, 1.0);
+        finalColor = mix(finalColor, waterTint(0.0) * light_level, submerged);
+    }
 
     // Static sub-code-value dither in approximately display space.
     float noise = skyHash(gl_FragCoord.xy) - 0.5;

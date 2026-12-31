@@ -1,5 +1,4 @@
 #include "sky_background.glsl"
-#include "stream_edge.glsl"
 
 vec3 edgeFog(vec3 color, vec3 position, float fog, vec3 dir, float footprint) {
     vec3 hazy = mix(color, global.fog_color.rgb, fog);

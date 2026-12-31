@@ -44,7 +44,6 @@ layout(set = 0, binding = 0) uniform GlobalUniforms {
     vec4 water_top;
 } global;
 #include "edge_fog.glsl"
-#include "water_optics.glsl"
 
 // Constants
 const float PI = 3.14159265359;
@@ -618,11 +617,12 @@ void main() {
                                   : edgeFog(color, vFragPosWorld, fogFactor, skyRay, skyPixel);
     }
 
-    float immersion = bedAbsorptionWeight(vFragPosWorld, vViewDepth, global.water_projection.x, false);
+    float immersion = waterPathWeight(vFragPosWorld, vViewDepth, WATER_BED);
     if (immersion > 0.0) {
         float transmission = waterTransmission(viewDistance * immersion);
         float light_level = clamp(global.lighting.x + vSkyLight * global.params.w * 0.25, 0.1, 1.0);
-        color = mix(waterTint(transmission) * light_level, color, transmission);
+        float edge = global.params.z > 0.5 ? streamEdge(vFragPosWorld.xz, global.fog_color.w) : 0.0;
+        color = mix(color, waterTint(transmission) * light_level, (1.0 - transmission) * (1.0 - edge));
     }
 
     float debugChannel = global.viewport_size.w;

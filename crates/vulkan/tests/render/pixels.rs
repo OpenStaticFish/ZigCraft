@@ -1030,6 +1030,43 @@ fn water_side_entry_converges_on_the_lit_wall_before_clipping() -> Result<()> {
 
 #[test]
 #[ignore = "requires Vulkan and validation layers"]
+fn water_horizon_matches_the_submerged_stream_edge() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.sky = true;
+    f.settings.fog = true;
+    f.sky.fog_end = 32.;
+    f.sky.horizon_color = Vec3::new(0.9, 0.3, 0.05);
+    let dry = capture(&mut r, &f)?;
+    f.camera_water = [[-8., 1.]; 4];
+    let open = capture(&mut r, &f)?;
+    let horizon = pixel(&open, 160, 90);
+    assert!(horizon[2] > horizon[0], "{horizon:?}");
+    assert_ne!(horizon, pixel(&dry, 160, 90));
+    // At this angle the underside intersects the ray about 23 blocks
+    // away, inside the 18.56..32 streaming fade. Its backdrop must
+    // already be fully submerged before the surface loses opacity.
+    let fading = pixel(&open, 160, 84);
+    for i in 0..3 {
+        assert!(
+            fading[i].abs_diff(horizon[i]) <= 2,
+            "{fading:?} vs {horizon:?}"
+        );
+    }
+    // A steep upward ray exits before the streaming fade. The visible
+    // interface alone will attenuate it, so leave its background intact.
+    assert_eq!(pixel(&open, 160, 45), pixel(&dry, 160, 45));
+    let mesh = r.upload_mesh(&quad())?;
+    f.draws
+        .push(Draw::new(mesh, Vec3::NEG_Z * 32., Layer::Opaque));
+    let edge = center(&mut r, &f)?;
+    for i in 0..3 {
+        assert!(edge[i].abs_diff(horizon[i]) <= 2, "{edge:?} vs {horizon:?}");
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
 fn water_reference_ignores_the_unmirrored_pass_when_the_camera_enters_a_pool() -> Result<()> {
     let (mut r, mut f) = water_mirror()?;
     f.settings.projection_mode = ProjectionMode::Reference;

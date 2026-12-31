@@ -9,10 +9,15 @@ vec3 waterTint(float transmission) {
     return mix(deep, shallow, transmission);
 }
 
-// Intersect the local columns in units of near-plane distance. Both passes
+const int WATER_SURFACE = 0;
+const int WATER_BED = 1;
+const int WATER_HORIZON = 2;
+
+// Intersect the local columns in units of near-plane distance. All passes
 // see the same entry, including when it is a side just beyond the near point.
-float bedAbsorptionWeight(vec3 ray, float view_z, float near_z, bool surface) {
+float waterPathWeight(vec3 ray, float view_z, int target) {
     if (global.water_top == global.water_bottom) return 0.0;
+    float near_z = global.water_projection.x;
     vec3 step_ray = ray * (near_z / view_z);
     // Parallel rays on a grid plane belong to its positive cell.
     vec3 inv = mix(vec3(-1.0), vec3(1.0), greaterThanEqual(step_ray, vec3(0.0)))
@@ -21,10 +26,11 @@ float bedAbsorptionWeight(vec3 ray, float view_z, float near_z, bool surface) {
     float hit = view_z / near_z;
     float entry = 2.0;
     float last_wet = 0.0;
+    float horizon = 1.0;
     for (int i = 0; i < 4; ++i) {
         float bottom = global.water_bottom[i];
         float top = global.water_top[i];
-        if (bottom >= top || (!surface && ray.y >= top)) continue;
+        if (bottom >= top || (target == WATER_BED && ray.y >= top)) continue;
         vec2 cell = start + vec2(i & 1, i >> 1);
         vec3 a = vec3(cell.x, bottom, cell.y) * inv;
         vec3 b = vec3(cell.x + 1.0, top, cell.y + 1.0) * inv;
@@ -34,16 +40,20 @@ float bedAbsorptionWeight(vec3 ray, float view_z, float near_z, bool surface) {
         float leave = min(min(hi.x, hi.y), hi.z);
         if (leave <= max(1.0, enter)) continue;
         // Fade only the matching interface; never tint an occluder in front.
-        if (surface ? abs(enter - hit) > 0.0001 : enter >= hit) continue;
+        if (target == WATER_SURFACE ? abs(enter - hit) > 0.0001 : enter >= hit) continue;
         entry = min(entry, enter);
+        // Fill behind the distant underside before its alpha starts to fade.
+        // Fading both at once would leak a bright strip of sky between them.
+        if (target == WATER_HORIZON && leave > last_wet && ray.y > 0.0)
+            horizon = streamEdge(ray.xz * (top / ray.y), STREAM_FADE_START * global.fog_color.w);
         last_wet = max(last_wet, leave);
     }
-    if (!surface) {
+    if (target != WATER_SURFACE) {
         // An exit into a dry neighbour leaves the wall beyond it untinted.
         // Beyond the sampled footprint assume the last water column continues.
         vec2 edge = max(start * inv.xz, (start + 2.0) * inv.xz);
         float end = min(hit, min(edge.x, edge.y));
         if (last_wet < end * 0.99999) return 0.0;
     }
-    return 1.0 - smoothstep(1.0, 2.0, entry);
+    return horizon * (1.0 - smoothstep(1.0, 2.0, entry));
 }
