@@ -77,6 +77,32 @@ fn spruce_skirts_replay_two_blocks_out_and_around_a_negative_corner() {
 }
 
 #[test]
+fn rolling_plains_leave_open_ground_between_tufts() {
+    let world = Generator::new(GeneratorId::Overworld, 1337);
+    let (mut grass, mut flowers) = (0, 0);
+    // A gentle slope across spawn, including steps on chunk boundaries.
+    for z in -3..=1 {
+        for x in -2..=2 {
+            let chunk = world.generate(ChunkPos::new(x, z));
+            for (i, &h) in chunk.heightmap.iter().enumerate() {
+                match chunk.block(i % 16, h as usize + 1, i / 16) {
+                    B::STONE_SLAB | B::COBBLESTONE | B::MOSSY_COBBLESTONE => {
+                        panic!("unexpected rock in {:?} column {i}", chunk.pos);
+                    }
+                    B::TALL_GRASS => grass += 1,
+                    B::FLOWER_RED | B::FLOWER_YELLOW => flowers += 1,
+                    _ => {}
+                }
+            }
+        }
+    }
+    assert!(
+        grass > 0 && flowers > 0 && grass + flowers < 256,
+        "{grass} {flowers}"
+    );
+}
+
+#[test]
 fn banks_are_grounded_and_water_and_spawn_stay_open() {
     let world = Generator::new(GeneratorId::Overworld, 42);
     let terrain = Generator::with_revision(
@@ -130,7 +156,27 @@ fn banks_are_grounded_and_water_and_spawn_stay_open() {
         }
     }
     assert!(
-        water > 0 && tufts > 0 && stones > 0 && flowers > 0,
+        water > 0 && tufts > 0 && stones == 0 && flowers > 0,
         "{water} {tufts} {stones} {flowers}"
     );
+}
+
+#[test]
+fn steep_rock_faces_still_have_outcrops() {
+    let world = Generator::new(GeneratorId::Overworld, 987654321);
+    let chunk = world.generate(ChunkPos::new(1, -7));
+    assert!(chunk.heightmap.iter().enumerate().any(|(i, &h)| {
+        let (x, z) = (i % 16, i / 16);
+        x > 0
+            && x < 15
+            && z > 0
+            && z < 15
+            && [i - 1, i + 1, i - 16, i + 16]
+                .iter()
+                .any(|&j| chunk.heightmap[j].abs_diff(h) > 1)
+            && matches!(
+                chunk.block(x, h as usize + 1, z),
+                B::STONE_SLAB | B::COBBLESTONE | B::MOSSY_COBBLESTONE
+            )
+    }));
 }

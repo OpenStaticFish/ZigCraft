@@ -1,7 +1,8 @@
 //! Revision 5. Thin potential roots in world space before sampling expensive
 //! surfaces. Neither a failed placement nor a chunk boundary advances a stream.
 use super::{
-    B, Chunk, Controls, HEIGHT, Overworld, Random, SIDE, Sample, Site, Tree, biome_definition,
+    B, Biome, Chunk, Controls, HEIGHT, Overworld, Random, SIDE, Sample, Site, Tree,
+    biome_definition,
 };
 use crate::overworld::{noise::smoothstep, schematics::canopy};
 
@@ -156,6 +157,7 @@ impl Patch<'_> {
                 depth,
                 vegetation: Controls::blended(self.world.region_seed(), wx, wz).vegetation,
                 variant: None,
+                palette_rocks: false, // Only the relief-aware pass below places rocks.
             };
             if depth > 0 {
                 // Keep the surface water layer unbroken, even over river beds.
@@ -175,11 +177,27 @@ impl Patch<'_> {
             let patch = self.world.fields.detail.sample(wx as f32, wz as f32, 8., 2);
             let scatter = self.world.fields.alt.sample(wx as f32, wz as f32, 5., 2);
             let moist = s.humidity > 0.55 || bank;
-            let rock = matches!(
-                site.ground,
-                B::GRASS | B::STONE | B::GRAVEL | B::SAND | B::DIRT
+            let exposed = matches!(site.ground, B::STONE | B::GRAVEL);
+            let mountain = matches!(
+                biome,
+                Biome::Mountains | Biome::StonyPeaks | Biome::JaggedPeaks
             );
-            let cover = if rock && (slope > 0 || bank) && scatter > 0.34 && rng.unit() < 0.72 {
+            let rock = (slope > 1 && matches!(site.ground, B::GRASS | B::DIRT))
+                || (exposed && (slope > 1 || mountain || bank || biome == Biome::StonyShore));
+            let grassland = matches!(
+                biome,
+                Biome::Plains
+                    | Biome::DryPlains
+                    | Biome::CoastalPlains
+                    | Biome::Meadow
+                    | Biome::Foothills
+            );
+            let (flower_edge, flower_chance) = if grassland {
+                (-0.38, 0.24)
+            } else {
+                (-0.28, 0.42)
+            };
+            let cover = if rock && scatter > 0.34 && rng.unit() < 0.72 {
                 Some(if scatter < 0.44 {
                     B::STONE_SLAB
                 } else if moist {
@@ -194,7 +212,7 @@ impl Patch<'_> {
                 && rng.unit() < smoothstep(-0.22, 0.32, patch) * 0.85
             {
                 Some(B::TALL_GRASS)
-            } else if site.ground == B::GRASS && patch < -0.28 && rng.unit() < 0.42 {
+            } else if site.ground == B::GRASS && patch < flower_edge && rng.unit() < flower_chance {
                 Some(if scatter < 0. {
                     B::FLOWER_YELLOW
                 } else {
@@ -206,9 +224,13 @@ impl Patch<'_> {
             if let Some(block) = cover {
                 chunk.set_block(x as usize, h + 1, z as usize, block);
             } else {
-                // Reuse the biome palettes, but gather them into tufts.
-                site.vegetation *=
-                    (0.05 + smoothstep(-0.15, 0.32, patch)) * if moist { 1. } else { 0.7 };
+                // Gate both shared and biome-specific grasses with the same patch.
+                let tufts = if grassland {
+                    0.7 * smoothstep(0.08, 0.40, patch)
+                } else {
+                    0.05 + smoothstep(-0.15, 0.32, patch)
+                };
+                site.vegetation *= tufts * if moist { 1. } else { 0.7 };
                 site.ground_cover(chunk, biome, &mut rng);
             }
         }
