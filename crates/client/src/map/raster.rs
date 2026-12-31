@@ -130,22 +130,40 @@ impl Rasters {
                 pending.push(image);
             }
         }
-        for (pending, texture, installed) in [
+        let destination = self.destination;
+        let target = destination
+            .map(|view| Display {
+                center: DVec2::new(f64::from(view.center_x), f64::from(view.center_z)),
+                span: f64::from(span(view)),
+            })
+            .unwrap_or(camera);
+        let target_order = |a: MapView, b: MapView| {
+            (Some(a) == destination)
+                .cmp(&(Some(b) == destination))
+                .then_with(|| target.coverage(a).total_cmp(&target.coverage(b)))
+        };
+        let display_order = |a: MapView, b: MapView| {
+            camera
+                .coverage(a)
+                .total_cmp(&camera.coverage(b))
+                .then_with(|| target_order(a, b))
+        };
+        for (layer, texture, installed) in [
             (0, TextureId::MAP, self.detail.map(|v| v.0)),
             (1, OVERVIEW, self.overview),
         ] {
-            let pending = &mut self.deferred[pending];
-            let area = |image: &MapImage| camera.coverage(image.view);
-            // Equal coverage favors the newer result, including a full pass
-            // or revision refresh of the same footprint.
-            let Some((best, image)) = pending
-                .iter()
-                .enumerate()
-                .max_by(|(_, a), (_, b)| area(a).total_cmp(&area(b)))
-            else {
+            let pending = &mut self.deferred[layer];
+            // Keep the displayed footprint on ties to avoid alternating
+            // uploads, but allow a full pass or refresh of that same view.
+            let Some((best, image)) = pending.iter().enumerate().max_by(|(_, a), (_, b)| {
+                display_order(a.view, b.view)
+                    .then_with(|| (Some(a.view) == installed).cmp(&(Some(b.view) == installed)))
+            }) else {
                 continue;
             };
-            if installed.is_none_or(|old| area(image) >= camera.coverage(old)) {
+            if installed
+                .is_none_or(|old| old == image.view || display_order(image.view, old).is_gt())
+            {
                 let view = image.view;
                 renderer.set_texture(texture, view.width, view.height, &image.rgba)?;
                 if texture == OVERVIEW {
@@ -154,15 +172,24 @@ impl Rasters {
                 } else {
                     self.detail = Some((view, image.pass));
                 }
-                pending.drain(..=best);
-            } else if pending.len() > 2 {
-                // Keep the best intermediate footprint and the newest
-                // destination. The worker won't redeliver either result.
-                let discard = if area(&pending[0]) > area(&pending[1]) {
-                    1
-                } else {
-                    0
-                };
+                pending.remove(best);
+            }
+            if pending.len() > 2 {
+                // A reversal can make the oldest image the destination.
+                // Reserve it independently of the best intermediate image.
+                let goal = pending
+                    .iter()
+                    .enumerate()
+                    .max_by(|(_, a), (_, b)| target_order(a.view, b.view))
+                    .unwrap()
+                    .0;
+                let discard = pending
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| *i != goal)
+                    .min_by(|(_, a), (_, b)| display_order(a.view, b.view))
+                    .unwrap()
+                    .0;
                 pending.remove(discard);
             }
         }
@@ -229,10 +256,10 @@ impl Map {
         source: &mut impl MapSource,
         renderer: &mut Renderer<B>,
     ) -> Result<()> {
-        self.rasters
-            .poll(source.poll()?, self.display(), renderer)?;
         let destination = Self::raster(self.target_center, self.target_zoom);
         let previous = self.rasters.destination.replace(destination);
+        self.rasters
+            .poll(source.poll()?, self.display(), renderer)?;
         // While captured, velocity is only a release estimate. A stationary
         // pointer can already request detail even before button-up.
         let moving = previous.is_some_and(|last| last != destination)
@@ -387,6 +414,34 @@ mod tests {
         fn cancel(&mut self) {
             self.active = None;
         }
+    }
+
+    #[test]
+    fn reversal_promotes_older_destination_without_redelivery() -> Result<()> {
+        let mut renderer = Renderer::new(Recorder::default());
+        let mut map = Map::default();
+        let mut worker = Delayed::default();
+        map.rasters.detail = Some((map.view(), MapPass::Full));
+        map.target_center.x = 1600.;
+        map.update(&mut worker, &mut renderer)?;
+        let destination = worker.active.unwrap();
+        worker.incoming = Some(image(worker.id, destination, MapPass::Full));
+        map.target_center.x = 800.;
+        map.update(&mut worker, &mut renderer)?;
+        worker.incoming = Some(image(worker.id, worker.active.unwrap(), MapPass::Full));
+        map.update(&mut worker, &mut renderer)?;
+        let middle = worker.active.unwrap();
+        assert_eq!(middle.center_x, 800.);
+        map.target_center.x = 1600.;
+        map.center.x = 700.;
+        worker.incoming = Some(image(worker.id, middle, MapPass::Full));
+        map.update(&mut worker, &mut renderer)?;
+        assert_eq!(map.rasters.detail, Some((middle, MapPass::Full)));
+        map.center = map.target_center;
+        map.update(&mut worker, &mut renderer)?;
+        assert_eq!(map.rasters.detail, Some((destination, MapPass::Full)));
+        assert!(map.ready());
+        Ok(())
     }
 
     #[test]

@@ -93,7 +93,10 @@ impl Map {
     ) {
         if inputs.interrupted() {
             self.interrupt();
-            return;
+            self.pointer = None;
+            if !inputs.focused || inputs.minimized {
+                return;
+            }
         }
         let dt = dt.clamp(0., 0.1);
         let viewport = Viewport::new(extent);
@@ -211,16 +214,14 @@ impl Map {
             let mut pressed = was_opposed;
             let mut direction = 0.;
             for &(button, down) in &edges {
-                let sign = if bindings.buttons(positive).any(|key| key == button) {
-                    1.
-                } else if bindings.buttons(negative).any(|key| key == button) {
-                    -1.
-                } else {
+                let matches = |action| bindings.buttons(action).any(|key| key == button);
+                let (plus, minus) = (matches(positive), matches(negative));
+                if plus == minus {
                     continue;
-                };
+                }
                 pressed |= down;
                 if !down && pressed {
-                    direction = sign;
+                    direction = if plus { 1. } else { -1. };
                 }
             }
             direction
@@ -297,6 +298,49 @@ impl Map {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn same_poll_focus_recovery_accepts_only_the_new_drag() {
+        let mut map = Map::default();
+        let mut f = InputFrame::default();
+        let tick = |map: &mut Map, f: &InputFrame| {
+            map.input(f, &Bindings::default(), Vec3::ZERO, [1280, 720], 0.05);
+        };
+        f.push(InputEvent::Pointer(Vec2::new(400., 360.)));
+        f.button(ButtonId::Mouse(1), true);
+        tick(&mut map, &f);
+        f.begin();
+        f.push(InputEvent::Pointer(Vec2::new(500., 360.)));
+        f.push(InputEvent::Focus(false));
+        f.push(InputEvent::Focus(true));
+        f.push(InputEvent::Pointer(Vec2::new(640., 360.)));
+        f.button(ButtonId::Mouse(1), true);
+        f.push(InputEvent::Pointer(Vec2::new(660., 360.)));
+        tick(&mut map, &f);
+        assert_eq!(map.drag, Some(f.pointer));
+        let expected = -20. * MAP_UNITS * map.zoom / Viewport::new([1280, 720]).side;
+        assert!((map.center.x - f64::from(expected)).abs() < 0.001);
+    }
+
+    #[test]
+    fn shared_opposing_binding_is_neutral_when_tapped_or_held() {
+        let mut bindings = Bindings::default();
+        let key = ButtonId::Key(100);
+        bindings.set(Action::MoveLeft, false, Some(key));
+        for split in [false, true] {
+            let mut map = Map::default();
+            let mut f = InputFrame::default();
+            f.button(key, true);
+            if split {
+                map.input(&f, &bindings, Vec3::ZERO, [1280, 720], 0.05);
+                assert_eq!(map.center, DVec2::ZERO);
+                f.begin();
+            }
+            f.button(key, false);
+            map.input(&f, &bindings, Vec3::ZERO, [1280, 720], 0.05);
+            assert_eq!(map.center, DVec2::ZERO);
+        }
+    }
 
     #[test]
     fn overlapping_opposites_preserve_direction_across_poll_boundaries() {
