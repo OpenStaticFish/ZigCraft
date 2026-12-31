@@ -49,6 +49,26 @@ impl Samples<'_> {
             .map_or(BlockId::AIR, |(chunk, x, z)| chunk.block(x, y as usize, z))
     }
 
+    /// The shape pass still draws the plant. The greedy pass sees the
+    /// surrounding volume, including across chunk and section boundaries.
+    pub fn volume(&self, mut cell: [i32; 3]) -> BlockId {
+        let id = self.block(cell);
+        if !id.is_aquatic_plant() {
+            return id;
+        }
+        loop {
+            cell[1] += 1;
+            let above = self.block(cell);
+            if !above.is_aquatic_plant() {
+                return if id.contains_water(above == BlockId::WATER) {
+                    BlockId::WATER
+                } else {
+                    BlockId::AIR
+                };
+            }
+        }
+    }
+
     pub fn light(&self, [x, y, z]: [i32; 3]) -> PackedLight {
         if y >= 256 {
             return PackedLight::DAYLIGHT;

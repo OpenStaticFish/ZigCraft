@@ -11,12 +11,13 @@ layout(set = 0, binding = 14) uniform sampler2D uWaterExit;
 float waterPathWeight(vec3 ray, float view_z, bool horizon) {
     float weight = waterEntryWeight(ray, view_z, false);
     if (weight == 0.0 || global.horizon_color.w == 0.0) return weight;
-    float raw = texelFetch(uWaterExit, ivec2(gl_FragCoord.xy), 0).r;
-    if (raw == 0.0) return weight;
-    float exit_z = waterViewDepth(raw);
-    if (!horizon) return exit_z < view_z * 0.99999 ? 0.0 : weight;
+    vec2 hit = waterExitHit(uWaterExit, ivec2(gl_FragCoord.xy));
+    if (hit.x == 0.0) return weight;
+    float exit_z = waterViewDepth(hit.x);
+    if (!horizon) return exit_z < view_z * 0.99999 ? weight * (1.0 - hit.y) : weight;
     // Fill behind the distant underside before its alpha starts to fade.
-    return weight * streamEdge(ray.xz * (exit_z / view_z), STREAM_FADE_START * global.fog_color.w);
+    float fade = streamEdge(ray.xz * (exit_z / view_z), STREAM_FADE_START * global.fog_color.w);
+    return weight * mix(1.0, fade, hit.y);
 }
 
 vec2 skyHash22(vec2 p) {

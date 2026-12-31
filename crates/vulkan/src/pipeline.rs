@@ -19,6 +19,7 @@ pub enum Program {
     CloudComposite,
     WaterDepth,
     WaterExit,
+    WaterExitResolve,
     Terrain,
     Wireframe,
     Water,
@@ -83,7 +84,7 @@ impl Program {
                 (16, TEX),
             ],
             Ssao(_) => &[(0, TEX), (1, TEX), (2, TEX), (3, UBO)],
-            Blur | Down | Fxaa | Ui | ShadowPreview => &[(0, TEX)],
+            Blur | Down | Fxaa | Ui | ShadowPreview | WaterExitResolve => &[(0, TEX)],
             Up => &[(0, TEX), (1, TEX)],
             Taa => &[(0, TEX), (1, TEX), (2, TEX)],
             Compose => &[(0, TEX), (1, UBO), (2, TEX), (3, TEX)],
@@ -146,6 +147,10 @@ impl Program {
             Sky => (shader!("sky.vert"), shader!("sky.frag")),
             WaterDepth => (shader!("water_depth.vert"), shader!("water_depth.frag")),
             WaterExit => (shader!("water_exit.vert"), shader!("water_depth.frag")),
+            WaterExitResolve => (
+                shader!("post_process.vert"),
+                shader!("water_exit_resolve.frag"),
+            ),
             CloudComposite if samples != vk::SampleCountFlags::TYPE_1 && gpu.sample_shading => (
                 shader!("post_process.vert"),
                 shader!("cloud_composite_sample.frag"),
@@ -188,6 +193,7 @@ impl Program {
         use Program::*;
         match self {
             Shadow | WaterDepth | WaterExit => &[],
+            WaterExitResolve => &[EXIT_COVERAGE],
             Geometry => &[UNORM, VELOCITY],
             Cloud => &[HDR, HDR],
             Ssao(_) | Blur => &[AO],
@@ -227,6 +233,7 @@ impl Program {
                 | Wireframe
                 | Water
                 | WaterDepth
+                | WaterExit
                 | Outline
                 | Hand
         ) {
@@ -248,7 +255,11 @@ impl Program {
             ],
             Outline => &[(0, F::R32G32B32_SFLOAT), (12, F::R32_UINT)],
             WaterDepth => &[(0, F::R32G32B32_SFLOAT)],
-            WaterExit => &[(0, F::R32G32B32_SFLOAT), (16, F::R32_UINT)],
+            WaterExit => &[
+                (0, F::R32G32B32_SFLOAT),
+                (16, F::R32_UINT),
+                (28, F::R32_UINT),
+            ],
             Shadow | Geometry => &[
                 (0, F::R32G32B32_SFLOAT),
                 (16, F::R32_UINT),
@@ -382,7 +393,10 @@ impl Pipeline {
                     let resolve = samples != vk::SampleCountFlags::TYPE_1
                         && !matches!(
                             program,
-                            Program::Cloud | Program::CloudDry | Program::WaterDepth
+                            Program::Cloud
+                                | Program::CloudDry
+                                | Program::WaterDepth
+                                | Program::WaterExit
                         );
                     passes.pipeline(
                         &gpu.raw,

@@ -82,6 +82,9 @@ pub(super) fn prepare(
                 Blur,
             ],
             Pass::Reflection => &[Reflection],
+            Pass::WaterExit if key.samples != vk::SampleCountFlags::TYPE_1 => {
+                &[WaterExit, WaterExitResolve]
+            }
             Pass::WaterExit => &[WaterExit],
             Pass::Sky => &[Sky],
             Pass::CloudLayer if commands.passes.contains(&Pass::Water) => &[WaterDepth, Cloud],
@@ -169,7 +172,11 @@ pub(super) fn record(
     let cmd = slot.cmd;
     let gpu = slot.gpu.clone();
     let mut scene = commands.scene;
-    scene.horizon_color[3] = f32::from(commands.passes.contains(&Pass::WaterExit));
+    scene.horizon_color[3] = if commands.passes.contains(&Pass::WaterExit) {
+        resources.targets.key.samples.as_raw() as f32
+    } else {
+        0.
+    };
     let reflected = reflection_globals(
         scene,
         commands.frame.settings.projection_mode,

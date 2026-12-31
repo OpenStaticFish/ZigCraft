@@ -58,8 +58,8 @@ impl Slice {
     fn key(self, samples: &Samples<'_>, s: i32, u: i32, v: i32) -> Option<FaceKey> {
         let lo = self.cell(s - 1, u, v);
         let hi = self.cell(s, u, v);
-        let a = samples.block(lo);
-        let b = samples.block(hi);
+        let a = samples.volume(lo);
+        let b = samples.volume(hi);
         if a == b || (a.is_leaves() && b.is_leaves()) {
             return None;
         }
@@ -136,7 +136,12 @@ impl Slice {
         let color = key.tint.map(|v| v * face.shade());
         let quad: [Vertex; 4] = std::array::from_fn(|i| {
             let [sky, r, g, b] = samples.smooth_light(points[i], face, key.light);
-            Vertex::new(points[i], color, normal, uv[i], tile, sky, [r, g, b], ao[i])
+            let mut vertex =
+                Vertex::new(points[i], color, normal, uv[i], tile, sky, [r, g, b], ao[i]);
+            if key.block == BlockId::LAVA {
+                vertex.blocklight |= Vertex::LAVA_FLAG;
+            }
+            vertex
         });
         let order = if ao[0] + ao[2] < ao[1] + ao[3] {
             [1, 2, 3, 1, 3, 0]

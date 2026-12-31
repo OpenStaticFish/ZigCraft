@@ -415,7 +415,15 @@ impl World {
         entry.persisted = self.store.is_some();
         entry.save_needed = entry.persisted;
         entry.save_failed = false;
-        self.invalidate(key, local, section_mask(local.y));
+        // Changing the cap can fill or drain an entire stack of plants.
+        // Invalidate the same sections on both sides of a chunk seam.
+        let mut mask = section_mask(local.y);
+        let mut below = i;
+        while below >= CHUNK_AREA && chunk.blocks[below - CHUNK_AREA].is_aquatic_plant() {
+            below -= CHUNK_AREA;
+            mask |= section_mask((below / CHUNK_AREA) as u8);
+        }
+        self.invalidate(key, local, mask);
         if old.def().is_opaque() != block.def().is_opaque()
             || old.def().light_emission != block.def().light_emission
             || old.light_attenuation() != block.light_attenuation()

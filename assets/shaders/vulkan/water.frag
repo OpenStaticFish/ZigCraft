@@ -12,6 +12,7 @@ layout(location = 6) in vec3 vBlockLight;
 layout(location = 7) in vec3 vFragPosWorld;
 layout(location = 8) in float vViewDepth;
 layout(location = 9) in vec4 vClipPos;
+layout(location = 10) flat in uint vLava;
 
 layout(location = 0) out vec4 FragColor;
 
@@ -50,6 +51,18 @@ layout(set = 0, binding = 16) uniform sampler2D uWaterExit;
 #include "water_optics.glsl"
 #include "water_shore.glsl"
 
+// Lava shares the fluid stream. Keep its original forward-depth shading
+// on both sides, independent of water masks, contacts and exit depth.
+float lavaDepth() {
+    vec2 uv = vClipPos.xy / vClipPos.w * 0.5 + 0.5;
+    bool standard = global.water_projection.z > 0.5;
+    if (!standard) uv.y = 1.0 - uv.y;
+    vec2 planes = standard ? global.water_projection.xy : vec2(0.5, 10000.0);
+    float raw = textureLod(uSceneDepth, uv, 0.0).r;
+    float z = planes.x * planes.y / (planes.x + raw * (planes.y - planes.x));
+    return max(z + vViewDepth, 0.0);
+}
+
 void main() {
     float time = global.render_flags.y;
 
@@ -63,12 +76,15 @@ void main() {
     vec3 V = normalize(-vFragPosWorld);
     bool exiting = dot(vNormal, V) < 0.0;
     float eye_distance = length(vFragPosWorld);
-    float bank_distance;
-    float water_depth = waterThickness(exiting, eye_distance, bank_distance);
+    bool lava = vLava != 0u;
+    float bank_distance = 0.0;
+    float water_depth = lava ? lavaDepth() : waterThickness(exiting, eye_distance, bank_distance);
 
     // Use vertical depth for waves, but full ray distance for transmission.
     vec3 water_tex;
-    vec3 N = waterSurface(base_normal, time, water_depth * abs(V.y), water_tex);
+    float column = water_depth * abs(V.y);
+    if (lava) column *= eye_distance / max(-vViewDepth, 0.001);
+    vec3 N = waterSurface(base_normal, time, column, water_tex);
 
     vec3 L = normalize(global.sun_dir.xyz);
     float NdotL = max(dot(N, L), 0.0);
@@ -76,14 +92,29 @@ void main() {
     float fresnel = waterFresnel(N, V);
 
     float transmission = waterTransmission(water_depth);
-    float foam = shoreFoam(bank_distance, eye_distance);
+    float foam = lava ? 0.0 : shoreFoam(bank_distance, eye_distance);
 
     vec3 depth_color = waterTint(transmission);
+    const vec3 shallow = vec3(0.20, 0.58, 0.86);
+    const vec3 mid = vec3(0.08, 0.34, 0.70);
+    const vec3 deep = vec3(0.02, 0.12, 0.42);
+    float mass = 0.0;
+    float edge = 0.0;
+    if (lava) {
+        float factor = smoothstep(0.0, 14.0, water_depth);
+        mass = max(factor, smoothstep(96.0, 520.0, vDistance));
+        edge = 1.0 - smoothstep(0.0, 2.5, water_depth);
+        depth_color = mix(shallow, mix(mid, deep, factor), factor);
+    }
     vec3 tint = mix(vec3(1.0), clamp(vColor * 1.35, 0.0, 1.0), 0.25);
     float texture_mix = 0.42;
     vec3 waterColor = mix(depth_color, water_tex * depth_color * 1.8, texture_mix) * tint;
 
     waterColor = mix(waterColor, vec3(0.65, 0.88, 0.82), foam * 0.72);
+    if (lava) {
+        waterColor = mix(waterColor, shallow * 1.18, edge * 0.18);
+        waterColor = mix(waterColor, mix(mid, deep, mass), mass * 0.34);
+    }
 
     float direct_light = NdotL * global.params.w * (1.0 - 0.3);
     float sky_light = vSkyLight * (global.lighting.x + direct_light * 0.5);
@@ -96,14 +127,17 @@ void main() {
 
     if (global.params.z > 0.5) {
         float rawFog = clamp(1.0 - exp(-vDistance * global.params.y), 0.0, 1.0);
-        float fogBlend = rawFog * rawFog * 0.65;
+        float fogBlend = max(rawFog * rawFog * 0.65, mass * 0.28);
         waterColor = mix(waterColor, global.fog_color.rgb, fogBlend);
     }
 
     // Straight-alpha blending transmits the existing terrain and sky.
     float alpha = min(0.97, 1.0 - 0.82 * transmission * (1.0 - 0.35 * fresnel));
     alpha = mix(alpha, 0.78, foam);
-    if (exiting) {
+    if (lava) {
+        alpha = mix(mix(0.66, 0.94, mass), 0.90, fresnel * 0.20);
+        alpha = clamp(mix(alpha, 0.56, edge * 0.18), 0.56, 0.96);
+    } else if (exiting) {
         // A visible entry already absorbs the full span to this exit. Only
         // take over as that entry clips, or when the ray starts submerged.
         alpha *= waterEntryWeight(vFragPosWorld, -vViewDepth, false)

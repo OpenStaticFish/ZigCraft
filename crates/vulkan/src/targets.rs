@@ -9,7 +9,7 @@ pub struct Key {
     pub output: [u32; 2],
     pub size: [u32; 2],
     pub samples: Samples,
-    pub clouds: bool,
+    pub sampled_depth: bool,
     pub shadows: u32,
     pub grid: u32,
     pub ssao: bool,
@@ -75,15 +75,19 @@ impl Key {
         if shadows == 0 || shadows > gpu.caps.max_texture_size {
             return Err(RenderError::Invalid("invalid shadow resolution"));
         }
+        let samples = scene_samples(
+            requested,
+            gpu.caps.msaa_samples,
+            s.clouds.then_some(gpu.cloud_samples),
+        );
         Ok(Key {
             output,
             size: cmd.render_extent,
-            samples: scene_samples(
-                requested,
-                gpu.caps.msaa_samples,
-                s.clouds.then_some(gpu.cloud_samples),
-            ),
-            clouds: s.clouds,
+            samples,
+            sampled_depth: s.clouds
+                || (s.water
+                    && samples != Samples::TYPE_1
+                    && gpu.sampled_depth_counts.contains(samples)),
             shadows,
             grid: if s.lpv { s.lpv_grid_size } else { 1 },
             ssao: s.ssao_active(),
@@ -248,9 +252,16 @@ impl Targets {
             }
             OptionalTarget::WaterExit => {
                 if self.water_exit.is_none() {
+                    let format = if self.key.samples == Samples::TYPE_1 {
+                        DEPTH
+                    } else if self.key.sampled_depth {
+                        EXIT_COVERAGE
+                    } else {
+                        return Err(RenderError::Unsupported("multisample exit depth sampling"));
+                    };
                     self.water_exit = Some(Image::new_with_limit(
                         gpu,
-                        ImageInfo::target(self.key.size, DEPTH),
+                        ImageInfo::target(self.key.size, format),
                         options.water_exit_budget,
                     )?);
                 }
@@ -342,7 +353,7 @@ impl Targets {
                 gpu,
                 ImageInfo {
                     samples: key.samples,
-                    ..if key.clouds {
+                    ..if key.sampled_depth {
                         ImageInfo::target(size, DEPTH)
                     } else {
                         ImageInfo::disposable(size, DEPTH)

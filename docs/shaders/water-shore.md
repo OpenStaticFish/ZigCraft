@@ -54,11 +54,16 @@ The bed takes over absorption with the same weight, so the opaque pass
 already supplies the full submerged color when the surface clips.
 
 Four water columns around the nearest grid corner cover top and side
-entries at the normal 0.03-block near plane. The intervals include aquatic
-plants under water. Reflections and the hand use dry uniforms.
+entries at the normal 0.03-block near plane. Reflections and the hand use
+dry uniforms. The mesh and camera mask both treat an unbroken stack of
+aquatic plants below water as filled. The plants keep their cutouts, and
+the filled volume has the same boundary as ordinary water. Breaking a
+stack updates the affected sections below it on both sides of a chunk seam.
+Lava shares the fluid draw but has a material flag above the RGB light
+bytes. It keeps its previous shading on both sides and writes no water exit.
 
-Whenever water geometry is visible, `WaterExit` draws outward crossings into
-a single-sample depth target before the sky and terrain. From above a raised
+Whenever fluid geometry is visible, `WaterExit` draws outward water
+crossings before the sky and terrain. From above a raised
 pool, a ray can enter the top and leave through the side before reaching a
 wall. Absorption stops at the nearer of the wall and the exit. Only a wall
 reached before the exit can produce foam. The exit face takes over shading
@@ -71,10 +76,19 @@ A wall inside a stepped pool stays submerged when the ray passes under the
 step. This tracks the first connected span, not multiple disjoint pools.
 Exit depth works with clouds and the opaque prepass disabled.
 
+At 1× the shaders read the exit depth directly. With MSAA the pass borrows
+the scene depth attachment before its first clear for the main scene. A
+fullscreen resolve stores the nearest reverse-Z hit and the fraction of
+covered samples. Sky and terrain use that coverage for the handoff. At a
+partial exit the surface blends transmission and suppresses uncertain foam.
+This is a conservative approximation: covered samples share the nearest
+depth, even if they hit different faces.
+
 The backend allocates the image on first use. On allocation failure due to
 memory pressure it reclaims a retired generation if available and retries.
-If the image still cannot be allocated, the backend skips the pass, binds a
-dummy texture and disables exit sampling until the scene targets change.
+If the image still cannot be allocated or the device cannot sample the
+chosen depth format at that sample count, the backend skips the pass, binds
+a dummy texture and disables exit sampling until the scene targets change.
 Local near-plane shading and opaque depth still work, but a visible exit
 can no longer shorten the path to a distant wall.
 
@@ -112,13 +126,15 @@ planar reflection pass. Times are in milliseconds.
 
 | View | Whole frame | Water | WaterExit | Peak local MiB |
 | --- | ---: | ---: | ---: | ---: |
-| Above, Default | 9.470 → 9.485 | 0.338 → 0.347 | off → 0.010 | 368.04 → 376.67 |
-| Above, Low | 2.823 → 2.841 | 0.277 → 0.285 | off → 0.007 | 110.40 → 119.03 |
-| Immersed, Default | 13.849 → 13.887 | 0.184 → 0.221 | 0.017 → 0.017 | 541.59 |
-| Immersed, Low | 2.027 → 2.064 | 0.192 → 0.226 | 0.008 → 0.008 | 119.03 |
+| Above, Default | 9.470 → 9.581 | 0.338 → 0.352 | off → 0.093 | 368.04 → 384.06 |
+| Above, Low | 2.823 → 2.843 | 0.277 → 0.291 | off → 0.007 | 110.40 → 119.03 |
+| Immersed, Default | 13.849 → 14.055 | 0.184 → 0.224 | 0.017 → 0.118 | 541.59 → 548.98 |
+| Immersed, Low | 2.027 → 2.084 | 0.192 → 0.229 | 0.008 → 0.008 | 119.03 |
 
-The exit target adds 8.63 MiB on first use at 1080p and stays with the
-scene targets. Both immersed runs already included that allocation.
+The exit target stays with the scene targets. At 1080p the Default
+depth/coverage resolve adds 16.02 MiB on first use, including 7.39 MiB
+over the old single-sample depth image. Low retains the 8.63 MiB depth
+image. The immersed baseline already included single-sample depth.
 The benchmark groups exit and surface times under `water`; the replay
 reports them separately. For the immersed route, override the timing
 step's feet with `[26, 61.2, -26]` and angles with `[-174, 22]`.

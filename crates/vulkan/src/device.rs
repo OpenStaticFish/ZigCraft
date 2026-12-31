@@ -266,6 +266,7 @@ pub struct Device {
     pub memory_budget: bool,
     pub anisotropy: bool,
     pub sample_shading: bool,
+    pub sampled_depth_counts: vk::SampleCountFlags,
     pub cloud_samples: u8,
     pub robust: bool,
     pub diagnostics: diagnostics::Diagnostics,
@@ -384,16 +385,17 @@ impl Device {
                 & limits.framebuffer_depth_sample_counts
                 & supported_samples(HDR, vk::ImageUsageFlags::COLOR_ATTACHMENT)?
                 & supported_samples(DEPTH, vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT)?;
-            let mut cloud_samples = samples
-                & supported_samples(
-                    HDR,
-                    vk::ImageUsageFlags::COLOR_ATTACHMENT
-                        | vk::ImageUsageFlags::SAMPLED
-                        | vk::ImageUsageFlags::TRANSFER_DST,
-                )?
+            let sampled_depth_counts = samples
                 & supported_samples(
                     DEPTH,
                     vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT
+                        | vk::ImageUsageFlags::SAMPLED
+                        | vk::ImageUsageFlags::TRANSFER_DST,
+                )?;
+            let mut cloud_samples = sampled_depth_counts
+                & supported_samples(
+                    HDR,
+                    vk::ImageUsageFlags::COLOR_ATTACHMENT
                         | vk::ImageUsageFlags::SAMPLED
                         | vk::ImageUsageFlags::TRANSFER_DST,
                 )?;
@@ -481,6 +483,7 @@ impl Device {
                 memory_budget,
                 anisotropy,
                 sample_shading,
+                sampled_depth_counts,
                 cloud_samples: cloud_samples.as_raw() as u8,
                 robust,
                 diagnostics,

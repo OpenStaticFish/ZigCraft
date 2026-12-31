@@ -26,6 +26,8 @@ const _: () = {
 
 impl Vertex {
     pub const CLOUD_TILE_ID: u16 = 0xffff;
+    /// Fluid vertices only: high byte above RGB, independent of atlas layout.
+    pub const LAVA_FLAG: u32 = 1 << 24;
 
     #[allow(clippy::too_many_arguments)]
     pub fn new(

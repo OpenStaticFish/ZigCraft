@@ -17,6 +17,7 @@ layout(location = 6) out vec3 vBlockLight;
 layout(location = 7) out vec3 vFragPosWorld;
 layout(location = 8) out float vViewDepth;
 layout(location = 9) out vec4 vClipPos;
+layout(location = 10) flat out uint vLava;
 
 layout(set = 0, binding = 0) uniform GlobalUniforms {
     mat4 view_proj;
@@ -109,6 +110,7 @@ void main() {
     vNormal = decodedNormal;
     vTexCoord = aTexCoord;
     vTileID = int(tile_id_u16);
+    vLava = (aBlockLight >> 24u) & 1u; // Vertex::LAVA_FLAG
     vDistance = length(worldPos.xyz);
     vSkyLight = skylight;
     vBlockLight = blocklight;

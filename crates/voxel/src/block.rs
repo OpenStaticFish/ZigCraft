@@ -111,6 +111,11 @@ impl BlockId {
             Self::SEAGRASS | Self::TALL_SEAGRASS | Self::KELP | Self::SEAWEED | Self::CORAL_FAN
         )
     }
+    /// Plant geometry replaces the water block, but only a continuous
+    /// stack below actual water remains filled.
+    pub fn contains_water(self, wet_above: bool) -> bool {
+        self == Self::WATER || (wet_above && self.is_aquatic_plant())
+    }
     pub const fn is_leaves(self) -> bool {
         matches!(
             self,

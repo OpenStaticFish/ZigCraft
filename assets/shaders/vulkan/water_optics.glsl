@@ -1,6 +1,7 @@
 // Shared by surface fragments and submerged hits with no visible interface.
+const float WATER_ABSORPTION = 0.20;
 float waterTransmission(float thickness) {
-    return exp(-0.20 * thickness);
+    return exp(-WATER_ABSORPTION * thickness);
 }
 
 vec3 waterTint(float transmission) {
@@ -12,6 +13,14 @@ vec3 waterTint(float transmission) {
 float waterViewDepth(float raw) {
     vec2 planes = global.water_projection.xy;
     return planes.x * planes.y / (planes.x + raw * (planes.y - planes.x));
+}
+
+// A 1x depth view has no G channel. The MSAA resolve carries both the
+// nearest reverse-Z depth and the fraction of samples that saw an exit.
+vec2 waterExitHit(sampler2D image, ivec2 pixel) {
+    vec2 hit = texelFetch(image, pixel, 0).rg;
+    if (global.horizon_color.w == 1.0) hit.y = float(hit.x > 0.0);
+    return hit;
 }
 
 // Only use local columns for entry within two near-plane distances.

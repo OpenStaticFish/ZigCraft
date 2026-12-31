@@ -21,12 +21,19 @@ float waterThickness(bool exiting, float eye_distance, out float bank_distance) 
         }
     }
     if (global.horizon_color.w > 0.0) {
-        float raw = texelFetch(uWaterExit, pixel, 0).r;
+        vec2 hit = waterExitHit(uWaterExit, pixel);
+        float raw = hit.x;
         if (raw > 0.0 && raw < gl_FragCoord.z) {
             float span = max(waterViewDepth(raw) - surface_z, 0.0) * ray_scale;
             // A wall beyond the exposed side is dry, even if the gap is
             // shorter than the foam radius. Only a nearer bank can foam.
             if (span < bank_distance) bank_distance = open_depth;
+            // Resolve partial silhouettes in transmission space. Never
+            // turn an uncertain water/air edge into a bright bank.
+            if (hit.y < 1.0 && span < thickness) {
+                float t = mix(waterTransmission(thickness), waterTransmission(span), hit.y);
+                return -log(max(t, 1e-6)) / WATER_ABSORPTION;
+            }
             thickness = min(thickness, span);
         }
     }

@@ -1142,6 +1142,107 @@ fn water_exit_budget_preserves_local_shading_and_recovers_after_resize() -> Resu
 
 #[test]
 #[ignore = "requires Vulkan and validation layers"]
+fn water_planted_edge_and_lava_use_distinct_mesh_boundaries() -> Result<()> {
+    use zc_meshing::{Mesh, Neighbors};
+    use zc_voxel::{BlockId, Chunk, ChunkPos};
+    let (mut r, mut f) = fixture()?;
+    f.settings.reflections = false;
+    f.camera.near = 0.03;
+    let mut chunk = Chunk::new(ChunkPos::default());
+    chunk.set_block(2, 15, 2, BlockId::KELP);
+    chunk.set_block(2, 16, 2, BlockId::WATER);
+    chunk.set_block(6, 15, 2, BlockId::LAVA);
+    let mesh = Mesh::build(&chunk, Neighbors::default(), &[[0; 3]; 256]);
+    let fluids = r.upload_mesh(bytemuck::cast_slice(&mesh.fluid))?;
+    f.draws.push(Draw::new(fluids, Vec3::ZERO, Layer::Water));
+    f.camera.position = Vec3::new(2.5, 15.5, 2.04);
+    let mut wall = Draw::new(
+        r.upload_mesh(&quad())?,
+        Vec3::new(2.5, 15.5, -4.),
+        Layer::Opaque,
+    );
+    wall.tint = Vec3::new(1., 0.3, 0.1);
+    f.draws.push(wall);
+    let dry = center(&mut r, &f)?;
+    f.camera_water = [[15., 17.]; 4];
+    let planted = center(&mut r, &f)?;
+    for i in 0..3 {
+        assert!(dry[i].abs_diff(planted[i]) <= 3, "{dry:?} vs {planted:?}");
+    }
+
+    // The same draw contains lava. Its back face must stay visible from
+    // inside, and changing the water entry mask must not change its alpha.
+    f.draws.pop();
+    f.camera.position = Vec3::new(6.5, 15.5, 2.5);
+    f.camera.forward = Vec3::Y;
+    f.camera.up = Vec3::Z;
+    f.camera_water = [[0.; 2]; 4];
+    let lava = center(&mut r, &f)?;
+    f.settings.water = false;
+    assert_ne!(lava, center(&mut r, &f)?);
+    f.settings.water = true;
+    f.camera_water = [[15., 17.]; 4];
+    assert_eq!(lava, center(&mut r, &f)?);
+    // If the lava face wrote water exit depth, the wall would stay dry
+    // and both captures would match even with submerged terrain enabled.
+    f.camera.forward = Vec3::NEG_Z;
+    f.camera.up = Vec3::Y;
+    wall.model = Mat4::from_translation(Vec3::new(6.5, 15.5, -4.));
+    f.draws.push(wall);
+    let wet_backdrop = center(&mut r, &f)?;
+    f.camera_water = [[0.; 2]; 4];
+    assert_ne!(wet_backdrop, center(&mut r, &f)?);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn water_msaa_oblique_exit_tracks_subpixel_coverage_over_a_dry_wall() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    if r.capabilities().msaa_samples & 4 == 0 {
+        return Ok(());
+    }
+    f.camera.near = 0.03;
+    f.settings.msaa_samples = 4;
+    f.settings.reflections = false;
+    f.settings.clouds = false;
+    f.camera_water = [[-1., 1.]; 4];
+    let mut wall = Draw::new(r.upload_mesh(&quad())?, Vec3::NEG_Z * 6., Layer::Opaque);
+    wall.tint = Vec3::new(1., 0.1, 0.05);
+    let mut edge = quad();
+    for v in &mut edge {
+        v.pos[0] += 0.2 * v.pos[1] - 1.;
+        v.normal = 0x7fff7fff;
+    }
+    let edge = r.upload_mesh(&edge)?;
+    let z = 0.04;
+    let pitch = z * (f.camera.fov_y * 0.5).tan() / 90.;
+    // At this distance the interface itself is nearly transparent. The
+    // wall should become dry by quarters, not all at once at pixel center.
+    let mut red = Vec::new();
+    for step in -2..=10 {
+        let pos = Vec3::new(step as f32 * pitch / 8., 0., -z);
+        f.draws = vec![wall, Draw::new(edge, pos, Layer::Water)];
+        red.push(center(&mut r, &f)?[0]);
+    }
+    assert_eq!(r.backend().effective_samples(), Some(4));
+    assert!(red[12].saturating_sub(red[0]) > 30, "{red:?}");
+    assert!(
+        red.windows(2).all(|w| w[0].saturating_sub(w[1]) <= 2),
+        "{red:?}"
+    );
+    let mut levels = vec![red[0]];
+    for value in &red {
+        if value.abs_diff(*levels.last().unwrap()) > 3 {
+            levels.push(*value);
+        }
+    }
+    assert!(levels.len() >= 4, "{red:?}");
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
 fn water_channel_exit_keeps_the_sky_and_wall_dry_across_a_footprint_shift() -> Result<()> {
     let (mut r, mut f) = fixture()?;
     f.camera.forward = Vec3::X;

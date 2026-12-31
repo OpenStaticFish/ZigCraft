@@ -1405,9 +1405,11 @@ dependencies = [
  "sdl3",
  "tracing",
  "tracing-subscriber",
+ "zc-meshing",
  "zc-render-api",
  "zc-renderer",
  "zc-shaders",
+ "zc-voxel",
 ]
 
 [[package]]

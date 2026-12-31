@@ -55,7 +55,7 @@ impl WaterMask {
         let mut above = [false; CHUNK_AREA];
         for (index, &id) in chunk.blocks.iter().enumerate().rev() {
             let wet = &mut above[index % CHUNK_AREA];
-            *wet = id == BlockId::WATER || (*wet && id.is_aquatic_plant());
+            *wet = id.contains_water(*wet);
             if *wet {
                 bits[index / 64] |= 1 << (index % 64);
             }

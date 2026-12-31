@@ -180,11 +180,23 @@ impl Recording<'_> {
     }
 
     pub(super) fn water_exit(&mut self) -> Result<()> {
-        let depth = self.resources.targets.water_exit.as_ref().unwrap();
+        let t = self.resources.targets;
+        let exit = t.water_exit.as_ref().unwrap();
+        // The scene has not started yet. Borrow its matching sample grid
+        // until the first sky/opaque pass clears depth again.
+        let depth = if t.msaa.is_some() { &t.depth } else { exit };
         self.begin(&[], Some((depth, None)), None, false)?;
         self.draw(Program::WaterExit, Layer::Water, None)?;
         self.end();
         depth.sampled(self.cmd);
+        if t.msaa.is_some() {
+            self.fullscreen(
+                Program::WaterExitResolve,
+                exit,
+                &[self.sampled(depth, Sampler::Nearest)],
+                &[],
+            )?;
+        }
         Ok(())
     }
 

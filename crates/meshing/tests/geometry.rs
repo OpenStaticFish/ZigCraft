@@ -72,13 +72,19 @@ fn leaf_projection_wraps_across_sections_and_culls_mixed_interiors() {
 }
 
 #[test]
-fn water_ignores_underwater_vegetation() {
+fn plants_only_extend_the_fluid_mesh_when_submerged() {
     let mut chunk = Chunk::new(ChunkPos::default());
     chunk.set_block(2, 4, 5, B::WATER);
     chunk.set_block(2, 4, 6, B::SEAGRASS);
     let mesh = Mesh::build(&chunk, Neighbors::default(), &TILES);
-    assert_eq!(mesh.fluid.len(), 30);
+    assert_eq!(mesh.fluid.len(), 36);
     assert_eq!(mesh.fluid_bounds(), Some(([2., 4., 5.], [3., 5., 6.])));
+    chunk.set_block(2, 5, 6, B::WATER);
+    let planted = Mesh::build(&chunk, Neighbors::default(), &TILES);
+    assert!(!planted.cutout.is_empty());
+    chunk.set_block(2, 4, 6, B::WATER);
+    let filled = Mesh::build(&chunk, Neighbors::default(), &TILES);
+    assert_eq!(planted.fluid, filled.fluid);
 }
 
 #[test]
