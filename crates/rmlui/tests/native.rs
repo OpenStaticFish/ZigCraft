@@ -64,7 +64,7 @@ fn cancelled_settings_click_replaces_keyboard_focus_on_quit() {
 }
 
 #[test]
-fn library_selection_change_drops_previous_row_focus() {
+fn library_confirm_opens_selected_world_and_selects_other_rows() {
     let _lock = GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
     let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
     let mut renderer = Renderer::new(Recorder {
@@ -94,11 +94,21 @@ fn library_selection_change_drops_previous_row_focus() {
     input.button(ButtonId::Mouse(1), true);
     input.button(ButtonId::Mouse(1), false);
     assert_eq!(render(0, &input), [Action::Select(0)]);
+    input.begin();
+    input.button(ButtonId::Key(13), true);
+    input.button(ButtonId::Key(13), false);
+    assert_eq!(render(0, &input), [Action::PlayWorld]);
     // The client consumes Down and passes the updated selection to RmlUi.
     input.begin();
     render(1, &input);
     input.button(ButtonId::Key(13), true);
     assert_eq!(render(1, &input), [Action::PlayWorld]);
+    input.begin();
+    input.button(ButtonId::Key(13), false);
+    input.button(ButtonId::Key(9), true);
+    input.button(ButtonId::Key(9), false);
+    input.button(ButtonId::Key(13), true);
+    assert_eq!(render(1, &input), [Action::Select(0)]);
     runtime.shutdown(&mut renderer);
 }
 

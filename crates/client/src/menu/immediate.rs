@@ -284,7 +284,7 @@ fn modal(ui: &mut Ui, dialog: &Modal, world: Option<&str>, actions: &mut Vec<Act
         Modal::Rename(_) => ("Rename world", "Rename"),
         Modal::Clear => ("Clear world library", "Delete all worlds"),
         Modal::Delete => ("Delete world", "Delete"),
-        Modal::Error(_) => ("World unavailable", "OK"),
+        Modal::Error(_) => ("World library error", "OK"),
     };
     panel(ui, vec2(510., 270.), heading, |ui| {
         match dialog {

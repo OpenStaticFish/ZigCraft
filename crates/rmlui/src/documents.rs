@@ -163,7 +163,7 @@ impl Layout {
                 "This permanently deletes all worlds in this library.",
                 "DELETE ALL",
             ),
-            Modal::Error(message) => ("Error: World unavailable", message.as_str(), "CLOSE"),
+            Modal::Error(message) => ("World library error", message.as_str(), "CLOSE"),
         };
         let body = match modal {
             Modal::Rename(_) => r#"<label for="rename-input">NEW NAME</label><input id="rename-input" type="text" maxlength="32" />"#.into(),
