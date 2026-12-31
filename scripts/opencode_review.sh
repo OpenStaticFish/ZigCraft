@@ -81,6 +81,24 @@ check_candidate() {
     gh api "$repo/git/commits/$sha" |
         jq -e --arg base "$base" --arg head "$head" '[.parents[].sha] == [$base, $head]' >/dev/null
 }
+check_protection() {
+    # Effective rules include inherited rulesets. The current rules accept
+    # any source, so independently verify the latest status and its owner.
+    gh api "$repo/rules/branches/dev" | jq -e '
+        [.[] | select(.type == "required_status_checks") |
+            .parameters.required_status_checks[]] as $checks |
+        (["ai-merge-gate","build","unit-test"] - [$checks[].context] | length == 0)
+        and all($checks[] | select(.context == "ai-merge-gate");
+            .integration_id == null or .integration_id == 15368)
+        ' >/dev/null || { echo "Cannot verify required dev checks for GitHub Actions" >&2; exit 1; }
+    local sha
+    for sha in "$head" "$CANDIDATE"; do
+        gh api "$repo/commits/$sha/statuses?per_page=100" | jq -e --arg run "$run" '
+            first(.[] | select(.context == "ai-merge-gate")) |
+            .state == "pending" and .target_url == $run and .creator.id == 41898282
+            and .creator.login == "github-actions[bot]"' >/dev/null
+    done
+}
 check_target
 check_base
 if [[ ${1:-} == pending ]]; then
@@ -100,6 +118,7 @@ else
 fi
 if [[ ${1:-} == publish ]]; then
     [[ ${REVIEW_RESULT:-} == success ]]
+    check_protection
     if jq -e '.auto_merge == null' "$tmp/pr" >/dev/null; then
         id=$(jq -er .node_id "$tmp/pr")
         # shellcheck disable=SC2016 # GraphQL variables
@@ -110,11 +129,14 @@ if [[ ${1:-} == publish ]]; then
               }) { pullRequest { autoMergeRequest { mergeMethod } } }
             }' | jq -e '.data.enablePullRequestAutoMerge.pullRequest.autoMergeRequest.mergeMethod == "SQUASH"' >/dev/null
     else
-        jq -e '.auto_merge.merge_method == "squash"' "$tmp/pr" >/dev/null
+        jq -e 'if .auto_merge.merge_method == "squash" then true
+               else error("Disable existing \(.auto_merge.merge_method) auto-merge before retrying")
+               end' "$tmp/pr" >/dev/null
     fi
     check_target
     check_base
     check_candidate
+    check_protection
     status ai-merge-gate success 'No critical or high priority issues' "$CANDIDATE"
     exit 0
 fi

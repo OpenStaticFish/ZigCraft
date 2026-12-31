@@ -52,6 +52,15 @@ case "$*" in
     fi
     echo "${MERGE_REF:-$CANDIDATE}" ;;
   *git/commits/*) jq '{parents:[.base,.head]} | .parents[0].sha = (env.PARENT // .parents[0].sha)' "$FIX/pr" ;;
+  *rules/branches/dev)
+    jq -n '[{type:"required_status_checks",parameters:{required_status_checks:[
+      {context:"unit-test"},{context:"build"},
+      {context:(env.GATE // "ai-merge-gate"),integration_id:(env.APP | tonumber? // null)}
+    ]}}]' ;;
+  *'statuses?per_page=100')
+    jq -n '[{context:"ai-merge-gate", state:"pending",
+      creator:{id:41898282,login:(env.SOURCE // "github-actions[bot]")},
+      target_url:"https://github.com/OpenStaticFish/Craftination/actions/runs/1/attempts/1"}]' ;;
   *compare/*) echo 'diff --git a/a b/a' ;;
   *per_page*) echo '[]' ;;
   *issues/7/comments*) cp "${4#body=@}" "$FIX/comment" ;;
@@ -121,6 +130,16 @@ class Review(unittest.TestCase):
         self.assertNotIn("pulls/7/merge", log)
         self.pr["auto_merge"] = dict(merge_method="squash")
         self.assertNotIn("graphql", self.invoke("publish", REVIEW_RESULT="success"))
+
+    def test_protection_required_before_auto_merge(self):
+        for override in (dict(GATE="other"), dict(APP="123"), dict(SOURCE="other")):
+            log = self.invoke("publish", REVIEW_RESULT="success", ok=False, **override)
+            self.assertNotIn("graphql", log)
+            self.assertNotIn("state=success", log)
+        self.pr["auto_merge"] = dict(merge_method="rebase")
+        log = self.invoke("publish", REVIEW_RESULT="success", ok=False)
+        self.assertNotIn("graphql", log)
+        self.assertNotIn("state=success", log)
 
     def test_incomplete_and_blocking(self):
         original = self.result

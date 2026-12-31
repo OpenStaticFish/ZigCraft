@@ -190,6 +190,11 @@ stays pinned to stable. Look for the matching profile's log on failure.
   JSON verdict. Only critical and high priority findings block a complete
   review. Medium and low findings, confidence and recommendation are advisory.
   Missing, incomplete, invalid, failed or stale reviews cannot pass.
+  Rollout requires effective `dev` rules for `build`, `unit-test` and
+  `ai-merge-gate` accepting the GitHub Actions gate. The current rules allow
+  any source. The publisher checks the rules and verifies this run's pending
+  GitHub Actions statuses on both head and candidate before requesting merge
+  and before posting success. If either check fails, publication stops.
   After successful inference, a separate job requests GitHub squash auto-merge
   for the reviewed head while `ai-merge-gate` is pending, then rechecks head
   and base before passing the gate **only on the test merge commit**. Its
@@ -198,6 +203,8 @@ stays pinned to stable. Look for the matching profile's log on failure.
   fresh review (push an update or use recovery). GitHub enforces `build`, `unit-test`,
   thread resolution and all other branch rules. For recovery, dispatch
   `opencode-pr.yml` on `dev` with `pr_number` and the full current `head_sha`.
+  If another auto-merge method is already selected, a maintainer must
+  disable that request before recovery.
 - [Workflow Validation](../.github/workflows/workflow-validation.yml)
   checks workflow syntax, routing, publication and proposal restrictions.
   It independently requires [GitHub cache access](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idcache-mode)
