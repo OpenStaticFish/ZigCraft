@@ -203,6 +203,10 @@ void main() {
     if (global.params.z > 0.5) {
         float rawFog = clamp(1.0 - exp(-vDistance * global.params.y), 0.0, 1.0);
         float fogBlend = max(rawFog * rawFog * 0.65, water_mass * 0.28);
+        if (global.fog_color.w > 0.0) {
+            float edge = length(vFragPosWorld.xz) / global.fog_color.w;
+            fogBlend = mix(fogBlend, 1.0, smoothstep(0.58, 1.0, edge));
+        }
         waterColor = mix(waterColor, global.fog_color.rgb, fogBlend);
     }
 

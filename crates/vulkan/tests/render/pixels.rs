@@ -512,6 +512,35 @@ fn ssao_tracks_world_normals_while_turning_the_camera() -> Result<()> {
 
 #[test]
 #[ignore = "requires Vulkan and validation layers"]
+fn sky_cloud_coverage_fades_on_a_cached_mesh_and_hides_the_field_edge() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.sky = true;
+    f.settings.clouds = true;
+    let sky = capture(&mut r, &f)?;
+    let mut cloud = quad();
+    for vertex in &mut cloud {
+        // Cell threshold 100/255, no neighbor.
+        vertex.blocklight = 0xffff_ff64;
+    }
+    let mut draw = Draw::new(r.upload_mesh(&cloud)?, Vec3::NEG_Z * 4., Layer::Cloud);
+    draw.tint = Vec3::new(0.38, 1. / 200., 1.);
+    f.draws.push(draw);
+    assert_eq!(changed_pixels(&sky, &capture(&mut r, &f)?), 0);
+    f.draws[0].tint.x = 107. / 255.;
+    let partial = capture(&mut r, &f)?;
+    f.draws[0].tint.x = 0.5;
+    let full = capture(&mut r, &f)?;
+    let red = |image: &Capture| pixel(image, 160, 90)[0];
+    let contrast = red(&sky).abs_diff(red(&full));
+    assert!(red(&sky).abs_diff(red(&partial)) < contrast);
+    assert!(red(&full).abs_diff(red(&partial)) < contrast);
+    f.draws[0].tint.y = 1. / 3.;
+    assert_eq!(changed_pixels(&sky, &capture(&mut r, &f)?), 0);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
 fn sky_and_cloud_layers_follow_light_and_texture_inputs() -> Result<()> {
     let (mut r, mut f) = fixture()?;
     f.settings.sky = true;

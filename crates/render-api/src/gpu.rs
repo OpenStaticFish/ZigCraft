@@ -24,6 +24,7 @@ pub struct Globals {
     pub cam_pos: [f32; 4],
     pub sun_dir: [f32; 4],
     pub sun_color: [f32; 4],
+    /// Linear fog RGB and horizontal terrain fade end in blocks.
     pub fog_color: [f32; 4],
     /// Camera near/far, standard planar projection enabled, reserved.
     pub water_projection: [f32; 4],
@@ -58,6 +59,7 @@ pub struct SkyPush {
     pub right: [f32; 4],
     pub up: [f32; 4],
     pub sun_dir: [f32; 4],
+    /// Linear zenith RGB and clear-sky transmission.
     pub sky_color: [f32; 4],
     pub horizon_color: [f32; 4],
     /// Aspect, tan(vertical FOV / 2), sun intensity and moon intensity.

@@ -168,6 +168,9 @@ pub struct Sky {
     pub sun_color: Vec3,
     pub sun_intensity: f32,
     pub moon_intensity: f32,
+    pub overcast: f32,
+    /// Horizontal distance in blocks to the streamed terrain edge; zero disables edge haze.
+    pub fog_end: f32,
     pub ambient: f32,
     pub sky_color: Vec3,
     pub horizon_color: Vec3,
@@ -184,6 +187,8 @@ impl Default for Sky {
             sun_color: Vec3::ONE,
             sun_intensity: 1.,
             moon_intensity: 0.,
+            overcast: 0.,
+            fog_end: 0.,
             ambient: 0.65,
             sky_color: Vec3::new(0.35, 0.56, 0.97),
             horizon_color,

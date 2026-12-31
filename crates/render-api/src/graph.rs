@@ -33,9 +33,8 @@ pub fn requirements(pass: Pass) -> Requirements {
         Pass::Ssao => (&[Geometry], &[Occlusion]),
         Pass::Reflection => (&[Radiance, Shadows, Occlusion], &[Reflection]),
         Pass::Sky => (&[Shadows], &[Scene]),
-        Pass::Cloud | Pass::Opaque | Pass::Entity => {
-            (&[Indirect, Shadows, Radiance, Occlusion], &[Scene])
-        }
+        Pass::Cloud => (&[Scene, Shadows, Radiance, Occlusion], &[Scene]),
+        Pass::Opaque | Pass::Entity => (&[Indirect, Shadows, Radiance, Occlusion], &[Scene]),
         Pass::Water => (&[Geometry, Reflection, Scene], &[Scene]),
         Pass::Outline | Pass::Hand => (&[Scene], &[Scene]),
         Pass::Taa => (&[Scene, Geometry, History], &[Temporal]),
@@ -106,11 +105,12 @@ pub fn schedule(frame: &Frame, visible: &[usize]) -> impl Iterator<Item = Pass> 
         s.ssao_active().then_some(Pass::Ssao),
         (water && s.reflections).then_some(Pass::Reflection),
         s.sky.then_some(Pass::Sky),
-        has(Layer::Cloud).then_some(Pass::Cloud),
         // Also establishes a clear for a frame with only UI.
         Some(Pass::Opaque),
         water.then_some(Pass::Water),
         has(Layer::Entity).then_some(Pass::Entity),
+        // A camera above the cloud layer sees the world through fading cells.
+        has(Layer::Cloud).then_some(Pass::Cloud),
         has(Layer::Outline).then_some(Pass::Outline),
         has(Layer::Hand).then_some(Pass::Hand),
         s.taa_active().then_some(Pass::Taa),

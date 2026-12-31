@@ -24,7 +24,7 @@ layout(set = 0, binding = 0) uniform GlobalUniforms {
     vec4 cam_pos;
     vec4 sun_dir;
     vec4 sun_color;
-    vec4 fog_color;
+    vec4 fog_color; // linear horizon, horizontal streaming distance
     vec4 reserved0;
     vec4 params; // x = time, y = fog_density, z = fog_enabled, w = sun_intensity
     vec4 lighting; // x = ambient, y = use_texture, z = pbr_enabled, w = reserved
@@ -485,6 +485,30 @@ vec4 computeVolumetric(vec3 rayStart, vec3 rayEnd, float dither) {
     return vec4(accumulatedScattering, transmittance);
 }
 
+float cloudCoverage() {
+    // Cloud-only vertex contract: tint.rg tracks weather and field extent;
+    // blocklight.rg stores the cell and neighboring occupancy thresholds.
+    float coverage = vColor.r;
+    if (vBlockLight.b > 0.5) {
+        vec2 opacity = smoothstep(vec2(0.0), vec2(14.0 / 255.0), coverage - vBlockLight.rg);
+        float edge = length(vFragPosWorld.xz) * vColor.g;
+        float keep = 1.0 - smoothstep(0.62, 1.0, edge);
+        return max(opacity.x - opacity.y, 0.0) * keep;
+    }
+    return 1.0;
+}
+
+vec3 cloudColor(vec3 normal, vec3 sun, float distanceToEye) {
+    float daylight = global.params.w;
+    float facing = max(dot(normal, sun), 0.0);
+    // Thin margins transmit more light through the underside.
+    float light = vColor.b + max(-normal.y, 0.0) * 0.18 * vBlockLight.r;
+    vec3 ambient = global.fog_color.rgb * vec3(0.78, 0.88, 1.0);
+    vec3 direct = global.sun_color.rgb * daylight * (0.28 + 0.68 * facing);
+    vec3 cloud = (ambient + direct) * light * (1.0 - 0.42 * smoothstep(0.45, 0.85, vColor.r));
+    return mix(cloud, global.fog_color.rgb, 0.64 * smoothstep(120.0, 760.0, distanceToEye));
+}
+
 void main() {
     vec3 color;
     float outputAlpha = 1.0;
@@ -505,6 +529,14 @@ void main() {
 
     bool isCloud = vCloud > 0.5;
     vec3 N = normalize(vNormal);
+    if (isCloud) {
+        outputAlpha = cloudCoverage();
+        if (outputAlpha <= 0.0) discard;
+        if (global.viewport_size.z < 0.5) {
+            FragColor = vec4(cloudColor(N, normalize(global.sun_dir.xyz), viewDistance), outputAlpha);
+            return;
+        }
+    }
     vec4 normalMapSample = vec4(0.5, 0.5, 1.0, 0.0);
     if (!isCloud && global.lighting.z > 0.5 && global.pbr_params.x > 1.5 && textureDetail > 0.2) {
         normalMapSample = texture(uNormalMap, uv);
@@ -541,7 +573,7 @@ void main() {
     }
     float ao = mix(1.0, vAO, mix(0.4, 0.05, clamp(viewDistance / AO_FADE_DISTANCE, 0.0, 1.0)));
 
-    vec3 albedo = vColor;
+    vec3 albedo = isCloud ? vec3(vColor.b) : vColor;
     float roughness = 0.85;
     if (!isCloud && global.lighting.y > 0.5) {
         vec4 texColor = texture(uTexture, uv);
@@ -554,7 +586,8 @@ void main() {
         }
     }
     vec3 V = normalize(-vFragPosWorld);
-    color = computeTerrainLighting(albedo, N, V, L, clamp(roughness, 0.05, 1.0), totalShadow, vSkyLight * global.lighting.x, skyVisibility, vBlockLight, ao, ssao, debugDirectKey, debugSkyFill, debugBlockLight, debugOutdoor);
+    vec3 blockLight = isCloud ? vec3(0.0) : vBlockLight;
+    color = computeTerrainLighting(albedo, N, V, L, clamp(roughness, 0.05, 1.0), totalShadow, vSkyLight * global.lighting.x, skyVisibility, blockLight, ao, ssao, debugDirectKey, debugSkyFill, debugBlockLight, debugOutdoor);
 
     if (global.volumetric_params.x > 0.5) {
         float shaftDither = interleavedGradientNoise(gl_FragCoord.xy + vec2(global.params.x));
@@ -568,6 +601,10 @@ void main() {
     if (global.params.z > 0.5) {
         float rawFog = clamp(1.0 - exp(-viewDistance * global.params.y), 0.0, 1.0);
         float fogFactor = rawFog * rawFog * 0.72 * atmosphericVisibility;
+        if (!isCloud && global.fog_color.w > 0.0) {
+            float edge = length(vFragPosWorld.xz) / global.fog_color.w;
+            fogFactor = mix(fogFactor, 1.0, smoothstep(0.58, 1.0, edge));
+        }
         color = mix(color, global.fog_color.rgb, fogFactor);
     }
 

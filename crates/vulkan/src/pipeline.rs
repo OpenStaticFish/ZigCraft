@@ -14,6 +14,7 @@ pub enum Program {
     Geometry,
     Reflection,
     Sky,
+    Cloud,
     Terrain,
     Wireframe,
     Water,
@@ -49,7 +50,7 @@ impl Program {
             Sky => &[(0, UBO), (2, UBO), (3, TEX)],
             Geometry => &[(0, UBO), (1, TEX), (5, SSBO), (6, TEX)],
             Outline => &[(0, UBO), (5, SSBO)],
-            Terrain | Reflection | Hand | Wireframe => &[
+            Terrain | Cloud | Reflection | Hand | Wireframe => &[
                 (0, UBO),
                 (1, TEX),
                 (2, UBO),
@@ -117,7 +118,7 @@ impl Program {
     fn code(self) -> (&'static [u8], &'static [u8]) {
         use Program::*;
         match self {
-            Terrain | Wireframe | Hand | Reflection => {
+            Terrain | Cloud | Wireframe | Hand | Reflection => {
                 (shader!("terrain.vert"), shader!("terrain.frag"))
             }
             Geometry => (shader!("g_pass.vert"), shader!("g_pass.frag")),
@@ -165,13 +166,25 @@ impl Program {
         use Program::*;
         matches!(
             self,
-            Shadow | Geometry | Reflection | Sky | Terrain | Wireframe | Water | Outline | Hand
+            Shadow
+                | Geometry
+                | Reflection
+                | Sky
+                | Cloud
+                | Terrain
+                | Wireframe
+                | Water
+                | Outline
+                | Hand
         )
     }
 
     fn samples(self, samples: vk::SampleCountFlags) -> vk::SampleCountFlags {
         use Program::*;
-        if matches!(self, Sky | Terrain | Wireframe | Water | Outline | Hand) {
+        if matches!(
+            self,
+            Sky | Cloud | Terrain | Wireframe | Water | Outline | Hand
+        ) {
             samples
         } else {
             vk::SampleCountFlags::TYPE_1
@@ -195,7 +208,7 @@ impl Program {
                 (20, F::R16G16_SFLOAT),
                 (24, F::R32_UINT),
             ],
-            Terrain | Hand | Reflection | Wireframe | Water => &[
+            Terrain | Cloud | Hand | Reflection | Wireframe | Water => &[
                 (0, F::R32G32B32_SFLOAT),
                 (12, F::R32_UINT),
                 (16, F::R32_UINT),
@@ -388,7 +401,7 @@ impl Pipeline {
             .depth_compare_op(vk::CompareOp::GREATER_OR_EQUAL);
         let attachment = vk::PipelineColorBlendAttachmentState::default()
             .color_write_mask(vk::ColorComponentFlags::RGBA)
-            .blend_enable(matches!(kind, Ui | Water))
+            .blend_enable(matches!(kind, Ui | Water | Cloud))
             .src_color_blend_factor(vk::BlendFactor::SRC_ALPHA)
             .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
             .src_alpha_blend_factor(vk::BlendFactor::ONE)

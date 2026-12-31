@@ -24,14 +24,14 @@
     "assets/shaders/vulkan/robustness.comp": 1100,
     "assets/shaders/vulkan/shadow.frag": 1592,
     "assets/shaders/vulkan/shadow.vert": 4220,
-    "assets/shaders/vulkan/sky.frag": 18980,
+    "assets/shaders/vulkan/sky.frag": 17884,
     "assets/shaders/vulkan/sky.vert": 2696,
     "assets/shaders/vulkan/ssao.frag": 7056,
     "assets/shaders/vulkan/ssao.vert": 1160,
     "assets/shaders/vulkan/ssao_blur.frag": 1760,
     "assets/shaders/vulkan/taa.frag": 9608,
     "assets/shaders/vulkan/taa.vert": 1160,
-    "assets/shaders/vulkan/terrain.frag": 60668,
+    "assets/shaders/vulkan/terrain.frag": 64764,
     "assets/shaders/vulkan/terrain.vert": 10440,
     "assets/shaders/vulkan/terrain_debug.frag": 1280,
     "assets/shaders/vulkan/ui.frag": 744,
@@ -41,7 +41,7 @@
     "assets/shaders/vulkan/ui_rml_tex.frag": 664,
     "assets/shaders/vulkan/ui_tex.frag": 1408,
     "assets/shaders/vulkan/ui_tex.vert": 1344,
-    "assets/shaders/vulkan/water.frag": 19724,
+    "assets/shaders/vulkan/water.frag": 20116,
     "assets/shaders/vulkan/water.vert": 7588
   }
 }

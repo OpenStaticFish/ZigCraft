@@ -324,7 +324,7 @@ impl<B: Backend> Renderer<B> {
                 right: view.right.extend(0.).to_array(),
                 up: view.up.extend(0.).to_array(),
                 sun_dir: sun.extend(0.).to_array(),
-                sky_color: sky.sky_color.extend(1.).to_array(),
+                sky_color: sky.sky_color.extend(1. - sky.overcast).to_array(),
                 horizon_color: sky.horizon_color.extend(1.).to_array(),
                 params: [
                     view.aspect,
@@ -392,7 +392,7 @@ fn globals(
         cam_pos: origin.extend(1.).to_array(),
         sun_dir: sun.extend(0.).to_array(),
         sun_color: sky.sun_color.extend(1.).to_array(),
-        fog_color: sky.fog_color.extend(1.).to_array(),
+        fog_color: sky.fog_color.extend(sky.fog_end).to_array(),
         water_projection: [
             frame.camera.near,
             frame.camera.far,

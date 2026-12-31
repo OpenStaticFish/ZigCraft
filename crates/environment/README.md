@@ -33,8 +33,19 @@ The client samples the environment once for a frame. `CloudField::update`
 translates a cell-relative model between grid crossings. The field caches
 the density grid and the coverage interval that leaves occupancy unchanged.
 Rebuild quads and upload them only when the visible geometry changes.
-The backend owns the actual buffers. Atmospheric effects and the renderer
-can read the snapshot concurrently without advancing it.
+The renderer fades each cell over 14/255 of coverage. A shared wall belongs
+to the denser cell until the neighboring cell is opaque. Cloud vertices
+use the RGB block-light bytes for the two thresholds and a metadata flag;
+the high byte still marks clouds. Draw tint carries current coverage and
+inverse field distance, so fractional weather changes need no new vertices.
+The fade ends inside the nearest possible field edge even just before a
+cell crossing. Atmospheric effects and the renderer can read the snapshot
+concurrently without advancing it.
+
+The sky and distant terrain converge on the snapshot's linear horizon RGB.
+The clear-sky fraction travels in the zenith's fourth component. In
+`sky.frag`, `solarBody` is the only solid sun contribution; return zero
+there when drawing a sphere separately. Its surrounding glow is atmospheric.
 
 ## Extension and verification
 
@@ -53,3 +64,26 @@ The [weather recording](../../tests/replays/weather.json) freezes the sun,
 moves the clouds, hides and restores them, reverses the wind, clears the
 sky and enables the dynamic profile. Its checks use both simulation values
 and rendered pixels.
+
+The [sky recording](../../tests/replays/sky.json) uses `time` to set the
+day fraction before a step without resetting weather. It includes camera
+angles in degrees, a sunset sequence, and a moving front at frozen noon.
+For a fixed comparison run this from the workspace in a graphics shell
+with an empty data directory, then repeat with `--preset low`:
+
+```sh
+timeout 200s target/release/craftination --skip-present --defaults --no-audio \
+  --no-hud --validation --data-dir "$(mktemp -d)" --auto-world normal \
+  --seed 12345 --width 960 --height 540 --replay tests/replays/sky.json \
+  --replay-output screenshots/sky
+```
+
+Set `RUST_LOG=info,craftination::replay=debug` for retired GPU frame and
+pass timings. Use repeated steps without captures or validation for cost
+comparisons; PNG readback adds frame work.
+
+[Sky comparison sheet](../../docs/sky-comparison.webp) — columns are
+default before/after, then low before/after, against `7b8e499a` with the
+same replay controls. Rows: noon horizon, zenith, flight, dawn, dusk,
+moon, night flight, overcast and overcast flight. Low starts without
+clouds; the replay explicitly enables flat clouds for the weather front.

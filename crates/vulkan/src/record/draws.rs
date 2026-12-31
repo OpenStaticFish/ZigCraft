@@ -10,7 +10,7 @@ impl Recording<'_> {
     fn bind_scene(&mut self, program: Program) -> Result<()> {
         let cached = match program {
             Program::Shadow => self.shadow_set,
-            Program::Terrain => self.terrain_set,
+            Program::Terrain | Program::Cloud => self.terrain_set,
             _ => None,
         };
         let set = if let Some(set) = cached {
@@ -19,7 +19,7 @@ impl Recording<'_> {
             let set = self.scene_set(program)?;
             match program {
                 Program::Shadow => self.shadow_set = Some(set),
-                Program::Terrain => self.terrain_set = Some(set),
+                Program::Terrain | Program::Cloud => self.terrain_set = Some(set),
                 _ => {}
             }
             set

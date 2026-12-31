@@ -71,7 +71,8 @@ pub(super) fn prepare(
             ],
             Pass::Reflection => &[Reflection],
             Pass::Sky => &[Sky],
-            Pass::Cloud | Pass::Entity => &[Terrain],
+            Pass::Cloud => &[Cloud],
+            Pass::Entity => &[Terrain],
             Pass::Opaque if commands.frame.settings.wireframe && gpu.caps.wireframe => &[Wireframe],
             Pass::Opaque => &[Terrain],
             Pass::Water => &[Water],
@@ -206,7 +207,7 @@ impl Recording<'_> {
                 Pass::Geometry => self.geometry()?,
                 Pass::Reflection => self.reflection()?,
                 Pass::Sky => self.sky()?,
-                Pass::Cloud => self.draw(Program::Terrain, Layer::Cloud, None)?,
+                Pass::Cloud => self.draw(Program::Cloud, Layer::Cloud, None)?,
                 Pass::Opaque => {
                     let wire = self.commands.frame.settings.wireframe && self.gpu.caps.wireframe;
                     self.draw(

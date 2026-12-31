@@ -1,0 +1,31 @@
+{
+  "steps": [
+    {"feet":[8.5,92,8.5],"angles":[0,12],"ticks":0,"weather":{"wind":[0,0],"coverage":0.42},"time":0.5,"capture":"noon.png"},
+    {"ticks":0,"angles":[0,88],"capture":"zenith.png"},
+    {"ticks":0,"feet":[8.5,340,8.5],"angles":[0,-22],"capture":"flight.png"},
+    {"ticks":0,"feet":[8.5,92,8.5],"angles":[0,12],"draw_clouds":false,"capture":"clear.png"},
+    {"ticks":0,"time":0.25,"expect_time":0.25,"capture":"dawn.png"},
+    {"ticks":0,"angles":[180,12],"time":0.70,"capture":"late.png"},
+    {"ticks":0,"time":0.72,"capture":"golden.png"},
+    {"ticks":0,"time":0.74,"capture":"evening.png"},
+    {"ticks":0,"time":0.75,"expect_time":0.75,"capture":"dusk.png"},
+    {"ticks":0,"time":0.76,"capture":"twilight.png"},
+    {"ticks":0,"time":0.77,"capture":"blue.png"},
+    {"ticks":0,"time":0.78,"capture":"dark.png"},
+    {"ticks":0,"time":0.80,"capture":"stars.png"},
+    {"ticks":0,"time":0,"angles":[90,70],"capture":"moon.png"},
+    {"ticks":0,"draw_clouds":true,"capture":"moon-clouds.png"},
+    {"ticks":0,"feet":[8.5,340,8.5],"angles":[0,-22],"capture":"night-flight.png"},
+    {"ticks":0,"feet":[8.5,92,8.5],"angles":[0,26],"time":0.5,"capture":"start.png"},
+    {"ticks":60,"input":{"commands":["toggle_clock","toggle_noclip"]},"weather":{"wind":[12,-6],"coverage":0.46},"expect_time":0.5,"capture":"wind.png"},
+    {"ticks":60,"weather":{"wind":[12,-6],"coverage":0.50},"capture":"gather.png"},
+    {"ticks":60,"weather":{"wind":[12,-6],"coverage":0.54},"capture":"gather2.png"},
+    {"ticks":60,"weather":{"wind":[12,-6],"coverage":0.58},"capture":"gather3.png"},
+    {"ticks":60,"weather":{"wind":[12,-6],"coverage":0.62},"capture":"gather4.png"},
+    {"ticks":60,"weather":{"wind":[12,-6],"coverage":0.68},"capture":"gather5.png"},
+    {"ticks":60,"weather":{"wind":[12,-6],"coverage":0.74},"capture":"gather6.png"},
+    {"ticks":60,"weather":{"wind":[12,-6],"coverage":0.82},"expect_drift":[96,-48],"capture":"overcast.png"},
+    {"ticks":0,"angles":[0,88],"capture":"grey-zenith.png"},
+    {"ticks":0,"feet":[8.5,340,8.5],"angles":[0,-22],"capture":"grey-flight.png"}
+  ]
+}

@@ -55,9 +55,11 @@ impl CloudLayer {
             self.mesh = replacement;
             self.pending_upload = false;
         }
-        Ok(self
-            .mesh
-            .map(|id| Draw::new(id, self.field.origin(), Layer::Cloud)))
+        Ok(self.mesh.map(|id| {
+            let mut draw = Draw::new(id, self.field.origin(), Layer::Cloud);
+            draw.tint = Vec3::new(snapshot.weather.coverage, self.field.fade_end().recip(), 1.);
+            draw
+        }))
     }
 }
 
@@ -231,6 +233,8 @@ impl Scene {
                 sun_color: sky.sun_color,
                 sun_intensity: sky.sun_intensity,
                 moon_intensity: sky.moon_intensity,
+                overcast: sky.overcast,
+                fog_end: play.world.active_render_distance() as f32 * 16.,
                 ambient: sky.ambient,
                 sky_color: sky.sky_color,
                 horizon_color: sky.horizon_color,
