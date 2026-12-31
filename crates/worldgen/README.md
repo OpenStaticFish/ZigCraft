@@ -24,9 +24,11 @@ implementations available for saves that reference them. Changing the height
 equations or random sequence requires a distinct persisted revision. New
 normal worlds put all `level.dat` fields, including `overworld_revision: 4`,
 inside `craftination_v2`. Older readers require a top-level `seed` and
-reject this envelope before opening a writer. Only original flat metadata
-can omit the revision (meaning 3 for normal worlds). Null and unsupported
-revisions fail to open.
+reject this envelope before opening a writer. A top-level seed always
+selects original metadata (revision 3 for normal worlds), preserving all
+extensions, even keys named `overworld_revision` or `craftination_v2`.
+Only the seedless envelope defines a revision; missing, null and unsupported
+revisions inside it fail to open.
 
 Revision 4 shapes relief from continuous climate and region fields, then
 selects biomes and applies surfaces, caves, ores and decoration. Full-detail

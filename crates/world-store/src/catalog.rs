@@ -68,35 +68,23 @@ pub struct Level {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Envelope {
-    craftination_v2: Metadata,
+    craftination_v2: VersionedLevel,
+}
+
+#[derive(Deserialize, Serialize)]
+struct VersionedLevel {
+    overworld_revision: u32,
+    #[serde(flatten)]
+    level: Metadata,
 }
 
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum Document {
-    Versioned(Envelope),
+    // A top-level seed identifies the original schema. Every other unknown
+    // field belongs to extensions, even if it resembles the new envelope.
     Original(Metadata),
-}
-
-// Old worlds could already have an extension called craftination_v2.
-// Only a second level identity makes the flat document ambiguous.
-fn check_envelope(extra: &BTreeMap<String, Value>) -> Result<()> {
-    if let Some(Value::Object(inner)) = extra.get("craftination_v2")
-        && inner.contains_key("seed")
-        && inner.contains_key("overworld_revision")
-        && ["generator_id", "generator_name", "generator_index"]
-            .iter()
-            .any(|key| inner.contains_key(*key))
-    {
-        return Err(Error::Metadata("ambiguous level envelope"));
-    }
-    Ok(())
-}
-
-fn revision<'de, D: serde::Deserializer<'de>>(
-    input: D,
-) -> std::result::Result<Option<u32>, D::Error> {
-    u32::deserialize(input).map(Some)
+    Versioned(Envelope),
 }
 
 #[derive(Deserialize, Serialize)]
@@ -106,12 +94,6 @@ struct Metadata {
     generator_id: Option<String>,
     generator_name: Option<String>,
     generator_index: Option<usize>,
-    #[serde(
-        default,
-        deserialize_with = "revision",
-        skip_serializing_if = "Option::is_none"
-    )]
-    overworld_revision: Option<u32>,
     last_played: Option<i64>,
     last_played_timestamp: Option<i64>,
     created_timestamp: Option<i64>,
@@ -154,13 +136,13 @@ impl Level {
         let file = atomic::open_file(&dir.join("level.dat"))?
             .ok_or(io::Error::from(io::ErrorKind::NotFound))?;
         let bytes = read_bytes(file)?;
-        let (meta, versioned) = match serde_json::from_slice(&bytes)? {
-            Document::Versioned(envelope) => (envelope.craftination_v2, true),
-            Document::Original(meta) => (meta, false),
+        let (meta, revision) = match serde_json::from_slice(&bytes)? {
+            Document::Original(meta) => (meta, None),
+            Document::Versioned(envelope) => {
+                let inner = envelope.craftination_v2;
+                (inner.level, Some(inner.overworld_revision))
+            }
         };
-        if !versioned {
-            check_envelope(&meta.extra)?;
-        }
         // The old menu wrote the index and optional ID. The save manager
         // wrote only the display name. Rust always supplies all three.
         let legacy = matches!(
@@ -191,9 +173,9 @@ impl Level {
         if generators.iter().any(|&id| id != generator) {
             return Err(Error::Metadata("conflicting generator fields"));
         }
-        let overworld_revision = match (generator, versioned, meta.overworld_revision) {
-            (GeneratorId::Overworld, false, None | Some(3)) => OverworldRevision::V3,
-            (GeneratorId::Overworld, true, Some(4)) | (_, false, None) => OverworldRevision::V4,
+        let overworld_revision = match (generator, revision) {
+            (GeneratorId::Overworld, None) => OverworldRevision::V3,
+            (GeneratorId::Overworld, Some(4)) | (_, None) => OverworldRevision::V4,
             _ => return Err(Error::Metadata("unsupported Overworld revision")),
         };
         let name = meta.name.unwrap_or_else(|| {
@@ -232,9 +214,6 @@ impl Level {
             seed: self.seed,
             generator_id: Some(self.generator.as_str().to_owned()),
             generator_index: Some(self.generator.index()),
-            // Original saves can already fill all 4096 bytes. Omission pins
-            // normal terrain to revision 3 without displacing extensions.
-            overworld_revision: versioned.then_some(self.overworld_revision as u32),
             generator_name: Some(self.generator.name().to_owned()),
             created_timestamp: Some(self.created_timestamp),
             last_played: Some(self.last_played),
@@ -252,21 +231,23 @@ impl Level {
         if self
             .extra
             .keys()
-            .any(|key| fields.contains_key(key) || key == "overworld_revision")
+            .any(|key| fields.contains_key(key) || (versioned && key == "overworld_revision"))
         {
             return Err(Error::Metadata("extension shadows a standard field"));
         }
         if versioned {
             meta.extra.clone_from(&self.extra);
             let bytes = serde_json::to_vec(&Envelope {
-                craftination_v2: meta,
+                craftination_v2: VersionedLevel {
+                    overworld_revision: self.overworld_revision as u32,
+                    level: meta,
+                },
             })?;
             if bytes.len() as u64 > MAX_BYTES {
                 return Err(Error::Metadata("larger than 4096 bytes"));
             }
             return Ok(bytes);
         }
-        check_envelope(&self.extra)?;
         let mut bytes = vec![b'{'];
         for (key, value) in fields.iter().chain(&self.extra) {
             if bytes.len() > 1 {
