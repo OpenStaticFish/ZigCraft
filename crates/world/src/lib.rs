@@ -326,6 +326,12 @@ impl World {
             .map(|resident| resident.chunk.as_ref())
     }
 
+    /// Share the current voxels with a consumer that publishes a mesh later.
+    /// Subsequent edits and light changes use copy-on-write.
+    pub fn chunk_snapshot(&self, pos: ChunkPos) -> Option<Arc<Chunk>> {
+        self.chunks.get(&pos).map(|entry| entry.chunk.clone())
+    }
+
     pub fn chunks(&self) -> impl Iterator<Item = &Chunk> {
         self.chunks.values().map(|r| r.chunk.as_ref())
     }

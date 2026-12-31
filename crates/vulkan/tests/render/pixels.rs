@@ -926,6 +926,54 @@ fn water_hands_a_lit_bed_to_terrain_at_the_near_plane() -> Result<()> {
 
 #[test]
 #[ignore = "requires Vulkan and validation layers"]
+fn water_side_entry_converges_on_the_lit_wall_before_clipping() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.reflections = false;
+    f.camera.near = 0.03;
+    // Looking down -Z from dry air at a vertical face on the Z=0 boundary.
+    // The pool occupies the two negative-Z columns around the eye.
+    let pool = [[-1., 1.], [-1., 1.], [0.; 2], [0.; 2]];
+    let mesh = r.upload_mesh(&quad())?;
+    let mut exit = quad();
+    for v in &mut exit {
+        v.normal = 0x7fff7fff; // octahedral -Z
+    }
+    let exit = r.upload_mesh(&exit)?;
+    let mut wall = Draw::new(mesh, Vec3::NEG_Z, Layer::Opaque);
+    wall.tint = Vec3::new(1., 0.6, 0.25);
+    for prepass in [true, false] {
+        f.camera_water = pool;
+        f.draws = vec![Draw::new(mesh, Vec3::ZERO, Layer::Water), wall];
+        f.settings.geometry_prepass = prepass;
+        f.camera.position.z = 0.031;
+        let visible = center(&mut r, &f)?;
+        f.camera.position.z = 0.029;
+        let clipped = center(&mut r, &f)?;
+        f.settings.water = false;
+        let dry = center(&mut r, &f)?;
+        f.settings.water = true;
+        assert!(dry[0] > 80 && dry != clipped, "{dry:?} vs {clipped:?}");
+        for i in 0..3 {
+            assert!(
+                visible[i].abs_diff(clipped[i]) <= 3,
+                "{visible:?} -> {clipped:?}"
+            );
+        }
+        // Reverse the interface. The same wall is now outside the pool:
+        // its distance beyond the exit must not be treated as submerged.
+        f.camera_water.rotate_left(2);
+        f.draws[0] = Draw::new(exit, Vec3::ZERO, Layer::Water);
+        f.camera.position.z = 0.031;
+        let exiting = center(&mut r, &f)?;
+        for i in 0..3 {
+            assert!(exiting[i].abs_diff(dry[i]) <= 3, "{exiting:?} vs {dry:?}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
 fn water_reference_reflection_stays_dry_when_the_camera_enters_a_pool() -> Result<()> {
     let (mut r, mut f) = fixture()?;
     f.settings.projection_mode = ProjectionMode::Reference;

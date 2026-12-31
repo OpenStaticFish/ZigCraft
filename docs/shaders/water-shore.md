@@ -44,12 +44,18 @@ fades out as it moves from twice the near distance to the clipping plane.
 The bed takes over absorption with the same weight, so the opaque pass
 already supplies the full submerged color when the surface clips.
 
-For each ray, the near point selects one of four resident water columns
-around the nearest grid corner. This covers a dry eye looking across a
-pool edge. The intervals include aquatic plants connected to water, and
-are empty for reflections and the hand. This local approximation covers
-the normal 0.03-block near plane; it does not trace multiple pools along
-a ray. The two bounds add 32 bytes to the scene uniform.
+Both passes intersect the ray with four water columns around the nearest
+grid corner. This catches top and side entries from a dry cell, and keeps
+a wall beyond a local exit dry. The intervals include aquatic plants
+connected to water. They are empty for reflections and the hand. This
+approximation covers the normal 0.03-block near plane and assumes the last
+column continues beyond the footprint. It does not trace multiple pools.
+
+The two bounds add 32 bytes to the scene uniform. The CPU shares an
+immutable chunk snapshot with each uploaded mesh group so an edit cannot
+change the tint ahead of the visible surface. Changes to voxels or lighting
+can temporarily retain an older chunk (192 KiB of blocks and light plus
+metadata) until the replacement uploads or the chunk is evicted.
 
 ## Cost
 
@@ -60,8 +66,8 @@ allocation, unchanged in each pair.
 
 | Settings | Whole frame | Water pass | Local MiB |
 | --- | ---: | ---: | ---: |
-| Default, distance 15, 4× MSAA | 9.941 → 10.022 | 0.776 → 0.786 | 368.04 |
-| Low, distance 6, 1× | 3.290 → 3.327 | 0.654 → 0.660 | 117.42 |
+| Default, distance 15, 4× MSAA | 9.941 → 10.094 | 0.776 → 0.789 | 368.04 |
+| Low, distance 6, 1× | 3.290 → 3.348 | 0.654 → 0.659 | 117.42 |
 
 For timing, keep just the first step, remove `capture`, set pitch to −48°
 and append 304 copies of `{"live": true}`. Run as above at 1920×1080

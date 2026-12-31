@@ -42,9 +42,10 @@ impl Visibility {
         if world.chunk(pos).is_none() {
             return Status::Missing;
         }
-        let Some(parts) = scene.chunks.get(&pos) else {
+        let Some(chunk) = scene.chunks.get(&pos) else {
             return Status::Pending;
         };
+        let parts = &chunk.parts;
         if parts.is_empty() {
             Status::Empty
         } else if parts.iter().any(|(id, _)| self.visible.contains(id)) {
@@ -181,7 +182,7 @@ mod tests {
                 .iter()
                 .all(|&pos| safe.status(&scene, &world, pos) == Status::Disabled)
         );
-        scene.chunks.insert(center, Vec::new());
+        scene.chunks.get_mut(&center).unwrap().parts.clear();
         assert_eq!(safe.status(&scene, &world, center), Status::Empty);
         Ok(())
     }

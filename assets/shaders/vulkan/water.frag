@@ -200,7 +200,7 @@ void main() {
     alpha = mix(alpha, 0.78, foam);
     if (exiting) {
         alpha *= smoothstep(0.0, 0.45, eye_distance);
-    } else if (vNormal.y > 0.9 && -vViewDepth < 2.0 * global.water_projection.x) {
+    } else if (-vViewDepth < 2.0 * global.water_projection.x) {
         alpha *= 1.0 - bedAbsorptionWeight(vFragPosWorld, -vViewDepth, global.water_projection.x, true);
     }
     // The destination already contains sky, faded terrain and rear clouds.

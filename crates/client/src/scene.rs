@@ -6,10 +6,11 @@ use crate::{Materials, Play, Settings, geometry};
 use anyhow::Result;
 use glam::{Mat4, Quat, Vec3, Vec4};
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 use zc_environment::clouds::{CloudField, CloudSettings};
 use zc_meshing::{Mesh, Vertex};
 use zc_renderer::{Backend, Camera, Draw, Frame, Layer, Light, MeshId, RenderError, Renderer, Sky};
-use zc_voxel::{BlockId, BlockPos, CHUNK_SIZE_Y, ChunkPos, Face};
+use zc_voxel::{BlockId, BlockPos, CHUNK_SIZE_Y, Chunk, ChunkPos, Face};
 use zc_world::{LpvGrid, World};
 
 // Sample the half-block neighbourhood of the eye. Even when the eye is
@@ -33,20 +34,38 @@ fn camera_water(eye: Vec3, block: impl Fn(BlockPos) -> Option<BlockId>) -> [[f32
             }
             pos.y = y;
             match block(pos) {
-                Some(BlockId::WATER) => top = Some(y as f32 + 1.),
+                Some(BlockId::WATER) => top = Some(y + 1),
                 Some(plant) if plant.is_aquatic_plant() => (),
                 _ if bottom.is_some() => break,
                 _ => continue,
             }
-            bottom.get_or_insert(y as f32);
+            bottom.get_or_insert(y);
         }
-        bottom.zip(top).map_or([0.; 2], |(lo, hi)| [lo, hi])
+        let Some((mut lo, hi)) = bottom.zip(top) else {
+            return [0.; 2];
+        };
+        // A downward ray may reach the bed well below the near plane.
+        for y in (0..lo).rev() {
+            pos.y = y;
+            match block(pos) {
+                Some(id) if id == BlockId::WATER || id.is_aquatic_plant() => lo = y,
+                _ => break,
+            }
+        }
+        [lo as f32, hi as f32]
     })
+}
+
+// Occupancy changes only when the whole seam group has uploaded successfully.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PublishedChunk {
+    parts: Vec<(MeshId, Layer)>,
+    voxels: Arc<Chunk>,
 }
 
 #[derive(Default)]
 pub struct Scene {
-    chunks: BTreeMap<ChunkPos, Vec<(MeshId, Layer)>>,
+    chunks: BTreeMap<ChunkPos, PublishedChunk>,
     items: HashMap<BlockId, MeshId>,
     outline: Option<MeshId>,
     clouds: CloudLayer,
@@ -179,7 +198,14 @@ impl Scene {
         self.chunks.len()
     }
     pub fn chunk_parts(&self, pos: ChunkPos) -> &[(MeshId, Layer)] {
-        self.chunks.get(&pos).map_or(&[], Vec::as_slice)
+        self.chunks.get(&pos).map_or(&[], |chunk| &chunk.parts)
+    }
+
+    fn published_water(&self, eye: Vec3) -> [[f32; 2]; 4] {
+        camera_water(eye, |pos| {
+            let chunk = self.chunks.get(&pos.chunk())?;
+            Some(chunk.voxels.blocks[pos.local()?.index()])
+        })
     }
 
     /// Stage each seam group before replacing any visible handles. A failed
@@ -209,12 +235,14 @@ impl Scene {
                     continue;
                 };
                 match upload_chunk(renderer, mesh) {
-                    Ok(handles) => {
+                    Ok(parts) => {
                         uploaded += mesh.bytes();
-                        staged.push((change.pos, handles));
+                        // mesh_is_current verified the resident revision above.
+                        let voxels = world.chunk_snapshot(change.pos).expect("current mesh");
+                        staged.push((change.pos, PublishedChunk { parts, voxels }));
                     }
                     Err(err) => {
-                        for (id, _) in staged.drain(..).flat_map(|(_, handles)| handles) {
+                        for (id, _) in staged.drain(..).flat_map(|(_, chunk)| chunk.parts) {
                             renderer.remove_mesh(id);
                         }
                         for change in retry {
@@ -226,7 +254,7 @@ impl Scene {
             }
             for change in group {
                 if let Some(old) = self.chunks.remove(&change.pos) {
-                    for (id, _) in old {
+                    for (id, _) in old.parts {
                         renderer.remove_mesh(id);
                     }
                 }
@@ -278,10 +306,10 @@ impl Scene {
     }
 
     fn append_terrain(&self, frame: &mut Frame) {
-        for (pos, parts) in &self.chunks {
+        for (pos, chunk) in &self.chunks {
             let (x, z) = pos.origin();
             let offset = Vec3::new(x as f32, 0., z as f32);
-            for &(mesh, layer) in parts {
+            for &(mesh, layer) in &chunk.parts {
                 if layer != Layer::Water || frame.settings.water {
                     frame.draws.push(Draw::new(mesh, offset, layer));
                 }
@@ -302,7 +330,7 @@ impl Scene {
         let snapshot = game.environment.snapshot();
         let sky = snapshot.sky;
         let mut frame = Frame {
-            camera_water: camera_water(eye, |p| play.world.resident_block(p)),
+            camera_water: self.published_water(eye),
             camera: Camera {
                 position: eye,
                 forward: game.player.forward(),
@@ -405,8 +433,8 @@ impl Scene {
         }
     }
     pub fn clear<B: Backend>(&mut self, renderer: &mut Renderer<B>) {
-        for (_, parts) in std::mem::take(&mut self.chunks) {
-            for (id, _) in parts {
+        for (_, chunk) in std::mem::take(&mut self.chunks) {
+            for (id, _) in chunk.parts {
                 renderer.remove_mesh(id);
             }
         }
@@ -442,7 +470,7 @@ mod tests {
         };
         let levels = |y| camera_water(Vec3::new(0.01, y, -15.99), sample);
         assert_eq!(levels(89.1), [[89., 93.], [0.; 2], [0.; 2], [0.; 2]]);
-        assert_eq!(levels(93.01), [[92., 93.], [0.; 2], [0.; 2], [0.; 2]]);
+        assert_eq!(levels(93.01), [[89., 93.], [0.; 2], [0.; 2], [0.; 2]]);
         assert_eq!(levels(94.), [[0.; 2]; 4]);
         assert_eq!(camera_water(Vec3::ZERO, |_| None), [[0.; 2]; 4]);
     }
@@ -596,6 +624,8 @@ mod tests {
         assert!(!old_center.is_empty());
         world.set_block(0, 98, 0, BlockId::WATER)?;
         world.set_block(5, 99, 5, BlockId::LEAVES)?;
+        let eye = Vec3::new(0.1, 99.01, 0.1);
+        assert_eq!(scene.published_water(eye)[3], [0.; 2]);
         world.settle(CENTER)?;
         let pending = world.stats().upload_queue;
         assert!(pending > 1);
@@ -606,6 +636,7 @@ mod tests {
         ));
         assert_eq!(renderer.backend().meshes, previous);
         assert_eq!(scene.chunk_parts(CENTER), old_center);
+        assert_eq!(scene.published_water(eye)[3], [0.; 2]);
         assert_eq!(world.stats().upload_queue, pending);
         renderer.backend_mut().mesh_limit = None;
         scene.sync(&mut renderer, &mut world, usize::MAX)?;
@@ -616,6 +647,13 @@ mod tests {
                 .any(|(_, layer)| *layer == Layer::Water)
         );
         assert_eq!(world.stats().upload_queue, 0);
+        assert_eq!(scene.published_water(eye)[3], [98., 99.]);
+        world.set_block(0, 98, 0, BlockId::AIR)?;
+        world.settle(CENTER)?;
+        scene.sync(&mut renderer, &mut world, 0)?;
+        assert_eq!(scene.published_water(eye)[3], [98., 99.]);
+        scene.sync(&mut renderer, &mut world, usize::MAX)?;
+        assert_eq!(scene.published_water(eye)[3], [0.; 2]);
         for (mesh, _) in old_center {
             assert!(!renderer.backend().meshes.contains(&mesh));
         }

@@ -9,24 +9,41 @@ vec3 waterTint(float transmission) {
     return mix(deep, shallow, transmission);
 }
 
-// Choose the pool at this ray's near point, not necessarily the eye's cell.
-// The same factor transfers absorption to the bed before the interface clips.
-// This also works when the surface has no depth texture to reconstruct from.
+// Intersect the local columns in units of near-plane distance. Both passes
+// see the same entry, including when it is a side just beyond the near point.
 float bedAbsorptionWeight(vec3 ray, float view_z, float near_z, bool surface) {
     if (global.water_top == global.water_bottom) return 0.0;
-    vec3 near_point = ray * (near_z / view_z);
-    // camera_water starts at floor(eye - 0.5), including negative coordinates.
-    vec2 local_eye = fract(global.cam_pos.xz - 0.5) + 0.5;
-    vec2 cell = floor(local_eye + near_point.xz);
-    if (any(lessThan(cell, vec2(0.0))) || any(greaterThan(cell, vec2(1.0)))) return 0.0;
-    int index = int(cell.x + 2.0 * cell.y);
-    float bottom = global.water_bottom[index];
-    float top = global.water_top[index];
-    if (bottom >= top || near_point.y < bottom) return 0.0;
-    if (surface ? abs(ray.y - top) > 0.00001 : ray.y >= top) return 0.0;
-    if (near_point.y <= top) return 1.0;
-    // The near point is above the surface but a little farther along this
-    // ray the water starts. Fade over one near-plane distance in view space.
-    if (near_point.y >= 0.0) return 0.0;
-    return 1.0 - smoothstep(1.0, 2.0, top / near_point.y);
+    vec3 step_ray = ray * (near_z / view_z);
+    // Parallel rays on a grid plane belong to its positive cell.
+    vec3 inv = mix(vec3(-1.0), vec3(1.0), greaterThanEqual(step_ray, vec3(0.0)))
+             / max(abs(step_ray), vec3(1e-9));
+    vec2 start = -fract(global.cam_pos.xz - 0.5) - 0.5;
+    float hit = view_z / near_z;
+    float entry = 2.0;
+    float last_wet = 0.0;
+    for (int i = 0; i < 4; ++i) {
+        float bottom = global.water_bottom[i];
+        float top = global.water_top[i];
+        if (bottom >= top || (!surface && ray.y >= top)) continue;
+        vec2 cell = start + vec2(i & 1, i >> 1);
+        vec3 a = vec3(cell.x, bottom, cell.y) * inv;
+        vec3 b = vec3(cell.x + 1.0, top, cell.y + 1.0) * inv;
+        vec3 lo = min(a, b);
+        vec3 hi = max(a, b);
+        float enter = max(max(lo.x, lo.y), lo.z);
+        float leave = min(min(hi.x, hi.y), hi.z);
+        if (leave <= max(1.0, enter)) continue;
+        // Fade only the matching interface; never tint an occluder in front.
+        if (surface ? abs(enter - hit) > 0.0001 : enter >= hit) continue;
+        entry = min(entry, enter);
+        last_wet = max(last_wet, leave);
+    }
+    if (!surface) {
+        // An exit into a dry neighbour leaves the wall beyond it untinted.
+        // Beyond the sampled footprint assume the last water column continues.
+        vec2 edge = max(start * inv.xz, (start + 2.0) * inv.xz);
+        float end = min(hit, min(edge.x, edge.y));
+        if (last_wet < end * 0.99999) return 0.0;
+    }
+    return 1.0 - smoothstep(1.0, 2.0, entry);
 }
