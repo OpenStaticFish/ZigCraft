@@ -28,6 +28,7 @@ impl Samplers {
         for key in [
             Sampler::Nearest,
             Sampler::Linear,
+            Sampler::Anisotropic(1),
             Sampler::Noise,
             Sampler::Shadow,
         ] {
@@ -100,9 +101,48 @@ struct Texture {
     upload: Option<Buffer>,
 }
 
+// Vulkan's sRGB blits average linear RGB and alpha separately. Weight RGB
+// before the first blit so invisible source colours cannot tint any level.
+// Stream bounded chunks rather than duplicating an entire high-res pack.
+fn stage_atlas(staging: &mut Buffer, data: &[u8]) -> Result<()> {
+    let mut scratch = [0u8; 16384];
+    for (index, src) in data.chunks(scratch.len()).enumerate() {
+        let offset = index * scratch.len();
+        if src.as_chunks::<4>().0.iter().all(|p| p[3] == 255) {
+            staging.write(offset, src)?;
+            continue;
+        }
+        let dst = &mut scratch[..src.len()];
+        dst.copy_from_slice(src);
+        for pixel in dst.as_chunks_mut::<4>().0 {
+            match pixel[3] {
+                255 => continue,
+                0 => pixel.fill(0),
+                _ => {
+                    let linear = zc_render_api::UiVertex::linear_rgba(*pixel);
+                    for (channel, value) in pixel[..3].iter_mut().zip(linear) {
+                        let v = value * linear[3];
+                        let srgb = if v <= 0.0031308 {
+                            v * 12.92
+                        } else {
+                            1.055 * v.powf(1. / 2.4) - 0.055
+                        };
+                        *channel = (srgb * 255.).round() as u8;
+                    }
+                }
+            }
+        }
+        staging.write(offset, dst)?;
+    }
+    Ok(())
+}
+
 const FLAT_NORMAL: TextureId = TextureId(9);
 const NOISE: TextureId = TextureId(10);
 const IDENTITY_LUT: TextureId = TextureId(11);
+// Private companion for alpha-weighted terrain. Fluids and UI must retain
+// the public atlas's straight RGB, even where the source alpha is zero.
+const CUTOUT_ATLAS: TextureId = TextureId(12);
 
 pub struct Textures {
     gpu: Gpu,
@@ -180,6 +220,14 @@ impl Textures {
                 TextureUpdate::Remove(_) => None,
             };
             pending.push((id, texture));
+            if let TextureUpdate::Rgba(TextureId::ATLAS, [w, h], bytes) = *change
+                && bytes.as_chunks::<4>().0.iter().any(|p| p[3] != 255)
+            {
+                pending.push((
+                    CUTOUT_ATLAS,
+                    Some(self.prepare(CUTOUT_ATLAS, w, h, bytes, false)?),
+                ));
+            }
         }
         // No fallible Vulkan operations beyond this point. Failed staging
         // leaves all in-flight descriptors and the old atlas undisturbed.
@@ -216,9 +264,12 @@ impl Textures {
         }
         let tile = match id {
             TextureId::ATLAS
+            | CUTOUT_ATLAS
             | TextureId::NORMAL
             | TextureId::ROUGHNESS
-            | TextureId::DISPLACEMENT => w.min(h) / 16,
+            // Whole-image blits must halve every tile exactly, through
+            // one texel per tile. Other uploads retain their base level.
+            | TextureId::DISPLACEMENT if w == h && w.is_power_of_two() => w / 16,
             TextureId::ENVIRONMENT => w.max(h),
             _ => 0,
         };
@@ -230,17 +281,17 @@ impl Textures {
                 info.usage |= I::TRANSFER_SRC;
             }
         }
-        self.allocate(info, data)
+        self.allocate(id, info, data)
     }
 
     fn replace(&mut self, id: TextureId, info: ImageInfo, data: &[u8], frame: u64) -> Result<()> {
-        let texture = self.allocate(info, data)?;
+        let texture = self.allocate(id, info, data)?;
         self.remove(id, frame);
         self.textures.insert(id, texture);
         Ok(())
     }
 
-    fn allocate(&self, info: ImageInfo, data: &[u8]) -> Result<Texture> {
+    fn allocate(&self, id: TextureId, info: ImageInfo, data: &[u8]) -> Result<Texture> {
         let [w, h] = info.size;
         let bytes = if info.format == FLOAT4 { 16 } else { 4 };
         if (w as usize)
@@ -253,7 +304,11 @@ impl Textures {
         }
         let image = Image::new(&self.gpu, info)?;
         let mut staging = Buffer::new(&self.gpu, data.len() as u64, Usage::TRANSFER_SRC, true)?;
-        staging.write(0, data)?;
+        if id == CUTOUT_ATLAS {
+            stage_atlas(&mut staging, data)?;
+        } else {
+            staging.write(0, data)?;
+        }
         Ok(Texture {
             image,
             upload: Some(staging),
@@ -261,6 +316,9 @@ impl Textures {
     }
 
     pub fn remove(&mut self, id: TextureId, frame: u64) {
+        if id == TextureId::ATLAS {
+            self.remove(CUTOUT_ATLAS, frame);
+        }
         if let Some(old) = self.textures.remove(&id)
             && old.upload.is_none()
             && frame > self.completed
@@ -318,6 +376,11 @@ impl Textures {
     }
     pub fn noise(&self) -> &Image {
         self.get(NOISE)
+    }
+    pub fn cutout_atlas(&self) -> &Image {
+        self.textures
+            .get(&CUTOUT_ATLAS)
+            .map_or_else(|| self.get(TextureId::ATLAS), |t| &t.image)
     }
 }
 

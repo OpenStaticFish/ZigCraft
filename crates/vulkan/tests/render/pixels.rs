@@ -48,6 +48,330 @@ fn changed_pixels(a: &Capture, b: &Capture) -> usize {
 
 #[test]
 #[ignore = "requires Vulkan and validation layers"]
+fn atlas_repeats_filter_inside_one_tile_and_keep_cutout_coverage() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.debug_channel = 6;
+    f.settings.anisotropic_filtering = 16;
+    // A green checkerboard surrounded by red on every side. Even the
+    // coarsest mip must average only the 16x16 texels of tile 17.
+    let mut atlas = [255, 0, 0, 255].repeat(256 * 256);
+    for y in 16..32 {
+        for x in 16..32 {
+            let i = (y * 256 + x) * 4;
+            let green = if (x + y) % 2 == 0 { 255 } else { 0 };
+            atlas[i..i + 4].copy_from_slice(&[0, green, 0, 255]);
+        }
+    }
+    // Compare identical draws with different neighbours. Tone mapping
+    // mixes RGB channels, so even a pure green input can read back red.
+    let mut control = atlas.clone();
+    for texel in control.as_chunks_mut::<4>().0 {
+        if texel[0] == 255 {
+            texel.copy_from_slice(&[0, 0, 255, 255]);
+        }
+    }
+    for repeats in [0x3c00, 0x5000, 0x5c00] {
+        // 1, 32, 256 in binary16
+        let mut vertices = quad();
+        for v in &mut vertices {
+            v.packed_meta |= 17;
+            v.uv = v.uv.map(|u| if u == 0 { 0 } else { repeats });
+        }
+        let mesh = r.upload_mesh(&vertices)?;
+        f.draws = vec![Draw::new(mesh, Vec3::NEG_Z * 3., Layer::Opaque)];
+        r.set_texture(TextureId::ATLAS, 256, 256, &atlas)?;
+        f.settings.atlas_mipmaps = false;
+        let point = capture(&mut r, &f)?;
+        f.settings.atlas_mipmaps = true;
+        let filtered = capture(&mut r, &f)?;
+        r.set_texture(TextureId::ATLAS, 256, 256, &control)?;
+        let blue_neighbours = capture(&mut r, &f)?;
+        assert_eq!(changed_pixels(&filtered, &blue_neighbours), 0, "tile bleed");
+        if repeats == 0x3c00 {
+            assert_eq!(changed_pixels(&point, &filtered), 0, "magnification");
+        } else {
+            for y in 65..115 {
+                for x in 135..185 {
+                    let [red, green, blue, _] = pixel(&filtered, x, y);
+                    assert!(green > 80 && green > red.max(blue), "alias at {x},{y}");
+                }
+            }
+            assert!(changed_pixels(&point, &filtered) > 2000);
+        }
+    }
+    for texel in atlas.as_chunks_mut::<4>().0 {
+        texel[3] = texel[1];
+    }
+    r.set_texture(TextureId::ATLAS, 256, 256, &atlas)?;
+    let filtered = capture(&mut r, &f)?;
+    f.settings.atlas_mipmaps = false;
+    let point = capture(&mut r, &f)?;
+    assert_eq!(changed_pixels(&point, &filtered), 0, "cutout mask");
+    f.draws.clear();
+    let background = capture(&mut r, &f)?;
+    let visible = changed_pixels(&background, &point);
+    assert!(visible > 500);
+    let solid = r.upload_mesh(&quad())?;
+    f.draws
+        .push(Draw::new(solid, Vec3::NEG_Z * 3., Layer::Opaque));
+    r.set_texture(TextureId::ATLAS, 16, 16, &[255; 16 * 16 * 4])?;
+    assert!(changed_pixels(&background, &capture(&mut r, &f)?) > visible + 500);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn oblique_repeats_keep_transverse_stripes_at_every_tile_phase() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.debug_channel = 6;
+    f.settings.atlas_mipmaps = true;
+    f.settings.anisotropic_filtering = 16;
+    let mut vertices = quad();
+    for v in &mut vertices {
+        v.packed_meta |= 17;
+        if v.uv[0] != 0 {
+            v.uv[0] = 0x4800; // Eight repeats across, one vertically.
+        }
+    }
+    let mesh = r.upload_mesh(&vertices)?;
+    f.draws
+        .push(Draw::new(mesh, Vec3::NEG_Z * 3., Layer::Opaque));
+    let mut atlas = [255, 0, 0, 255].repeat(1024 * 1024);
+    for y in 64..128 {
+        for x in 64..128 {
+            let i = (y * 1024 + x) * 4;
+            let green = if y % 4 < 2 { 255 } else { 0 };
+            atlas[i..i + 4].copy_from_slice(&[0, green, 0, 255]);
+        }
+    }
+    r.set_texture(TextureId::ATLAS, 1024, 1024, &atlas)?;
+    let stripes = capture(&mut r, &f)?;
+    let mut values = Vec::new();
+    for y in 65..115 {
+        let value = pixel(&stripes, 160, y)[1];
+        values.push(value);
+        for x in 135..185 {
+            assert!(
+                pixel(&stripes, x, y)[1].abs_diff(value) <= 2,
+                "phase {x},{y}"
+            );
+        }
+    }
+    assert!(values.iter().max().unwrap() - values.iter().min().unwrap() > 100);
+
+    // A whole-image 48 -> 24 blit would mix 3x3 tiles. Force substantial
+    // minification and verify that the public upload API stays at LOD 0.
+    for v in &mut vertices {
+        v.uv = v.uv.map(|u| if u == 0 { 0 } else { 0x5c00 });
+    }
+    f.draws[0] = Draw::new(r.upload_mesh(&vertices)?, Vec3::NEG_Z * 3., Layer::Opaque);
+    let mut odd = [255, 0, 0, 255].repeat(48 * 48);
+    for y in 3..6 {
+        for x in 3..6 {
+            let i = (y * 48 + x) * 4;
+            odd[i..i + 4].copy_from_slice(&[0, 255, 0, 255]);
+        }
+    }
+    r.set_texture(TextureId::ATLAS, 48, 48, &odd)?;
+    let filtered = capture(&mut r, &f)?;
+    f.settings.atlas_mipmaps = false;
+    assert_eq!(changed_pixels(&filtered, &capture(&mut r, &f)?), 0);
+    let [red, green, _, _] = pixel(&filtered, 160, 90);
+    assert!(green > red);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn atlas_point_addresses_the_full_width_even_with_texturing_disabled_in_debug() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.debug_channel = 6;
+    let mut vertices = quad();
+    for v in &mut vertices {
+        v.packed_meta |= 15;
+        v.uv = [0x3800; 2]; // Center of the last tile in row zero.
+    }
+    let mesh = r.upload_mesh(&vertices)?;
+    f.draws
+        .push(Draw::new(mesh, Vec3::NEG_Z * 3., Layer::Opaque));
+    let mut atlas = [255, 0, 0, 255].repeat(47 * 47);
+    let i = (47 + 45) * 4;
+    atlas[i..i + 4].copy_from_slice(&[0, 255, 0, 255]);
+    r.set_texture(TextureId::ATLAS, 47, 47, &atlas)?;
+    for mipmaps in [false, true] {
+        f.settings.atlas_mipmaps = mipmaps;
+        for textures in [false, true] {
+            f.settings.textures = textures;
+            let [red, green, blue] = center(&mut r, &f)?;
+            assert!(
+                green > red.max(blue),
+                "{mipmaps} {textures}: {red},{green},{blue}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn atlas_edge_dolly_is_continuous_across_mip_one() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.camera.fov_y = std::f32::consts::FRAC_PI_2;
+    f.settings.debug_channel = 6;
+    f.settings.atlas_mipmaps = true;
+    f.settings.anisotropic_filtering = 1;
+    let mut vertices = quad();
+    for v in &mut vertices {
+        v.packed_meta |= 17;
+        v.uv[0] = if v.uv[0] == 0 { 0xb800 } else { 0x3800 }; // -0.5..0.5
+    }
+    let mesh = r.upload_mesh(&vertices)?;
+    let mut atlas = [255, 0, 0, 255].repeat(1024 * 1024);
+    for y in 64..128 {
+        for x in 64..66 {
+            let i = (y * 1024 + x) * 4;
+            atlas[i..i + 4].copy_from_slice(&[0, 255, 0, 255]);
+        }
+    }
+    r.set_texture(TextureId::ATLAS, 1024, 1024, &atlas)?;
+    // At depth 180/32 the quad covers 32 pixels, i.e. two texels per
+    // pixel. Its center repeat starts half a pixel before the probe.
+    let mut samples = Vec::new();
+    for depth in [5.60, 5.62, 5.63, 5.65] {
+        f.draws = vec![Draw::new(mesh, Vec3::NEG_Z * depth, Layer::Opaque)];
+        let rgb = center(&mut r, &f)?;
+        assert!(rgb[1] > rgb[0], "{rgb:?}");
+        samples.push(rgb);
+    }
+    for pair in samples.windows(2) {
+        assert!(
+            (0..3).all(|i| pair[0][i].abs_diff(pair[1][i]) < 12),
+            "{samples:?}"
+        );
+    }
+    // Pan the same edge over the center probe at a fixed 2 texels/pixel.
+    // The first column is green and the last red. Clamping a wrapped
+    // center instead of wrapping the bilinear footprint pops between them.
+    f.draws[0].model = Mat4::from_translation(Vec3::NEG_Z * 5.625);
+    f.camera.position.x = -0.0315;
+    let left = center(&mut r, &f)?;
+    f.camera.position.x = -0.0310;
+    let right = center(&mut r, &f)?;
+    assert!(left[0] > 80 && left[1] > 80, "{left:?}");
+    assert!(
+        (0..3).all(|i| left[i].abs_diff(right[i]) < 8),
+        "{left:?} {right:?}"
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn oblique_cutout_dolly_blends_point_and_fractional_taps_without_hidden_rgb() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.camera.fov_y = std::f32::consts::FRAC_PI_2;
+    f.settings.debug_channel = 6;
+    f.settings.atlas_mipmaps = true;
+    f.settings.anisotropic_filtering = 8;
+    let mut vertices = quad();
+    for v in &mut vertices {
+        v.packed_meta |= 17;
+        // Shift U by -1/256 so the probe stays over texel 32 throughout
+        // both transitions. V covers only a quarter of the tile.
+        v.uv[0] = if v.uv[0] == 0 { 0x9c00 } else { 0x3bf8 };
+        v.uv[1] = if v.uv[1] == 0 { 0 } else { 0x3400 };
+    }
+    let mesh = r.upload_mesh(&vertices)?;
+    let mut atlas = vec![0; 1024 * 1024 * 4];
+    let mut reference = Vec::new();
+    for hidden in [0, 255] {
+        for y in 64..128 {
+            for x in 64..128 {
+                let i = (y * 1024 + x) * 4;
+                let rgba = match x {
+                    96 => [0, 0, 255, 255],
+                    97 => [hidden, 0, 0, 0],
+                    _ => [0, 255, 0, 255],
+                };
+                atlas[i..i + 4].copy_from_slice(&rgba);
+            }
+        }
+        r.set_texture(TextureId::ATLAS, 1024, 1024, &atlas)?;
+        let mut samples = Vec::new();
+        for span in [0.999, 1.001, 1.999, 2.001] {
+            let depth = 180. * span / 64.;
+            f.draws = vec![Draw::new(mesh, Vec3::NEG_Z * depth, Layer::Opaque)];
+            samples.push(center(&mut r, &f)?);
+        }
+        for pair in samples.as_chunks::<2>().0 {
+            assert!(
+                (0..3).all(|i| pair[0][i].abs_diff(pair[1][i]) < 8),
+                "{samples:?}"
+            );
+        }
+        assert!(
+            samples[0][2] > samples[0][1] && samples[2][1] > samples[0][1],
+            "{samples:?}"
+        );
+        if hidden == 0 {
+            reference = samples;
+        } else {
+            assert_eq!(samples, reference);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn translucent_atlas_icons_match_straight_ui_textures() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    let rgba = [40, 190, 240, 128];
+    r.set_texture(TextureId::ATLAS, 16, 16, &rgba.repeat(256))?;
+    r.set_texture(TextureId::MAP, 1, 1, &rgba)?;
+    for (x, texture) in [
+        (10., TextureId::MAP),
+        (40., TextureId::ATLAS),
+        (70., TextureId::MAP),
+    ] {
+        f.ui.rect([x, 10., 20., 20.], [1.; 4]);
+        f.ui.batches.last_mut().unwrap().texture = texture;
+    }
+    let image = capture(&mut r, &f)?;
+    let expected = pixel(&image, 15, 15);
+    assert!(expected[2] > 100);
+    for x in [45, 75] {
+        let actual = pixel(&image, x, 15);
+        assert!(
+            (0..4).all(|i| expected[i].abs_diff(actual[i]) <= 2),
+            "{expected:?} {actual:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn scaled_scene_keeps_single_pixel_ui_at_display_resolution() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.ui.rect([159., 89., 1., 1.], [1., 0., 0., 1.]);
+    f.settings.resolution_scale = 0.5;
+    for (adaptive, expected) in [(false, 0.5), (true, 0.75), (false, 0.5)] {
+        f.settings.dynamic_resolution_enabled = adaptive;
+        f.settings.dynamic_resolution_max_scale = 0.75;
+        let output = r.render(&f)?;
+        assert_eq!(output.stats.resolution_scale, expected);
+        let image = output.capture.unwrap();
+        assert_eq!([image.width, image.height], [320, 180]);
+        assert_eq!(pixel(&image, 159, 89), [255, 0, 0, 255]);
+        assert_ne!(pixel(&image, 160, 89), [255, 0, 0, 255]);
+    }
+    assert_eq!(r.backend().validation_errors(), 0);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
 fn debug_views_read_the_packed_channels_and_all_four_cascades() -> Result<()> {
     let (mut r, mut f) = fixture()?;
     r.set_texture(TextureId::ATLAS, 16, 16, &[15, 255, 20, 255].repeat(256))?;
@@ -129,6 +453,62 @@ fn indirect_streams_keep_shadow_terrain_and_water_inputs_distinct() -> Result<()
         f.settings.gpu_culling = cull;
         let indirect = capture(&mut r, &f)?;
         assert_eq!(changed_pixels(&direct, &indirect), 0);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn fluid_color_ignores_source_alpha_at_both_sampling_settings() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    let mut water = quad();
+    for v in &mut water {
+        v.normal = 0x7fff0000;
+        v.uv = v.uv.map(|u| if u == 0 { 0 } else { 0x4c00 });
+    }
+    f.settings.water_level = 0.;
+    f.settings.reflections = false;
+    f.draws.push(Draw::new(
+        r.upload_mesh(&water)?,
+        Vec3::NEG_Z * 5.,
+        Layer::Water,
+    ));
+    for mips in [false, true] {
+        f.settings.atlas_mipmaps = mips;
+        let mut atlas = [20, 255, 200, 255].repeat(256 * 256);
+        r.set_texture(TextureId::ATLAS, 256, 256, &atlas)?;
+        let opaque = capture(&mut r, &f)?;
+        for (i, p) in atlas.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            p[3] = if i % 2 == 0 { 0 } else { 128 };
+        }
+        r.set_texture(TextureId::ATLAS, 256, 256, &atlas)?;
+        assert_eq!(changed_pixels(&opaque, &capture(&mut r, &f)?), 0);
+        r.set_texture(TextureId::ATLAS, 256, 256, &[0; 4].repeat(256 * 256))?;
+        assert!(changed_pixels(&opaque, &capture(&mut r, &f)?) > 100);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn fxaa_smooths_a_dark_diagonal_and_preserves_flat_interiors() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.debug_channel = 6;
+    let mut wall = Draw::new(r.upload_mesh(&quad())?, Vec3::ZERO, Layer::Opaque);
+    wall.model = Mat4::from_rotation_translation(Quat::from_rotation_z(0.31), Vec3::NEG_Z * 3.);
+    f.draws.push(wall);
+    // AgX maps this to roughly 29 sRGB codes before FXAA.
+    r.set_texture(TextureId::ATLAS, 16, 16, &[40, 40, 40, 255].repeat(256))?;
+    let raw = capture(&mut r, &f)?;
+    let flat = pixel(&raw, 160, 90);
+    assert!((10..50).contains(&flat[0]), "{flat:?}");
+    f.settings.fxaa = true;
+    let smooth = capture(&mut r, &f)?;
+    assert!(changed_pixels(&raw, &smooth) > 50);
+    for y in 75..105 {
+        for x in 145..175 {
+            assert_eq!(pixel(&smooth, x, y), flat);
+        }
     }
     Ok(())
 }
@@ -1299,6 +1679,30 @@ fn textureless_geometry_ignores_atlas_cutouts_in_shadow_and_depth_passes() -> Re
         f.settings.projection_mode = ProjectionMode::Reference;
         assert_eq!(center(&mut r, &f)?, clear);
     }
+
+    // The same receiver must show both halves of a patterned caster.
+    // Compare against fully opaque and transparent controls so an entirely
+    // missing shadow cannot satisfy the mip on/off comparison.
+    f.settings.projection_mode = ProjectionMode::Standard;
+    let clear = capture(&mut r, &f)?;
+    f.settings.textures = false;
+    let solid_shadow = capture(&mut r, &f)?;
+    f.settings.textures = true;
+    let mut pattern = vec![255; 256 * 256 * 4];
+    for y in 0..8 {
+        for x in 16..32 {
+            pattern[(y * 256 + x) * 4 + 3] = 0;
+        }
+    }
+    r.set_texture(TextureId::ATLAS, 256, 256, &pattern)?;
+    let partial = capture(&mut r, &f)?;
+    assert!(changed_pixels(&clear, &partial) > 20);
+    assert!(changed_pixels(&solid_shadow, &partial) > 20);
+    f.settings.atlas_mipmaps = true;
+    assert_eq!(changed_pixels(&partial, &capture(&mut r, &f)?), 0);
+    f.settings.atlas_mipmaps = false;
+    f.settings.textures = false;
+    r.set_texture(TextureId::ATLAS, 16, 16, &atlas)?;
 
     // A closer, visually solid quad should contribute to occlusion. The old
     // textureless prepass discarded its depth based on the hidden atlas.

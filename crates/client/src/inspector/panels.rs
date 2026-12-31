@@ -181,12 +181,9 @@ impl Panels {
             *changed |= ui.checkbox("GPU culling", &mut s.gpu_culling);
         }
         *changed |= ui.checkbox("TAA", &mut s.taa_enabled);
-        if s.taa_enabled {
-            s.fxaa_enabled = false;
-        }
         ui.same_line();
         {
-            let _disabled = ui.begin_disabled(s.taa_enabled);
+            let _disabled = ui.begin_disabled(s.taa_enabled && s.geometry_prepass);
             *changed |= ui.checkbox("FXAA", &mut s.fxaa_enabled);
         }
         ui.same_line();

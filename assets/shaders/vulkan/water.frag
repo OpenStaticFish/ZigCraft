@@ -1,5 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#include "atlas.glsl"
 
 layout(location = 0) in vec3 vColor;
 layout(location = 1) flat in vec3 vNormal;
@@ -116,12 +117,6 @@ float linearizeDepthReverseZ(float depth, float near, float far) {
     return (near * far) / (near + depth * (far - near));
 }
 
-vec2 atlasUV(int tileID, vec2 texCoord) {
-    vec2 tiledUV = fract(texCoord);
-    tiledUV = clamp(tiledUV, 0.001, 0.999);
-    return (vec2(mod(float(tileID), 16.0), floor(float(tileID) / 16.0)) + tiledUV) * (1.0 / 16.0);
-}
-
 void main() {
     float time = global.params.x;
 
@@ -171,10 +166,11 @@ void main() {
     float water_mass = max(depth_factor, distance_water_mass);
     float edge_depth = 1.0 - smoothstep(0.0, 2.5, water_depth);
 
-    vec2 uv = atlasUV(vTileID, vTexCoord + vec2(time * 0.025, time * 0.012));
-    vec2 uv2 = atlasUV(vTileID, vTexCoord * 0.5 + vec2(-time * 0.018, time * 0.020));
-    vec3 texA = texture(uTexture, uv).rgb;
-    vec3 texB = texture(uTexture, uv2).rgb;
+    AtlasUV uv = atlasUV(vTileID, vTexCoord + vec2(time * 0.025, time * 0.012));
+    AtlasUV uv2 = atlasUV(vTileID, vTexCoord * 0.5 + vec2(-time * 0.018, time * 0.020));
+    // Fluids compute their own opacity and bind the straight RGB atlas.
+    vec3 texA = atlasSample(uTexture, uv, global.render_flags.x).rgb;
+    vec3 texB = atlasSample(uTexture, uv2, global.render_flags.x).rgb;
     vec3 water_tex = mix(texA, texB, 0.35);
 
     vec3 depth_color = mix(WATER_SHALLOW, mix(WATER_MID, WATER_DEEP, depth_factor), depth_factor);
