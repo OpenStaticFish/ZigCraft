@@ -272,6 +272,18 @@ impl Recording<'_> {
             .height(height as f32)
             .max_depth(1.);
         let mut bindings = [vk::RenderingAttachmentInfo::default(); 2];
+        // The additive cloud targets start at zero optical thickness.
+        let clear_alpha = if self
+            .resources
+            .targets
+            .clouds
+            .as_ref()
+            .is_some_and(|layer| layer.color.view == primary.view)
+        {
+            0.
+        } else {
+            1.
+        };
         for (&image, attachment) in colors.iter().zip(&mut bindings) {
             debug_assert!(!load || image.store_op == vk::AttachmentStoreOp::STORE);
             image.transition(self.cmd, Layout::COLOR_ATTACHMENT_OPTIMAL);
@@ -286,7 +298,7 @@ impl Recording<'_> {
                 .store_op(image.store_op)
                 .clear_value(vk::ClearValue {
                     color: vk::ClearColorValue {
-                        float32: [0., 0., 0., 1.],
+                        float32: [0., 0., 0., clear_alpha],
                     },
                 });
             if let Some(target) = resolve {

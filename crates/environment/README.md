@@ -42,10 +42,13 @@ The fade ends inside the nearest possible field edge even just before a
 cell crossing. Atmospheric effects and the renderer can read the snapshot
 concurrently without advancing it.
 
-Clouds represent a single shell: a private color/depth target selects
-the nearest nonempty face, then one fullscreen pass blends it against
-the opaque scene without writing scene depth. Water fragments behind
-the shell draw before that blend; nearer water draws after it. With no
+Clouds accumulate optical thickness and distance-weighted color and depth
+in two targets allocated on first use and retained with the scene generation.
+Only entrances count for volumes; flat clouds are visible from both sides.
+One fullscreen pass converts thickness to opacity and blends against the
+scene without writing depth. Overlapping clouds share an approximate
+weighted depth for scene occlusion and water ordering. Water behind that
+depth draws before the blend; nearer water draws after it. With no
 visible clouds there is just one water pass. The opaque shadow maps
 exclude clouds because they cannot represent partial coverage.
 

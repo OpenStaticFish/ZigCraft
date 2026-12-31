@@ -279,6 +279,9 @@ impl Vulkan {
         record::prepare(&self.gpu, &mut self.pipelines, commands, key)?;
         self.meshes.compact_uploads();
         let t = self.targets.as_mut().unwrap();
+        if commands.passes.contains(&zc_render_api::Pass::CloudLayer) {
+            t.ensure_clouds(&self.gpu)?;
+        }
         let slot = &mut self.slots[index];
         slot.begin()?;
         let recording = elapsed();

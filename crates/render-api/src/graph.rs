@@ -34,7 +34,7 @@ pub fn requirements(pass: Pass) -> Requirements {
         Pass::Ssao => (&[Geometry], &[Occlusion]),
         Pass::Reflection => (&[Radiance, Shadows, Occlusion], &[Reflection]),
         Pass::Sky => (&[Shadows], &[Scene]),
-        Pass::CloudLayer => (&[Shadows, Radiance, Occlusion], &[CloudLayer]),
+        Pass::CloudLayer => (&[], &[CloudLayer]),
         Pass::Cloud => (&[Scene, CloudLayer], &[Scene]),
         Pass::Opaque | Pass::Entity => (&[Indirect, Shadows, Radiance, Occlusion], &[Scene]),
         Pass::Water | Pass::WaterFront => (&[Geometry, Reflection, Scene, CloudLayer], &[Scene]),

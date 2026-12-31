@@ -5,12 +5,12 @@ use zc_render_api::UiVertex;
 
 impl Recording<'_> {
     /// All four cascades address one instance array with separate push
-    /// constants. Opaque terrain, clouds and entities likewise share a
+    /// constants. Opaque terrain and entities likewise share a
     /// descriptor set. Reflection, water and hand retain their own bindings.
     fn bind_scene(&mut self, program: Program) -> Result<()> {
         let cached = match program {
             Program::Shadow => self.shadow_set,
-            Program::Terrain | Program::Cloud => self.terrain_set,
+            Program::Terrain => self.terrain_set,
             _ => None,
         };
         let set = if let Some(set) = cached {
@@ -19,7 +19,7 @@ impl Recording<'_> {
             let set = self.scene_set(program)?;
             match program {
                 Program::Shadow => self.shadow_set = Some(set),
-                Program::Terrain | Program::Cloud => self.terrain_set = Some(set),
+                Program::Terrain => self.terrain_set = Some(set),
                 _ => {}
             }
             set
@@ -64,7 +64,7 @@ impl Recording<'_> {
             Program::Shadow => set(&[diffuse, instances]),
             Program::Sky => set(&[globals, shadows, cmp]),
             Program::Geometry => set(&[globals, diffuse, instances, normal]),
-            Program::Outline => set(&[globals, instances]),
+            Program::Outline | Program::Cloud => set(&[globals, instances]),
             Program::Water => set(&[
                 globals,
                 diffuse,
@@ -77,7 +77,7 @@ impl Recording<'_> {
                     self.sampled(&t.geometry_depth, Sampler::Nearest)
                 },
                 if self.commands.passes.contains(&Pass::CloudLayer) {
-                    self.sampled(&t.cloud_depth, Sampler::Nearest)
+                    self.sampled(&t.clouds.as_ref().unwrap().moments, Sampler::Nearest)
                 } else {
                     self.tex(TextureId::WHITE, Sampler::Nearest)
                 },
@@ -167,24 +167,22 @@ impl Recording<'_> {
     }
 
     pub(super) fn cloud_layer(&mut self) -> Result<()> {
-        // Depth-select the nearest nonempty face in a private target. Alpha
-        // represents the entire cell, not a separate coating on each face.
-        let t = self.resources.targets;
-        self.begin(&[&t.cloud_color], Some((&t.cloud_depth, None)), None, false)?;
+        let t = self.resources.targets.clouds.as_ref().unwrap();
+        self.begin(&[&t.color, &t.moments], None, None, false)?;
         self.draw(Program::Cloud, Layer::Cloud, None)?;
         self.end();
-        t.cloud_color.sampled(self.cmd);
-        t.cloud_depth.sampled(self.cmd);
+        t.color.sampled(self.cmd);
+        t.moments.sampled(self.cmd);
         Ok(())
     }
 
     pub(super) fn composite_clouds(&mut self) -> Result<()> {
-        let t = self.resources.targets;
+        let t = self.resources.targets.clouds.as_ref().unwrap();
         self.bind(
             Program::CloudComposite,
             &[
-                self.sampled(&t.cloud_color, Sampler::Nearest),
-                self.sampled(&t.cloud_depth, Sampler::Nearest),
+                self.sampled(&t.color, Sampler::Nearest),
+                self.sampled(&t.moments, Sampler::Nearest),
             ],
         )?;
         // SAFETY: The fullscreen vertex shader uses only gl_VertexIndex;

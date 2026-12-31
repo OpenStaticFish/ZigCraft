@@ -65,14 +65,17 @@ impl CloudLayer {
 
 // Nearest missing chunk in the streaming disk. Reflect the eye into the
 // positive quadrant and check the first excluded Z for each included X.
-fn fog_end(eye: Vec3, radius: i32) -> f32 {
-    let offset = |v: f32| (v.rem_euclid(16.) - 8.).abs();
-    let (ox, oz) = (offset(eye.x), offset(eye.z));
-    let mut closest = (radius as f32 * 16. + 8. - ox).powi(2);
+fn fog_end(eye: Vec3, center: ChunkPos, radius: i32) -> f32 {
+    // Streaming follows the simulation, while the eye may still be in
+    // the previous chunk for part of the interpolation interval.
+    let (x, z) = center.origin();
+    let ox = (eye.x - x as f32 - 8.).abs();
+    let oz = (eye.z - z as f32 - 8.).abs();
+    let mut closest = (radius as f32 * 16. + 8. - ox).max(0.).powi(2);
     for x in 0..=radius {
         let z = (i64::from(radius).pow(2) - i64::from(x).pow(2)).isqrt() + 1;
         let dx = (x as f32 * 16. - 8. - ox).max(0.);
-        let dz = z as f32 * 16. - 8. - oz;
+        let dz = (z as f32 * 16. - 8. - oz).max(0.);
         closest = closest.min(dx * dx + dz * dz);
     }
     closest.sqrt().max(1.)
@@ -249,7 +252,7 @@ impl Scene {
                 sun_intensity: sky.sun_intensity,
                 moon_intensity: sky.moon_intensity,
                 overcast: sky.overcast,
-                fog_end: fog_end(eye, play.world.active_render_distance()),
+                fog_end: fog_end(eye, game.center(), play.world.active_render_distance()),
                 ambient: sky.ambient,
                 sky_color: sky.sky_color,
                 horizon_color: sky.horizon_color,
@@ -377,11 +380,14 @@ mod tests {
     const CENTER: ChunkPos = ChunkPos::new(0, 0);
     #[test]
     fn small_disk_fades_before_the_missing_diagonal_in_flight() {
-        for x in [-0.01, 0.01, 15.99, 16.01] {
-            let end = fog_end(Vec3::new(x, 340., -0.01), 2);
+        for x in [-0.01f32, 0.01, 15.99, 16.01] {
+            let center = ChunkPos::from_world(x.floor() as i32, -1);
+            let end = fog_end(Vec3::new(x, 340., -0.01), center, 2);
             assert!((16.0..16.02).contains(&end));
         }
-        assert!(fog_end(Vec3::splat(8.), 2) > 24.);
+        assert!(fog_end(Vec3::splat(8.), CENTER, 2) > 24.);
+        let eye = Vec3::new(14., 340., 0.);
+        assert_eq!(fog_end(eye, ChunkPos::new(1, 0), 2), 14.);
     }
     #[test]
     fn unchanged_cloud_field_retries_a_failed_upload_and_retires_old_mesh() -> Result<()> {

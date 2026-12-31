@@ -52,7 +52,8 @@ impl Program {
             CloudComposite => &[(0, TEX), (1, TEX)],
             Geometry => &[(0, UBO), (1, TEX), (5, SSBO), (6, TEX)],
             Outline => &[(0, UBO), (5, SSBO)],
-            Terrain | Cloud | Reflection | Hand | Wireframe => &[
+            Cloud => &[(0, UBO), (5, SSBO)],
+            Terrain | Reflection | Hand | Wireframe => &[
                 (0, UBO),
                 (1, TEX),
                 (2, UBO),
@@ -121,7 +122,8 @@ impl Program {
     fn code(self) -> (&'static [u8], &'static [u8]) {
         use Program::*;
         match self {
-            Terrain | Cloud | Wireframe | Hand | Reflection => {
+            Cloud => (shader!("cloud.vert"), shader!("cloud.frag")),
+            Terrain | Wireframe | Hand | Reflection => {
                 (shader!("terrain.vert"), shader!("terrain.frag"))
             }
             Geometry => (shader!("g_pass.vert"), shader!("g_pass.frag")),
@@ -162,6 +164,7 @@ impl Program {
         match self {
             Shadow => &[],
             Geometry => &[UNORM, VELOCITY],
+            Cloud => &[HDR, VELOCITY],
             Ssao(_) | Blur => &[AO],
             Compose | Ui | Fxaa | ShadowPreview if output_format(gpu) == UNORM => &[UNORM],
             Compose | Ui | Fxaa | ShadowPreview => &[DISPLAY],
@@ -177,7 +180,6 @@ impl Program {
                 | Geometry
                 | Reflection
                 | Sky
-                | Cloud
                 | CloudComposite
                 | Terrain
                 | Wireframe
@@ -216,7 +218,13 @@ impl Program {
                 (20, F::R16G16_SFLOAT),
                 (24, F::R32_UINT),
             ],
-            Terrain | Cloud | Hand | Reflection | Wireframe | Water => &[
+            Cloud => &[
+                (0, F::R32G32B32_SFLOAT),
+                (12, F::R32_UINT),
+                (16, F::R32_UINT),
+                (28, F::R32_UINT),
+            ],
+            Terrain | Hand | Reflection | Wireframe | Water => &[
                 (0, F::R32G32B32_SFLOAT),
                 (12, F::R32_UINT),
                 (16, F::R32_UINT),
@@ -416,6 +424,16 @@ impl Pipeline {
             .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
             .src_alpha_blend_factor(vk::BlendFactor::ONE)
             .dst_alpha_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA);
+        let attachment = if kind == Cloud {
+            // Identical additive state for both targets; no independentBlend requirement.
+            attachment
+                .blend_enable(true)
+                .src_color_blend_factor(vk::BlendFactor::ONE)
+                .dst_color_blend_factor(vk::BlendFactor::ONE)
+                .dst_alpha_blend_factor(vk::BlendFactor::ONE)
+        } else {
+            attachment
+        };
         let blend_attachments = vec![attachment; kind.colors(&self.gpu).len()];
         let blend =
             vk::PipelineColorBlendStateCreateInfo::default().attachments(&blend_attachments);

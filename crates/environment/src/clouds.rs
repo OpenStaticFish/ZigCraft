@@ -68,6 +68,9 @@ impl CloudField {
     pub fn fade_end(&self) -> f32 {
         self.key.map_or(0., |key| (key.radius as f32 - 1.5) * CELL)
     }
+    pub fn volumetric(&self) -> bool {
+        self.key.is_some_and(|key| key.thickness > 0.)
+    }
     /// Returns true when a mesh upload is needed. Fractional offsets are
     /// carried separately so even very slow winds move the mesh smoothly.
     pub fn update(&mut self, settings: CloudSettings, camera: Vec3, snapshot: Snapshot) -> bool {

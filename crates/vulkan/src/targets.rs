@@ -14,7 +14,6 @@ pub struct Key {
     pub ssao: bool,
     pub taa: bool,
     pub geometry: bool,
-    pub clouds: bool,
     pub reflections: bool,
     pub fxaa: bool,
     pub bloom: bool,
@@ -60,8 +59,6 @@ impl Key {
             grid: if s.lpv { s.lpv_grid_size } else { 1 },
             ssao: s.ssao_active(),
             taa: s.taa_active(),
-            clouds: cmd.passes.contains(&Pass::CloudLayer)
-                || (s.clouds && previous.is_some_and(|key| key.clouds)),
             // Allocate the water inputs on first use, then keep them while
             // the option is on to avoid churn as water enters/leaves view.
             geometry: cmd.passes.contains(&Pass::Geometry)
@@ -165,8 +162,9 @@ pub struct Targets {
     pub normals: Image,
     pub velocity: Image,
     pub geometry_depth: Image,
-    pub cloud_color: Image,
-    pub cloud_depth: Image,
+    // Lazy and retained with this extent's framebuffer cache. Visibility
+    // changes must not replace the scene targets or reset temporal history.
+    pub clouds: Option<CloudTargets>,
     pub ao: Image,
     pub blur: Image,
     pub taa: [Image; 2],
@@ -176,7 +174,21 @@ pub struct Targets {
     pub history: Option<usize>,
 }
 
+pub struct CloudTargets {
+    pub color: Image,
+    pub moments: Image,
+}
+
 impl Targets {
+    pub fn ensure_clouds(&mut self, gpu: &Gpu) -> Result<()> {
+        if self.clouds.is_none() {
+            self.clouds = Some(CloudTargets {
+                color: Image::new(gpu, ImageInfo::target(self.key.size, HDR))?,
+                moments: Image::new(gpu, ImageInfo::target(self.key.size, VELOCITY))?,
+            });
+        }
+        Ok(())
+    }
     pub fn new(gpu: &Gpu, key: Key, previous: Option<&Self>) -> Result<Self> {
         let size = key.size;
         let single = |enabled: bool| if enabled { size } else { [1, 1] };
@@ -234,8 +246,7 @@ impl Targets {
             normals: geometry_output(UNORM, key.ssao)?,
             velocity: geometry_output(VELOCITY, key.taa)?,
             geometry_depth: target(geometry, DEPTH)?,
-            cloud_color: target(single(key.clouds), HDR)?,
-            cloud_depth: target(single(key.clouds), DEPTH)?,
+            clouds: None,
             ao: target(single(key.ssao), AO)?,
             blur: target(single(key.ssao), AO)?,
             taa: [target(single(key.taa), HDR)?, target(single(key.taa), HDR)?],

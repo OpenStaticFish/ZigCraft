@@ -36,7 +36,7 @@ layout(set = 0, binding = 1) uniform sampler2D uTexture;
 layout(set = 0, binding = 9) uniform sampler2D uEnvMap;
 layout(set = 0, binding = 14) uniform sampler2D uReflection;
 layout(set = 0, binding = 15) uniform sampler2D uSceneDepth;
-layout(set = 0, binding = 16) uniform sampler2D uCloudDepth;
+layout(set = 0, binding = 16) uniform sampler2D uCloudMoments;
 layout(push_constant) uniform WaterLayer {
     layout(offset = 80) float side; // -1 behind, 0 unsplit, +1 in front
 } layer;
@@ -125,7 +125,8 @@ vec2 atlasUV(int tileID, vec2 texCoord) {
 
 void main() {
     if (layer.side != 0.0) {
-        float cloud = texelFetch(uCloudDepth, ivec2(gl_FragCoord.xy), 0).r;
+        vec2 moments = texelFetch(uCloudMoments, ivec2(gl_FragCoord.xy), 0).rg;
+        float cloud = moments.y > 0.0 ? moments.x / (64.0 * moments.y) : 0.0;
         // Reverse Z: larger depths are closer. Empty pixels draw once in
         // the first pass, as do fragments visible through a nearer cloud.
         bool inFront = cloud > 0.0 && gl_FragCoord.z > cloud;

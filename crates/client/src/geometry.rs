@@ -19,7 +19,11 @@ pub fn clouds(field: &CloudField) -> Vec<Vertex> {
                     UV[i],
                     Vertex::CLOUD_TILE_ID,
                     1.,
-                    [quad.threshold, quad.neighbor, 1.],
+                    [
+                        quad.threshold,
+                        quad.neighbor,
+                        if field.volumetric() { 1. } else { 0.5 },
+                    ],
                     1.,
                 )
                 .as_cloud(),

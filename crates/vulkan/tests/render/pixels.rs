@@ -512,7 +512,7 @@ fn ssao_tracks_world_normals_while_turning_the_camera() -> Result<()> {
 
 #[test]
 #[ignore = "requires Vulkan and validation layers"]
-fn sky_cloud_shell_is_order_independent_and_splits_water_by_depth() -> Result<()> {
+fn sky_cloud_overlap_is_order_independent_and_splits_water_by_depth() -> Result<()> {
     let (mut r, mut f) = fixture()?;
     f.settings.clouds = true;
     f.settings.water = true;
@@ -530,6 +530,17 @@ fn sky_cloud_shell_is_order_independent_and_splits_water_by_depth() -> Result<()
     let forward = capture(&mut r, &f)?;
     f.draws.reverse();
     assert_eq!(changed_pixels(&forward, &capture(&mut r, &f)?), 0);
+    // A nearly invisible entrance must not replace the opaque cloud behind
+    // it with sky. Check both sides of the occupancy threshold.
+    f.draws[0].tint.x = 0.5;
+    f.draws[1].tint.x = 99.9 / 255.;
+    let rear = center(&mut r, &f)?;
+    f.draws[1].tint.x = 100.1 / 255.;
+    let entering = center(&mut r, &f)?;
+    for (a, b) in rear.into_iter().zip(entering) {
+        assert!(a.abs_diff(b) <= 1, "rear {rear:?}, entering {entering:?}");
+    }
+    f.draws[1] = near;
     f.draws.remove(0);
     let partial = center(&mut r, &f)?;
     let mut water = quad();
