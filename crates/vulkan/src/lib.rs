@@ -446,10 +446,12 @@ impl Vulkan {
             record_ms: submitting - recording,
             submit_ms: elapsed() - submitting,
         };
-        let capture = if commands.frame.capture {
-            Some(slot.capture(size)?)
+        let (capture, deferred_capture) = if !commands.frame.capture {
+            (None, None)
+        } else if commands.frame.defer_capture {
+            (None, Some(slot.defer_capture(size)))
         } else {
-            None
+            (Some(slot.capture(size)?), None)
         };
         stats.buffer_count = self.gpu.buffer_count.get();
         stats.texture_count = self.gpu.texture_count.get();
@@ -462,6 +464,7 @@ impl Vulkan {
             frame: next,
             stats,
             capture,
+            deferred_capture,
         })
     }
 }

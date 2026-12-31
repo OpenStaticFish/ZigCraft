@@ -21,6 +21,8 @@ use zc_worldgen::parse_seed;
 
 mod soundscape;
 
+pub(super) const FRAME_UPLOAD_BYTES: usize = 16 << 20;
+
 pub(super) fn preview_config(args: &Options, settings: &Settings) -> WorldConfig {
     WorldConfig {
         seed: args.seed.as_deref().map(parse_seed).unwrap_or(12345),
@@ -267,7 +269,7 @@ impl Session<'_> {
             self.play,
             !self.preview && self.ui.menu.screen.in_world(),
         );
-        self.stream(16 << 20)?;
+        self.stream(FRAME_UPLOAD_BYTES)?;
         Ok(())
     }
 

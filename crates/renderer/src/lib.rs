@@ -401,7 +401,12 @@ fn globals(
             0.,
         ],
         params: [sky.time, sky.fog_density, flag(s.fog), sky.sun_intensity],
-        lighting: [sky.ambient, flag(s.textures), flag(s.pbr), 0.],
+        lighting: [
+            sky.ambient,
+            flag(s.textures),
+            flag(s.pbr),
+            flag(frame.voxel_light_revision.is_some()),
+        ],
         // Post effects are independent of the material atlas. In particular,
         // explicit grain and grading work with a non-PBR texture pack.
         render_flags: [

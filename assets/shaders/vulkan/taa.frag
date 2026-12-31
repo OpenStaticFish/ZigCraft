@@ -31,15 +31,6 @@ vec3 yCoCgToRgb(vec3 c) {
     return vec3(tmp + c.y, c.x + c.z, tmp - c.y);
 }
 
-vec3 clampToAabb(vec3 color, vec3 aabb_min, vec3 aabb_max) {
-    vec3 center = 0.5 * (aabb_max + aabb_min);
-    vec3 extents = 0.5 * (aabb_max - aabb_min);
-    vec3 offset = color - center;
-    vec3 clamped = clamp(abs(offset), vec3(0.0), extents);
-    clamped = sign(offset) * clamped;
-    return center + clamped;
-}
-
 void main() {
     ivec2 pixel = ivec2(gl_FragCoord.xy);
     vec3 current = sampleHdr(pixel);
@@ -57,25 +48,23 @@ void main() {
         return;
     }
 
-    vec3 n0 = sampleHdr(pixel + ivec2(-1, -1));
-    vec3 n1 = sampleHdr(pixel + ivec2( 0, -1));
-    vec3 n2 = sampleHdr(pixel + ivec2( 1, -1));
-    vec3 n3 = sampleHdr(pixel + ivec2(-1,  0));
-    vec3 n4 = sampleHdr(pixel + ivec2( 1,  0));
-    vec3 n5 = sampleHdr(pixel + ivec2(-1,  1));
-    vec3 n6 = sampleHdr(pixel + ivec2( 0,  1));
-    vec3 n7 = sampleHdr(pixel + ivec2( 1,  1));
+    // Co and Cg have negative coefficients, so RGB extrema do not bound them.
+    vec3 aabb_min_ycocg = rgbToYCoCg(current);
+    vec3 aabb_max_ycocg = aabb_min_ycocg;
+    for (int y = -1; y <= 1; ++y) {
+        for (int x = -1; x <= 1; ++x) {
+            if (x == 0 && y == 0) continue;
+            vec3 neighbor = rgbToYCoCg(sampleHdr(pixel + ivec2(x, y)));
+            aabb_min_ycocg = min(aabb_min_ycocg, neighbor);
+            aabb_max_ycocg = max(aabb_max_ycocg, neighbor);
+        }
+    }
 
-    vec3 aabb_min = min(current, min(min(n0, n1), min(n2, n3)));
-    aabb_min = min(aabb_min, min(min(n4, n5), min(n6, n7)));
-    vec3 aabb_max = max(current, max(max(n0, n1), max(n2, n3)));
-    aabb_max = max(aabb_max, max(max(n4, n5), max(n6, n7)));
-
-    vec3 aabb_min_ycocg = rgbToYCoCg(aabb_min);
-    vec3 aabb_max_ycocg = rgbToYCoCg(aabb_max);
-
-    aabb_min_ycocg -= vec3(0.0, 0.0075, 0.0075);
-    aabb_max_ycocg += vec3(0.0, 0.0075, 0.0075);
+    // A fixed chroma allowance can preserve the tint of a removed light
+    // even when the whole current neighborhood is black.
+    float chromaSlack = min(0.0075, max(aabb_max_ycocg.x, 0.0) * 0.125);
+    aabb_min_ycocg -= vec3(0.0, chromaSlack, chromaSlack);
+    aabb_max_ycocg += vec3(0.0, chromaSlack, chromaSlack);
 
     vec2 history_uv = outUV - velocity;
     if (history_uv.x < 0.0 || history_uv.x > 1.0 ||
@@ -88,7 +77,7 @@ void main() {
     vec2 history_pixel = clamp(history_uv * taa.active_extent, vec2(0.5), vec2(taa.active_extent) - 0.5);
     vec3 history = texture(uHistory, history_pixel / vec2(textureSize(uHistory, 0))).rgb;
     vec3 history_ycocg = rgbToYCoCg(history);
-    vec3 clamped_ycocg = clampToAabb(history_ycocg, aabb_min_ycocg, aabb_max_ycocg);
+    vec3 clamped_ycocg = clamp(history_ycocg, aabb_min_ycocg, aabb_max_ycocg);
     vec3 clamped_history = yCoCgToRgb(clamped_ycocg);
 
     float blend = taa.blend_factor;

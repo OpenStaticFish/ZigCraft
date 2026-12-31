@@ -232,6 +232,43 @@ fn opening_and_closing_a_tunnel_relights_through_zero() {
 }
 
 #[test]
+fn swapping_a_roof_and_emitter_at_a_seam_restores_both_meshes() {
+    let mut world = World::new(flat()).unwrap();
+    world.settle(CENTER).unwrap();
+    for x in 12..=19 {
+        world.set_block(x, 63, 8, B::AIR).unwrap();
+    }
+    world.settle_loaded().unwrap();
+    let original = world.drain_meshes();
+    let probe = |world: &World| world.light(16, 63, 8);
+    assert_eq!(probe(&world), PackedLight::DARK);
+
+    // The same opening first carries sky, then a source, then both changes
+    // are undone. The mesh on the far side has no block edits of its own.
+    for (block, sky, rgb) in [
+        (B::AIR, 14, [0; 3]),
+        (B::GLOWSTONE, 0, [13, 12, 8]),
+        (B::AIR, 14, [0; 3]),
+        (B::GRASS, 0, [0; 3]),
+    ] {
+        assert!(world.set_block(15, 64, 8, block).unwrap());
+        world.settle_loaded().unwrap();
+        assert_eq!((probe(&world).sky(), probe(&world).rgb()), (sky, rgb));
+        let updates = world.drain_meshes();
+        for pos in [CENTER, EAST] {
+            let update = updates.iter().find(|m| m.pos == pos).unwrap();
+            assert!(world.mesh_is_current(update));
+            let baseline = original.iter().find(|m| m.pos == pos).unwrap();
+            assert_eq!(
+                update.mesh.as_ref().unwrap().solid == baseline.mesh.as_ref().unwrap().solid,
+                block == B::GRASS,
+                "{pos:?} after {block:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn source_eviction_removes_border_contributions() {
     let mut world = World::new(flat()).unwrap();
     world.settle(CENTER).unwrap();

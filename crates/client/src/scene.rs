@@ -18,9 +18,33 @@ pub struct Scene {
     items: HashMap<BlockId, MeshId>,
     outline: Option<MeshId>,
     clouds: CloudLayer,
-    lpv: LpvGrid,
-    lpv_key: Option<(u64, Vec3, u32, f32)>,
+    lpv: VoxelLights,
     pub reset_history: bool,
+}
+
+#[derive(Default)]
+struct VoxelLights {
+    key: Option<(u64, Vec3, u32, f32)>,
+    grid: LpvGrid,
+    scratch: LpvGrid,
+    revision: u64,
+}
+
+impl VoxelLights {
+    fn update(&mut self, world: &World, origin: Vec3, size: u32, cell: f32) -> Result<()> {
+        let key = (world.geometry_revision(), origin, size, cell);
+        if self.key != Some(key) {
+            // Distant arrivals invalidate extraction, but only local changes
+            // should bypass the GPU propagation interval.
+            world.write_lpv_grid(origin, size, cell, 2048, &mut self.scratch)?;
+            if self.scratch != self.grid {
+                std::mem::swap(&mut self.grid, &mut self.scratch);
+                self.revision = self.revision.wrapping_add(1);
+            }
+            self.key = Some(key);
+        }
+        Ok(())
+    }
 }
 
 /// A cached field and its device mesh have different lifetimes. If the device
@@ -126,8 +150,8 @@ impl Scene {
         self.chunks.get(&pos).map_or(&[], Vec::as_slice)
     }
 
-    /// Publish only complete chunk replacements. A failed upload retains the
-    /// last good mesh and requeues every change we have yet to consume.
+    /// Stage each seam group before replacing any visible handles. A failed
+    /// upload retains the entire group and requeues it with the remaining work.
     pub fn sync<B: Backend>(
         &mut self,
         renderer: &mut Renderer<B>,
@@ -137,34 +161,45 @@ impl Scene {
         let mut changes = world.drain_meshes_budget(budget);
         changes.sort_by_key(|c| c.mesh.is_some());
         let mut uploaded = 0;
-        for (i, change) in changes.iter().enumerate() {
-            if !world.mesh_is_current(change) {
+        let mut staged = Vec::new();
+        let mut pending = changes.as_slice();
+        for group in changes.chunk_by(|a, b| a.upload_group == b.upload_group) {
+            let retry = pending;
+            pending = &pending[group.len()..];
+            if !group.iter().all(|c| world.mesh_is_current(c)) {
+                for change in group {
+                    world.retry_upload(change);
+                }
                 continue;
             }
-            let new = if let Some(mesh) = &change.mesh {
+            for change in group {
+                let Some(mesh) = &change.mesh else {
+                    continue;
+                };
                 match upload_chunk(renderer, mesh) {
                     Ok(handles) => {
                         uploaded += mesh.bytes();
-                        Some(handles)
+                        staged.push((change.pos, handles));
                     }
                     Err(err) => {
-                        for pending in &changes[i..] {
-                            world.retry_upload(pending);
+                        for (id, _) in staged.drain(..).flat_map(|(_, handles)| handles) {
+                            renderer.remove_mesh(id);
+                        }
+                        for change in retry {
+                            world.retry_upload(change);
                         }
                         return Err(err);
                     }
                 }
-            } else {
-                None
-            };
-            if let Some(old) = self.chunks.remove(&change.pos) {
-                for (id, _) in old {
-                    renderer.remove_mesh(id);
+            }
+            for change in group {
+                if let Some(old) = self.chunks.remove(&change.pos) {
+                    for (id, _) in old {
+                        renderer.remove_mesh(id);
+                    }
                 }
             }
-            if let Some(new) = new {
-                self.chunks.insert(change.pos, new);
-            }
+            self.chunks.extend(staged.drain(..));
         }
         Ok(uploaded)
     }
@@ -280,19 +315,17 @@ impl Scene {
             let size = frame.settings.lpv_grid_size;
             let cell = frame.settings.lpv_cell_size;
             let origin = zc_renderer::lpv_origin(eye, size, cell);
-            let key = (play.world.geometry_revision(), origin, size, cell);
-            if self.lpv_key != Some(key) {
-                play.world
-                    .write_lpv_grid(origin, size, cell, 2048, &mut self.lpv)?;
-                self.lpv_key = Some(key);
-            }
-            frame.lpv_occlusion.clone_from(&self.lpv.occlusion);
-            frame.lights.extend(self.lpv.lights.iter().map(|l| Light {
-                position: Vec3::from_slice(&l.pos_radius),
-                radius: l.pos_radius[3],
-                color: Vec3::from_slice(&l.color),
-                intensity: l.color[3],
-            }));
+            self.lpv.update(&play.world, origin, size, cell)?;
+            frame.voxel_light_revision = Some(self.lpv.revision);
+            frame.lpv_occlusion.clone_from(&self.lpv.grid.occlusion);
+            frame
+                .lights
+                .extend(self.lpv.grid.lights.iter().map(|l| Light {
+                    position: Vec3::from_slice(&l.pos_radius),
+                    radius: l.pos_radius[3],
+                    color: Vec3::from_slice(&l.color),
+                    intensity: l.color[3],
+                }));
         }
         for (transform, appearance) in game.visible_actors() {
             let id = self.item(renderer, materials, appearance.block)?;
@@ -474,6 +507,33 @@ mod tests {
     }
 
     #[test]
+    fn lpv_ignores_distant_arrivals_but_tracks_local_lights_and_walls() -> Result<()> {
+        let mut world = flat();
+        let mut volume = VoxelLights::default();
+        let origin = Vec3::new(4., 96., 4.);
+        world.load_square(CENTER, 0)?;
+        world.set_block(8, 99, 8, BlockId::GLOWSTONE)?;
+        volume.update(&world, origin, 8, 1.)?;
+        assert_eq!(volume.grid.lights.len(), 1);
+        let initial = volume.revision;
+        let geometry = world.geometry_revision();
+        world.settle(CENTER)?;
+        assert_ne!(world.geometry_revision(), geometry);
+        volume.update(&world, origin, 8, 1.)?;
+        assert_eq!(volume.revision, initial);
+
+        world.set_block(8, 99, 8, BlockId::TORCH)?;
+        volume.update(&world, origin, 8, 1.)?;
+        assert_eq!(volume.grid.lights.len(), 1);
+        assert_ne!(volume.revision, initial);
+        let torch = volume.revision;
+        world.set_block(9, 99, 8, BlockId::STONE)?;
+        volume.update(&world, origin, 8, 1.)?;
+        assert_ne!(volume.revision, torch);
+        Ok(())
+    }
+
+    #[test]
     fn incomplete_chunk_upload_retains_previous_generation_and_requeues_the_rest() -> Result<()> {
         let mut world = flat();
         let mut renderer = Renderer::new(Recorder::default());
@@ -510,6 +570,40 @@ mod tests {
         }
         scene.clear(&mut renderer);
         assert!(renderer.backend().meshes.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn failed_second_seam_upload_rolls_back_both_meshes_and_retries_as_a_pair() -> Result<()> {
+        let mut world = flat();
+        let mut renderer = Renderer::new(Recorder::default());
+        let mut scene = Scene::new();
+        world.settle(CENTER)?;
+        scene.sync(&mut renderer, &mut world, usize::MAX)?;
+        let east = ChunkPos::new(1, 0);
+        let old = scene.chunks.clone();
+        let previous = renderer.backend().meshes.clone();
+        world.set_block(15, 98, 8, BlockId::STONE)?;
+        world.settle(CENTER)?;
+        assert_eq!(world.stats().upload_queue, 2);
+        // Both replacements have a single solid layer. Only the first fits.
+        renderer.backend_mut().mesh_limit = Some(previous.len() + 1);
+        for _ in 0..2 {
+            assert!(matches!(
+                scene.sync(&mut renderer, &mut world, usize::MAX),
+                Err(RenderError::OutOfMemory)
+            ));
+            assert_eq!(scene.chunks, old);
+            assert_eq!(renderer.backend().meshes, previous);
+            assert_eq!(world.stats().upload_queue, 2);
+        }
+        renderer.backend_mut().mesh_limit = None;
+        scene.sync(&mut renderer, &mut world, usize::MAX)?;
+        for pos in [CENTER, east] {
+            assert_ne!(scene.chunks[&pos], old[&pos]);
+        }
+        assert_eq!(world.stats().upload_queue, 0);
+        assert_eq!(renderer.backend().meshes.len(), previous.len());
         Ok(())
     }
 

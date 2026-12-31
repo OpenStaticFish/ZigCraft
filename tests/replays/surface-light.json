@@ -1,0 +1,27 @@
+{
+  "steps": [
+    {
+      "feet": [9.5, 66, 25.5],
+      "angles": [-118, -13],
+      "ticks": 0,
+      "time": 0.5,
+      "weather": { "wind": [0, 0], "coverage": 0.42 },
+      "capture": "noon.png"
+    },
+    { "ticks": 0, "time": 0.735, "capture": "sunset.png" },
+    { "ticks": 0, "time": 0, "capture": "night.png" },
+    { "ticks": 0, "time": 0.5, "weather": { "coverage": 0.6 }, "capture": "gather.png" },
+    { "ticks": 0, "weather": { "coverage": 0.7 }, "capture": "cloudy.png" },
+    { "ticks": 0, "weather": { "coverage": 0.82 }, "capture": "overcast.png" },
+    {
+      "feet": [10.5, 64, 22.5],
+      "angles": [-56, -12],
+      "weather": { "coverage": 0.42 },
+      "ticks": 0,
+      "capture": "shade.png"
+    },
+    { "ticks": 0, "feet": [0, 65, 7], "angles": [90, -6], "capture": "mouth.png" },
+    { "ticks": 0, "feet": [-25, 65, -4], "angles": [90, 0], "capture": "sealed.png" },
+    { "ticks": 0, "feet": [-46, 65, -5], "angles": [90, 0], "capture": "emitter.png" }
+  ]
+}

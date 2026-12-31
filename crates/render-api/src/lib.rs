@@ -325,7 +325,7 @@ impl Default for Settings {
             csm_split_lambda: 0.75,
             csm_overlap: 0.1,
             csm_max_caster_reach: 500.,
-            shadow_strength: 0.20,
+            shadow_strength: 0.94,
             shadow_pcf_samples: 4,
             shadow_cascade_blend: true,
             geometry_prepass: true,
@@ -388,10 +388,15 @@ pub struct Frame {
     pub settings: Settings,
     pub draws: Vec<Draw>,
     pub lights: Vec<Light>,
+    /// Voxel-backed LPV inputs change on edits, even when the light count
+    /// stays constant. Other light producers need no voxel visibility mask.
+    pub voxel_light_revision: Option<u64>,
     /// Optional LPV occupancy in x + size * (y + size*z) order.
     pub lpv_occlusion: Vec<u32>,
     pub ui: Ui,
     pub capture: bool,
+    /// With capture enabled, return a receipt instead of waiting on this submission.
+    pub defer_capture: bool,
     /// Explicit discontinuity, e.g. teleport or changing worlds.
     pub reset_history: bool,
 }
@@ -459,6 +464,9 @@ pub struct FrameOutput {
     pub rendered: bool,
     pub frame: u64,
     pub capture: Option<Capture>,
+    /// Filled on the rendering thread as the slot retires. Use `try_recv`
+    /// after subsequent renders or `wait_idle`, never block the owning thread.
+    pub deferred_capture: Option<std::sync::mpsc::Receiver<Capture>>,
     pub stats: Stats,
 }
 

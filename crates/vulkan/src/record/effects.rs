@@ -177,6 +177,7 @@ impl Recording<'_> {
         }
         let next = targets::LpvHistory {
             origin: self.commands.scene.lpv_origin,
+            voxel_light_revision: frame.voxel_light_revision,
             cell: self.commands.scene.lpv_params[2],
             iterations: frame.settings.lpv_iterations.min(32),
             interval: frame.settings.lpv_update_interval_frames.clamp(1, 120),

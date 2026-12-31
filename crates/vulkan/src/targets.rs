@@ -111,6 +111,7 @@ impl Key {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LpvHistory {
     pub origin: [f32; 4],
+    pub voxel_light_revision: Option<u64>,
     pub cell: f32,
     pub iterations: u32,
     pub interval: u32,
