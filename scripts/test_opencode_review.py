@@ -45,6 +45,14 @@ case "$*" in
   *collaborators*) echo '{"permission":"write"}' ;;
   *'pulls?'*) jq -s . "$FIX/pr" ;;
   *pulls/7) cat "$FIX/pr" ;;
+  *actions/workflows/dco.yml/runs*)
+    jq '{workflow_runs:[{head_sha:.head.sha,head_repository:.head.repo,
+      path:".github/workflows/dco.yml",conclusion:(env.DCO // "success")}]}' "$FIX/pr" ;;
+  *compare/*per_page=100)
+    jq '{total_commits:1,commits:[{sha:.head.sha,parents:[.base],
+      commit:{message:(env.MESSAGE // "ci: update\n\nSigned-off-by: Dev <dev@example.org>")}}]}' "$FIX/pr" ;;
+  *commits/*/status)
+    echo '{"statuses":[{"context":"ai-merge-gate","target_url":"newer","state":"success"}]}' ;;
   *git/ref/pull/7/merge*)
     if [[ ${DELAY:-} && ! -f "$FIX/retried" ]]; then
       touch "$FIX/retried"
@@ -86,6 +94,7 @@ class Review(unittest.TestCase):
                        base=dict(ref="dev", sha=BASE, repo=dict(full_name=REPO)),
                        head=dict(sha=HEAD, repo=dict(full_name=REPO)))
         self.event = dict(workflow_run=dict(head_sha=HEAD, head_branch="ci/topic",
+                          conclusion="success", run_attempt=1,
                           event="pull_request", path=".github/workflows/dco.yml",
                           actor=self.pr["user"], head_repository=self.pr["head"]["repo"]),
                           inputs=dict(pr_number="7", head_sha=HEAD))
@@ -158,6 +167,17 @@ Live verification pending.
         log = self.invoke("publish", REVIEW_RESULT="success", ok=False)
         self.assertNotIn("graphql", log)
         self.assertNotIn("state=success", log)
+
+    def test_dco_required_for_both_paths(self):
+        for event in ("workflow_dispatch", "workflow_run"):
+            for override in (dict(DCO="failure"), dict(DCO="pending"), dict(MESSAGE="unsigned")):
+                log = self.invoke("publish", REVIEW_RESULT="success", GITHUB_EVENT_NAME=event,
+                                  ok=False, **override)
+                self.assertNotIn("graphql", log)
+                self.assertNotIn("state=success", log)
+
+    def test_cleanup_preserves_newer_success(self):
+        self.assertNotIn("statuses/", self.invoke("failed"))
 
     def test_incomplete_and_blocking(self):
         original = self.result

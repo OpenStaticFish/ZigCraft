@@ -184,7 +184,11 @@ stays pinned to stable. Look for the matching profile's log on failure.
   and network-disabled containers for formatting, the focused target and
   workspace tests. Publication requires the same validated tree.
 - [OpenCode review](../.github/workflows/opencode-pr.yml) runs from trusted
-  `dev` when DCO is requested for a PR (open, push, reopen or ready for review).
+  `dev` after the first DCO run succeeds for a PR event (open, push,
+  reopen or ready for review). Both automatic and manual publication require
+  a successful DCO run for the head and independently verify sign-offs on
+  every non-merge commit in the pinned range. After a DCO rerun, use manual
+  recovery to avoid duplicate inference.
   It accepts same-repository, non-draft human PRs to `dev` from trusted
   actors. It reads the pinned diff as data and posts prose and a six-field
   JSON verdict. Only critical and high priority findings block a complete

@@ -9,6 +9,7 @@ case "$GITHUB_EVENT_NAME" in
     workflow_run)
         jq -e --arg repo "$GITHUB_REPOSITORY" '.workflow_run |
             .event == "pull_request" and .path == ".github/workflows/dco.yml"
+            and .conclusion == "success" and .run_attempt == 1
             and .head_repository.full_name == $repo and .actor.type == "User"' "$event" >/dev/null
         head=$(jq -er '.workflow_run.head_sha' "$event")
         branch=$(jq -er '.workflow_run.head_branch | @uri' "$event")
@@ -40,7 +41,7 @@ if [[ ${1:-} == failed ]]; then
     [[ $CANDIDATE =~ ^[a-f0-9]{40}$ ]]
     state=$(gh api "$repo/commits/$CANDIDATE/status" | jq -r --arg run "$run" \
         '.statuses[] | select(.context == "ai-merge-gate" and .target_url == $run) | .state')
-    if [[ $state != failure ]]; then
+    if [[ $state == pending ]]; then
         status ai-review failure 'Pinned diff review failed'
         status ai-merge-gate failure 'Pinned diff review could not be validated' "$CANDIDATE"
     fi
@@ -80,6 +81,21 @@ check_candidate() {
     [[ $sha =~ ^[a-f0-9]{40}$ && $sha == "$CANDIDATE" ]] || return 1
     gh api "$repo/git/commits/$sha" |
         jq -e --arg base "$base" --arg head "$head" '[.parents[].sha] == [$base, $head]' >/dev/null
+}
+check_dco() {
+    # Dispatch must meet the same DCO prerequisite as workflow_run. Also
+    # validate the immutable commit range independently of PR workflow code.
+    gh api "$repo/actions/workflows/dco.yml/runs?event=pull_request&head_sha=$head&per_page=1" |
+        jq -e --arg head "$head" --arg repo "$GITHUB_REPOSITORY" '
+            .workflow_runs[0] | .head_sha == $head and .head_repository.full_name == $repo
+            and .path == ".github/workflows/dco.yml" and .conclusion == "success"' >/dev/null
+    gh api --paginate "$repo/compare/$base...$head?per_page=100" |
+        jq -se --arg head "$head" '
+            [.[].commits[]] as $commits |
+            ($commits | length) == .[0].total_commits and $commits[-1].sha == $head
+            and all($commits[]; (.parents | length) > 1 or
+                (.commit.message | split("\n") | any(test("^Signed-off-by: .+ <.+@.+>$"; "i"))))
+        ' >/dev/null
 }
 check_protection() {
     # GitHub enforces the Actions app at merge time. Also verify this run
@@ -121,6 +137,7 @@ else
 fi
 if [[ ${1:-} == publish ]]; then
     [[ ${REVIEW_RESULT:-} == success ]]
+    check_dco
     check_protection
     if jq -e '.auto_merge == null' "$tmp/pr" >/dev/null; then
         id=$(jq -er .node_id "$tmp/pr")
