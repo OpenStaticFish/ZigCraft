@@ -434,6 +434,15 @@ bool zigcraft_rmlui_context_has_focus(ZigCraftRmlUiContext *context, const char 
     return focused && focused->GetId() == element_id;
 }
 
+bool zigcraft_rmlui_activate_focused_button(ZigCraftRmlUiContext *context) {
+    if (!context) return false;
+    auto *focused = as_context(context)->GetFocusElement();
+    if (!focused || focused->GetTagName() != "button") return false;
+    if (focused->IsVisible() && !focused->IsPseudoClassSet("disabled") && !focused->IsClassSet("disabled"))
+        focused->Click();
+    return true;
+}
+
 bool zigcraft_rmlui_process_sdl_event(
     ZigCraftRmlUi *rmlui, ZigCraftRmlUiContext *context, SDL_Window *window, const SDL_Event *event) {
     if (!rmlui || !context || !event) return true;

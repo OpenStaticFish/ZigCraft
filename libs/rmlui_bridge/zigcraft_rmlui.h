@@ -86,6 +86,7 @@ bool zigcraft_rmlui_document_set_value(ZigCraftRmlUiDocument *document, const ch
 bool zigcraft_rmlui_document_set_disabled(ZigCraftRmlUiDocument *document, const char *element_id, bool disabled);
 bool zigcraft_rmlui_document_focus(ZigCraftRmlUiDocument *document, const char *element_id, bool focus_visible);
 bool zigcraft_rmlui_context_has_focus(ZigCraftRmlUiContext *context, const char *element_id);
+bool zigcraft_rmlui_activate_focused_button(ZigCraftRmlUiContext *context);
 
 // Returns true when RmlUi did not consume the event. The event can still be
 // dispatched to the rest of the game when this returns true.

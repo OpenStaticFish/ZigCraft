@@ -144,7 +144,7 @@ input, select {
   font-size: 14dp;
 }
 input:hover, select:hover { border-color: #A2E9AE; }
-input.error, #modal-title.error { color: #FFAE96; border-bottom: 3dp #FFAE96; }
+input.error, input.error:focus, #modal-title.error { color: #FFAE96; border-bottom: 3dp #FFAE96; }
 .input-row { display: flex; align-items: flex-end; }
 .input-grow { flex: 1; min-width: 0; }
 .input-row button { margin-left: 10dp; }

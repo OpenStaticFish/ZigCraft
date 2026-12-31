@@ -63,12 +63,16 @@ fn button(text: impl Into<String>, style: Style, size: Vec2) -> impl Widget {
     };
     let button = Button::new(RichText::new(text.into()).size(BODY).color(fg))
         .min_size(size)
-        .truncate()
         .fill(bg)
         .stroke(Stroke::NONE)
         .corner_radius(5);
     move |ui: &mut Ui| {
+        let padding = ui.spacing().button_padding;
+        if size.x <= TARGET {
+            ui.spacing_mut().button_padding.x = 6.;
+        }
         let response = button.ui(ui);
+        ui.spacing_mut().button_padding = padding;
         indicator(ui, &response, style == Style::Selected);
         response
     }
@@ -336,6 +340,7 @@ fn settings(ui: &mut Ui, tab: usize, rows: &[zc_rmlui::Setting], actions: &mut V
     panel(ui, vec2(890., 720.), "Settings", |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.;
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
             let w = (ui.available_width() - 30.) / 6.;
             for (i, name) in TABS.iter().enumerate() {
                 let style = if i == tab {

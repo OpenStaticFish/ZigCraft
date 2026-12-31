@@ -211,6 +211,12 @@ fn all_documents_and_native_input_survive_session_restart() {
         };
         assert!(render(&page, &input).is_empty());
     }
+    for key in [9, 9, 13] {
+        input.button(ButtonId::Key(key), true);
+        input.button(ButtonId::Key(key), false);
+    }
+    assert_eq!(render(&Page::Paused, &input), [Action::Settings]);
+    input.begin();
     input.button(ButtonId::Key(27), true);
     assert_eq!(render(&Page::Paused, &input), [Action::Resume]);
     runtime.shutdown(&mut renderer);

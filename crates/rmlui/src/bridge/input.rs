@@ -69,6 +69,27 @@ impl Frame<'_> {
         Ok(0)
     }
 
+    fn confirm(&mut self, page: &Page, actions: &mut Vec<Action>) {
+        // SAFETY: the live context synchronously dispatches to the same
+        // document listener as a pointer click. No Drawing borrow is held.
+        if unsafe { ffi::zigcraft_rmlui_activate_focused_button(self.context()) } {
+            self.drain_clicks(page, actions);
+        } else {
+            actions.extend(page.enter());
+        }
+    }
+
+    fn drain_clicks(&self, page: &Page, actions: &mut Vec<Action>) {
+        actions.extend(
+            self.runtime
+                .drawing
+                .borrow_mut()
+                .clicks
+                .drain(..)
+                .filter_map(|id| page.click(&id)),
+        );
+    }
+
     pub fn input(&mut self, page: &Page, input: &InputFrame) -> Result<Vec<Action>> {
         let mut actions = Vec::new();
         for event in &input.events {
@@ -114,16 +135,15 @@ impl Frame<'_> {
                     ..
                 } => {
                     let key = SDL_Keycode(*code);
-                    let shortcut = if key == SDLK_ESCAPE {
-                        page.escape()
-                    } else if key == SDLK_RETURN || key == SDLK_KP_ENTER {
-                        page.enter()
-                    } else {
-                        None
-                    };
-                    if let Some(action) = shortcut {
+                    if key == SDLK_RETURN || key == SDLK_KP_ENTER {
                         if *down && !repeat {
-                            actions.push(action);
+                            self.confirm(page, &mut actions);
+                        }
+                        continue;
+                    }
+                    if key == SDLK_ESCAPE {
+                        if *down && !repeat {
+                            actions.extend(page.escape());
                         }
                         continue;
                     }
@@ -179,14 +199,13 @@ impl Frame<'_> {
                     down: true,
                     repeat: false,
                     ..
-                } => {
-                    let action = match button {
-                        PadButton::South => page.enter(),
-                        PadButton::East | PadButton::Back | PadButton::Start => page.escape(),
-                        _ => None,
-                    };
-                    actions.extend(action);
-                }
+                } => match button {
+                    PadButton::South => self.confirm(page, &mut actions),
+                    PadButton::East | PadButton::Back | PadButton::Start => {
+                        actions.extend(page.escape())
+                    }
+                    _ => {}
+                },
                 InputEvent::Pointer(p) => self.pointer(p.x, p.y),
                 InputEvent::Scroll(lines) if lines.is_finite() => self.event(SDL_Event {
                     wheel: SDL_MouseWheelEvent {
@@ -215,14 +234,7 @@ impl Frame<'_> {
                 // SDL emits a separate committed Text event for IME input.
                 _ => {}
             }
-            actions.extend(
-                self.runtime
-                    .drawing
-                    .borrow_mut()
-                    .clicks
-                    .drain(..)
-                    .filter_map(|id| page.click(&id)),
-            );
+            self.drain_clicks(page, &mut actions);
         }
         Ok(actions)
     }
