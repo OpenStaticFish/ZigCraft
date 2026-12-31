@@ -320,6 +320,58 @@ fn presentation_replays_at_30_60_and_144_hz() -> anyhow::Result<()> {
 }
 
 #[test]
+fn backpack_changes_raise_the_new_item_even_before_the_first_resumed_tick() -> anyhow::Result<()> {
+    let mut game = session();
+    let mut terrain = Ground::default();
+    for command in [Command::Select(1), Command::Swap(1, 2)] {
+        game.release_input();
+        match command {
+            Command::Select(i) => game.inventory.select(i),
+            Command::Swap(a, b) => game.inventory.swap(a, b),
+            _ => unreachable!(),
+        }
+        game.advance_without_player(&mut terrain, TICK)?;
+        game.release_input();
+        let start = game.hand_pose().y;
+        assert!(start < -0.3);
+        game.advance(&mut terrain, TICK * 4., Input::default())?;
+        assert!((start..0.).contains(&game.hand_pose().y));
+        game.advance(&mut terrain, TICK * 6., Input::default())?;
+        assert_eq!(game.hand_pose(), glam::Vec4::ZERO);
+    }
+    game.inventory.clear();
+    assert_eq!(game.hand_pose(), glam::Vec4::ZERO);
+    Ok(())
+}
+
+#[test]
+fn sustained_focus_loss_keeps_interpolating_but_discards_pending_input() -> anyhow::Result<()> {
+    let mut game = session();
+    let mut terrain = Ground::default();
+    game.actors.0.spawn((
+        Transform::at(Vec3::new(12., 70., 8.)),
+        Body::default(),
+        Appearance::from(BlockId::STONE),
+    ));
+    game.set_input_interrupted(true);
+    game.advance(&mut terrain, TICK, Input::default())?;
+    let start = game.visible_actors()[0].0.center.y;
+    let pending = Input {
+        commands: vec![Command::Select(1)],
+        ..Default::default()
+    };
+    game.advance(&mut terrain, TICK * 0.25, pending)?;
+    game.set_input_interrupted(true);
+    game.advance(&mut terrain, TICK * 0.25, Input::default())?;
+    let middle = game.visible_actors()[0].0.center.y;
+    assert!(middle < start && middle > game.actors.visible()[0].0.center.y);
+    game.set_input_interrupted(false);
+    game.advance(&mut terrain, TICK * 0.5, Input::default())?;
+    assert_eq!(game.inventory.selected(), 0);
+    Ok(())
+}
+
+#[test]
 fn presentation_snaps_on_interrupt_restore_and_teleport() -> anyhow::Result<()> {
     let mut game = session();
     let mut terrain = Ground::default();

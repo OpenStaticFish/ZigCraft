@@ -321,9 +321,7 @@ impl Session<'_> {
             }
             let h = &mut self.host;
             let events = h.platform.poll();
-            if events.interrupted() {
-                self.play.game.release_input();
-            }
+            self.play.game.set_input_interrupted(events.interrupted());
             if events.quit {
                 if bounded
                     || h.platform.window.is_none()
