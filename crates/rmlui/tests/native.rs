@@ -196,6 +196,77 @@ fn tab_stays_in_dialog_and_adjustment_survives_refresh() {
     };
     assert_eq!(activate(&settings("8"), 8, false), [Action::Adjust(0, 1)]);
     assert_eq!(activate(&settings("9"), 0, false), [Action::Adjust(0, 1)]);
+    let mut input = InputFrame::default();
+    input.pointer = [1100., 200.].into();
+    input.button(ButtonId::Mouse(1), true);
+    input.button(ButtonId::Mouse(1), false);
+    for key in [9, 13] {
+        input.button(ButtonId::Key(key), true);
+        input.button(ButtonId::Key(key), false);
+    }
+    let actions = runtime
+        .render(
+            &settings("9"),
+            &input,
+            None,
+            &mut renderer,
+            &mut Ui::default(),
+        )
+        .unwrap();
+    assert_eq!(actions, [Action::Tab(5)]);
+    runtime.shutdown(&mut renderer);
+}
+
+#[test]
+fn invalid_names_show_feedback_without_losing_text_focus() {
+    let _lock = GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let mut renderer = Renderer::new(Recorder {
+        size: [1280, 720],
+        ..Default::default()
+    });
+    let mut runtime = RmlUi::new(&assets).unwrap();
+    let mut ui = Ui::default();
+    let warning = zc_renderer::UiVertex::linear_rgba([255, 174, 150, 255]);
+    // The library also has danger buttons behind the rename dialog.
+    let warning_vertices = |ui: &Ui| ui.vertices.iter().filter(|v| v.color == warning).count();
+    for rename in [false, true] {
+        let page = |name: &str| {
+            if rename {
+                Page::Library {
+                    worlds: vec![world()],
+                    selected: Some(0),
+                    modal: Some(Modal::Rename(name.into())),
+                }
+            } else {
+                create(0, name)
+            }
+        };
+        let mut input = InputFrame::default();
+        ui.clear();
+        runtime
+            .render(&page(""), &input, None, &mut renderer, &mut ui)
+            .unwrap();
+        let invalid = warning_vertices(&ui);
+        input.push(InputEvent::Text("Oak".into()));
+        let actions = runtime
+            .render(&page(""), &input, None, &mut renderer, &mut ui)
+            .unwrap();
+        assert_eq!(
+            actions,
+            [if rename {
+                Action::RenameText("Oak".into())
+            } else {
+                Action::Name("Oak".into())
+            }]
+        );
+        ui.clear();
+        input.begin();
+        runtime
+            .render(&page("Oak"), &input, None, &mut renderer, &mut ui)
+            .unwrap();
+        assert!(invalid > warning_vertices(&ui), "rename: {rename}");
+    }
     runtime.shutdown(&mut renderer);
 }
 

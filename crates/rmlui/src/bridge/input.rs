@@ -242,6 +242,17 @@ impl Frame<'_> {
             }
             self.drain_clicks(page, &mut actions);
         }
+        // The entire poll targets one document. Once a different tab opens,
+        // later row indices no longer describe the controls on that tab.
+        if let Page::Settings { tab, .. } = page {
+            let mut active = *tab;
+            actions.retain(|action| {
+                if let Action::Tab(next) = action {
+                    active = *next;
+                }
+                active == *tab || !matches!(action, Action::Adjust(..))
+            });
+        }
         Ok(actions)
     }
 }

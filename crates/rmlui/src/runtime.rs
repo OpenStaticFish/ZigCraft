@@ -88,6 +88,12 @@ impl RmlUi {
             frame.update()?;
             if matches!(page, Page::Home) {
                 frame.focus(crate::HOME[origin].0)?;
+            } else if let (Some(Page::Settings { tab: old, .. }), Page::Settings { tab, .. }) =
+                (&self.page, page)
+                && old != tab
+                && let Some(id) = crate::documents::TABS.get(*tab)
+            {
+                frame.focus(id)?;
             } else if layout.focus != self.layout.focus
                 && let Some(id) = layout.focus
             {

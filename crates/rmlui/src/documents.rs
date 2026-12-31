@@ -4,7 +4,7 @@
 use crate::{Action, Modal, Page, Row, Setting, WorldRow};
 use std::fmt::Write;
 
-const TABS: [&str; 6] = [
+pub(super) const TABS: [&str; 6] = [
     "tab-display",
     "tab-camera",
     "tab-world",
@@ -111,6 +111,20 @@ fn details(selected: Option<&WorldRow>) -> String {
 }
 
 impl Layout {
+    fn name_field(&mut self, id: &'static str, name: &str) {
+        let error = crate::world_name(name).err();
+        self.updates.extend([
+            Value(id, name.to_owned()),
+            Class(id, "error", error.is_some()),
+            Inner(
+                "name-error",
+                error.map_or_else(String::new, |message| {
+                    format!("Error: {}", escaped(message))
+                }),
+            ),
+        ]);
+    }
+
     fn library(&mut self, worlds: &[WorldRow], selected: Option<usize>, modal: Option<&Modal>) {
         let mut list = String::new();
         for (i, world) in worlds.iter().enumerate() {
@@ -166,7 +180,7 @@ impl Layout {
             Modal::Error(message) => ("World library error", message.as_str(), "CLOSE"),
         };
         let body = match modal {
-            Modal::Rename(_) => r#"<label for="rename-input">NEW NAME</label><input id="rename-input" type="text" maxlength="32" />"#.into(),
+            Modal::Rename(_) => r#"<label for="rename-input">NEW NAME</label><input id="rename-input" type="text" maxlength="64" /><div id="name-error" class="field-error"></div>"#.into(),
             Modal::Delete => selected.map_or_else(String::new, |world| format!("<p>{}</p>", escaped(&world.name))),
             _ => String::new(),
         };
@@ -184,7 +198,7 @@ impl Layout {
             ),
         ]);
         if let Modal::Rename(name) = modal {
-            self.updates.push(Value("rename-input", name.clone()));
+            self.name_field("rename-input", name);
             self.focus = Some("rename-input");
         } else if matches!(modal, Modal::Error(_)) {
             self.focus = Some("modal-confirm");
@@ -247,11 +261,11 @@ impl Layout {
                 }
                 .into(),
             ),
-            Value("world-name", name.to_owned()),
             Value("world-seed", seed.to_owned()),
             Inner("terrain-rows", rows(terrains, Some(selected))),
             Inner("review-summary", review),
         ]);
+        self.name_field("world-name", name);
         if step == 0 {
             self.focus = Some("world-name");
         }

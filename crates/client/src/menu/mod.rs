@@ -4,7 +4,7 @@ mod immediate;
 mod preferences;
 
 use crate::{Paths, Presets, Settings, bindings::Bindings};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 pub use immediate::draw;
 pub use preferences::{Preferences, TABS};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -101,13 +101,7 @@ fn random_seed() -> String {
     (x ^ (x >> 31)).to_string()
 }
 fn name(text: &str) -> Result<&str> {
-    let text = text.trim();
-    ensure!(!text.is_empty(), "Enter a world name");
-    ensure!(
-        text.chars().count() <= 64 && !text.chars().any(char::is_control),
-        "World names must contain at most 64 printable characters"
-    );
-    Ok(text)
+    zc_rmlui::world_name(text).map_err(anyhow::Error::msg)
 }
 
 fn terrain(id: GeneratorId) -> Row {

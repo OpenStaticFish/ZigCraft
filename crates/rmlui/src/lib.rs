@@ -4,6 +4,18 @@
 #[cfg(any(feature = "native", test))]
 mod documents;
 
+/// Shared form rule for both presentations and the client commit path.
+pub fn world_name(text: &str) -> Result<&str, &'static str> {
+    let text = text.trim();
+    if text.is_empty() {
+        Err("Enter a world name")
+    } else if text.chars().count() > 64 || text.chars().any(char::is_control) {
+        Err("World names must contain at most 64 printable characters")
+    } else {
+        Ok(text)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
     pub title: String,
