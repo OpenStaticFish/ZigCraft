@@ -249,6 +249,19 @@ fn atlas_edge_dolly_is_continuous_across_mip_one() -> Result<()> {
             "{samples:?}"
         );
     }
+    // Pan the same edge over the center probe at a fixed 2 texels/pixel.
+    // The first column is green and the last red. Clamping a wrapped
+    // center instead of wrapping the bilinear footprint pops between them.
+    f.draws[0].model = Mat4::from_translation(Vec3::NEG_Z * 5.625);
+    f.camera.position.x = -0.0315;
+    let left = center(&mut r, &f)?;
+    f.camera.position.x = -0.0310;
+    let right = center(&mut r, &f)?;
+    assert!(left[0] > 80 && left[1] > 80, "{left:?}");
+    assert!(
+        (0..3).all(|i| left[i].abs_diff(right[i]) < 8),
+        "{left:?} {right:?}"
+    );
     Ok(())
 }
 
@@ -440,6 +453,62 @@ fn indirect_streams_keep_shadow_terrain_and_water_inputs_distinct() -> Result<()
         f.settings.gpu_culling = cull;
         let indirect = capture(&mut r, &f)?;
         assert_eq!(changed_pixels(&direct, &indirect), 0);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn fluid_color_ignores_source_alpha_at_both_sampling_settings() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    let mut water = quad();
+    for v in &mut water {
+        v.normal = 0x7fff0000;
+        v.uv = v.uv.map(|u| if u == 0 { 0 } else { 0x4c00 });
+    }
+    f.settings.water_level = 0.;
+    f.settings.reflections = false;
+    f.draws.push(Draw::new(
+        r.upload_mesh(&water)?,
+        Vec3::NEG_Z * 5.,
+        Layer::Water,
+    ));
+    for mips in [false, true] {
+        f.settings.atlas_mipmaps = mips;
+        let mut atlas = [20, 255, 200, 255].repeat(256 * 256);
+        r.set_texture(TextureId::ATLAS, 256, 256, &atlas)?;
+        let opaque = capture(&mut r, &f)?;
+        for (i, p) in atlas.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            p[3] = if i % 2 == 0 { 0 } else { 128 };
+        }
+        r.set_texture(TextureId::ATLAS, 256, 256, &atlas)?;
+        assert_eq!(changed_pixels(&opaque, &capture(&mut r, &f)?), 0);
+        r.set_texture(TextureId::ATLAS, 256, 256, &[0; 4].repeat(256 * 256))?;
+        assert!(changed_pixels(&opaque, &capture(&mut r, &f)?) > 100);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn fxaa_smooths_a_dark_diagonal_and_preserves_flat_interiors() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.debug_channel = 6;
+    let mut wall = Draw::new(r.upload_mesh(&quad())?, Vec3::ZERO, Layer::Opaque);
+    wall.model = Mat4::from_rotation_translation(Quat::from_rotation_z(0.31), Vec3::NEG_Z * 3.);
+    f.draws.push(wall);
+    // AgX maps this to roughly 29 sRGB codes before FXAA.
+    r.set_texture(TextureId::ATLAS, 16, 16, &[40, 40, 40, 255].repeat(256))?;
+    let raw = capture(&mut r, &f)?;
+    let flat = pixel(&raw, 160, 90);
+    assert!((10..50).contains(&flat[0]), "{flat:?}");
+    f.settings.fxaa = true;
+    let smooth = capture(&mut r, &f)?;
+    assert!(changed_pixels(&raw, &smooth) > 50);
+    for y in 75..105 {
+        for x in 145..175 {
+            assert_eq!(pixel(&smooth, x, y), flat);
+        }
     }
     Ok(())
 }

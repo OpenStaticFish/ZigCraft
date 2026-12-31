@@ -21,6 +21,24 @@ vec4 atlasPoint(sampler2D image, AtlasUV uv) {
     return texelFetch(image, clamp(p, ivec2(0), size - 1), 0);
 }
 
+// Repeat the bilinear footprint, not just its center. Interior samples can
+// use the hardware filter. At a seam wrap indices within this power-of-two
+// tile; the last and first texels are neighbours at every level.
+vec4 atlasLevel(sampler2D image, vec2 tile, vec2 local, int level, int size) {
+    vec2 p = local * float(size) - 0.5;
+    if (all(greaterThanEqual(p, vec2(0.0))) && all(lessThanEqual(p, vec2(size - 1))))
+        return textureLod(image, (tile + local) / 16.0, float(level));
+    ivec2 origin = ivec2(tile) * size;
+    ivec2 lo = ivec2(floor(p)) & (size - 1);
+    ivec2 hi = (lo + 1) & (size - 1);
+    vec2 t = fract(p);
+    vec4 a = mix(texelFetch(image, origin + lo, level),
+                 texelFetch(image, origin + ivec2(hi.x, lo.y), level), t.x);
+    vec4 b = mix(texelFetch(image, origin + ivec2(lo.x, hi.y), level),
+                 texelFetch(image, origin + hi, level), t.x);
+    return mix(a, b, t.y);
+}
+
 vec4 atlasSample(sampler2D image, AtlasUV uv, float tapLimit) {
     float tileSize = float(textureSize(image, 0).x) / 16.0;
     float span = max(length(uv.dx), length(uv.dy));
@@ -40,21 +58,18 @@ vec4 atlasSample(sampler2D image, AtlasUV uv, float tapLimit) {
     // jump to new positions as the count crosses an integer.
     float count = clamp(footprint / width, 1.0, tapLimit);
     int taps = int(ceil(count));
-    // Keep each level's sample position continuous through integer LODs.
-    // A shared inset would move the finer sample as soon as ceil(lod) changes.
-    float lower = floor(lod);
-    float inset = 0.5 * exp2(lower) / tileSize;
+    int lower = int(lod);
+    int size = int(tileSize) >> lower;
+    if (size == 1)
+        return texelFetch(image, ivec2(uv.tile), lower);
     vec4 sum = vec4(0.0);
     for (int i = 0; i < taps; ++i) {
         float weight = min(1.0, count - float(i));
         float offset = (float(i) + 0.5 * weight) / count - 0.5;
         vec2 local = fract(uv.local + axis * offset);
-        vec2 fine = clamp(local, inset, 1.0 - inset);
-        vec4 tap = textureLod(image, (uv.tile + fine) / 16.0, lower);
-        if (lod > lower) {
-            vec2 coarse = clamp(local, 2.0 * inset, 1.0 - 2.0 * inset);
-            tap = mix(tap, textureLod(image, (uv.tile + coarse) / 16.0, lower + 1.0), fract(lod));
-        }
+        vec4 tap = atlasLevel(image, uv.tile, local, lower, size);
+        if (fract(lod) > 0.0)
+            tap = mix(tap, atlasLevel(image, uv.tile, local, lower + 1, size / 2), fract(lod));
         sum += tap * weight;
     }
     vec4 filtered = sum / count;

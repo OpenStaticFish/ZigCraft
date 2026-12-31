@@ -166,8 +166,9 @@ void main() {
 
     AtlasUV uv = atlasUV(vTileID, vTexCoord + vec2(time * 0.025, time * 0.012));
     AtlasUV uv2 = atlasUV(vTileID, vTexCoord * 0.5 + vec2(-time * 0.018, time * 0.020));
-    vec3 texA = atlasColor(uTexture, uv, global.render_flags.x);
-    vec3 texB = atlasColor(uTexture, uv2, global.render_flags.x);
+    // Fluids compute their own opacity and bind the straight RGB atlas.
+    vec3 texA = atlasSample(uTexture, uv, global.render_flags.x).rgb;
+    vec3 texB = atlasSample(uTexture, uv2, global.render_flags.x).rgb;
     vec3 water_tex = mix(texA, texB, 0.35);
 
     vec3 depth_color = mix(WATER_SHALLOW, mix(WATER_MID, WATER_DEEP, depth_factor), depth_factor);

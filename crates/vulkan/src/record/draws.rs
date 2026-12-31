@@ -49,8 +49,10 @@ impl Recording<'_> {
             && matches!(program, Program::Geometry | Program::Shadow)
         {
             self.tex(TextureId::WHITE, Sampler::Nearest)
-        } else {
+        } else if program == Program::Water {
             self.tex(TextureId::ATLAS, atlas)
+        } else {
+            self.sampled(self.resources.textures.cutout_atlas(), atlas)
         };
         let instances = B(self.uniforms.instances);
         let globals = B(match program {
@@ -323,10 +325,10 @@ impl Recording<'_> {
         self.begin(&[&t.fixed.output], None, None, true)?;
         let [width, height] = t.key.output;
         let projection = Mat4::orthographic_rh(0., width as f32, height as f32, 0., -1., 1.);
-        let mut push = [0f32; 19];
+        let mut push = [0f32; 18];
         push[..16].copy_from_slice(&projection.to_cols_array());
         let pipeline = self.pipeline(Program::Ui);
-        let mut atlas_batch = None;
+        pipeline.push(self.cmd, &push);
         const {
             assert!(std::mem::size_of::<UiVertex>() == 32);
         }
@@ -365,12 +367,6 @@ impl Recording<'_> {
                 set
             };
             pipeline.bind(self.cmd, set);
-            let atlas = batch.texture == TextureId::ATLAS;
-            if atlas_batch != Some(atlas) {
-                push[18] = f32::from(atlas);
-                pipeline.push(self.cmd, &push);
-                atlas_batch = Some(atlas);
-            }
             let area = vk::Rect2D {
                 offset: vk::Offset2D {
                     x: x as i32,

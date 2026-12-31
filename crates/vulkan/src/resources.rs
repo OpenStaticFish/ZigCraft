@@ -140,6 +140,9 @@ fn stage_atlas(staging: &mut Buffer, data: &[u8]) -> Result<()> {
 const FLAT_NORMAL: TextureId = TextureId(9);
 const NOISE: TextureId = TextureId(10);
 const IDENTITY_LUT: TextureId = TextureId(11);
+// Private companion for alpha-weighted terrain. Fluids and UI must retain
+// the public atlas's straight RGB, even where the source alpha is zero.
+const CUTOUT_ATLAS: TextureId = TextureId(12);
 
 pub struct Textures {
     gpu: Gpu,
@@ -217,6 +220,14 @@ impl Textures {
                 TextureUpdate::Remove(_) => None,
             };
             pending.push((id, texture));
+            if let TextureUpdate::Rgba(TextureId::ATLAS, [w, h], bytes) = *change
+                && bytes.as_chunks::<4>().0.iter().any(|p| p[3] != 255)
+            {
+                pending.push((
+                    CUTOUT_ATLAS,
+                    Some(self.prepare(CUTOUT_ATLAS, w, h, bytes, false)?),
+                ));
+            }
         }
         // No fallible Vulkan operations beyond this point. Failed staging
         // leaves all in-flight descriptors and the old atlas undisturbed.
@@ -253,6 +264,7 @@ impl Textures {
         }
         let tile = match id {
             TextureId::ATLAS
+            | CUTOUT_ATLAS
             | TextureId::NORMAL
             | TextureId::ROUGHNESS
             // Whole-image blits must halve every tile exactly, through
@@ -292,7 +304,7 @@ impl Textures {
         }
         let image = Image::new(&self.gpu, info)?;
         let mut staging = Buffer::new(&self.gpu, data.len() as u64, Usage::TRANSFER_SRC, true)?;
-        if id == TextureId::ATLAS {
+        if id == CUTOUT_ATLAS {
             stage_atlas(&mut staging, data)?;
         } else {
             staging.write(0, data)?;
@@ -304,6 +316,9 @@ impl Textures {
     }
 
     pub fn remove(&mut self, id: TextureId, frame: u64) {
+        if id == TextureId::ATLAS {
+            self.remove(CUTOUT_ATLAS, frame);
+        }
         if let Some(old) = self.textures.remove(&id)
             && old.upload.is_none()
             && frame > self.completed
@@ -361,6 +376,11 @@ impl Textures {
     }
     pub fn noise(&self) -> &Image {
         self.get(NOISE)
+    }
+    pub fn cutout_atlas(&self) -> &Image {
+        self.textures
+            .get(&CUTOUT_ATLAS)
+            .map_or_else(|| self.get(TextureId::ATLAS), |t| &t.image)
     }
 }
 

@@ -43,8 +43,11 @@ void main() {
     vec2 dir;
     dir.x = -((lumaNW + lumaNE) - (lumaSW + lumaSE));
     dir.y =  ((lumaNW + lumaSW) - (lumaNE + lumaSE));
-    float contrast = lumaMax - lumaMin;
-    if (contrast < max(0.03125, lumaMax * 0.125)) {
+    // Gate on approximate perceptual brightness so the absolute floor
+    // doesn't reject visible steps in dark scenes. Blend linear RGB below.
+    float peak = sqrt(lumaMax);
+    float contrast = peak - sqrt(lumaMin);
+    if (contrast < max(0.03125, peak * 0.125)) {
         outColor = vec4(rgbM, 1.0);
         return;
     }
@@ -84,7 +87,7 @@ void main() {
             texelFetch(uColorBuffer, ivec2(hi.x, p.y), 0).rgb +
             texelFetch(uColorBuffer, ivec2(p.x, lo.y), 0).rgb +
             texelFetch(uColorBuffer, ivec2(p.x, hi.y), 0).rgb);
-        float outlier = abs(luminance(axial) - lumaM) / contrast;
+        float outlier = abs(sqrt(luminance(axial)) - sqrt(lumaM)) / contrast;
         result = mix(result, axial, 0.375 * smoothstep(0.5, 1.0, outlier));
     }
     outColor = vec4(result, 1.0);
