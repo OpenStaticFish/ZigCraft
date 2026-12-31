@@ -399,6 +399,9 @@ impl Interface {
             )?;
             None
         } else {
+            if let Some(rml) = self.rml.as_mut() {
+                rml.leave_menu();
+            }
             page
         };
         if self

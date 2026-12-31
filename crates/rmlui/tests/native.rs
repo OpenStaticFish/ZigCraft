@@ -36,6 +36,268 @@ fn create(step: usize, name: &str) -> Page {
 }
 
 #[test]
+fn cancelled_settings_click_replaces_keyboard_focus_on_quit() {
+    let _lock = GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let mut renderer = Renderer::new(Recorder {
+        size: [1280, 720],
+        ..Default::default()
+    });
+    let mut runtime = RmlUi::new(&assets).unwrap();
+    let mut input = InputFrame::default();
+    input.button(ButtonId::Key(0x4000_0052), true);
+    input.button(ButtonId::Key(0x4000_0052), false);
+    input.pointer = [210., 351.].into();
+    input.button(ButtonId::Mouse(1), true);
+    input.pointer = [800., 286.].into();
+    input.button(ButtonId::Mouse(1), false);
+    let mut render = |input: &InputFrame| {
+        runtime
+            .render(&Page::Home, input, None, &mut renderer, &mut Ui::default())
+            .unwrap()
+    };
+    assert!(render(&input).is_empty());
+    input.begin();
+    input.button(ButtonId::Key(13), true);
+    assert_eq!(render(&input), [Action::Settings]);
+    runtime.shutdown(&mut renderer);
+}
+
+#[test]
+fn library_confirm_opens_selected_world_and_selects_other_rows() {
+    let _lock = GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let mut renderer = Renderer::new(Recorder {
+        size: [1280, 720],
+        ..Default::default()
+    });
+    let mut runtime = RmlUi::new(&assets).unwrap();
+    let mut input = InputFrame::default();
+    let mut render = |selected, input: &InputFrame| {
+        let page = Page::Library {
+            worlds: vec![
+                world(),
+                WorldRow {
+                    name: "Second".into(),
+                    ..world()
+                },
+            ],
+            selected: Some(selected),
+            modal: None,
+        };
+        runtime
+            .render(&page, input, None, &mut renderer, &mut Ui::default())
+            .unwrap()
+    };
+    render(0, &input);
+    input.pointer = [240., 295.].into();
+    input.button(ButtonId::Mouse(1), true);
+    input.button(ButtonId::Mouse(1), false);
+    assert_eq!(render(0, &input), [Action::Select(0)]);
+    input.begin();
+    input.button(ButtonId::Key(13), true);
+    input.button(ButtonId::Key(13), false);
+    assert_eq!(render(0, &input), [Action::PlayWorld]);
+    // The client consumes Down and passes the updated selection to RmlUi.
+    input.begin();
+    render(1, &input);
+    input.button(ButtonId::Key(13), true);
+    assert_eq!(render(1, &input), [Action::PlayWorld]);
+    input.begin();
+    input.button(ButtonId::Key(13), false);
+    input.button(ButtonId::Key(9), true);
+    input.button(ButtonId::Key(9), false);
+    input.button(ButtonId::Key(13), true);
+    assert_eq!(render(1, &input), [Action::Select(0)]);
+    input.begin();
+    input.button(ButtonId::Key(13), false);
+    input.button(ButtonId::Mouse(1), true);
+    input.button(ButtonId::Mouse(1), false);
+    input.button(ButtonId::Key(13), true);
+    assert_eq!(render(1, &input), [Action::Select(0), Action::PlayWorld]);
+    runtime.shutdown(&mut renderer);
+}
+
+#[test]
+fn confirm_on_current_terrain_advances_the_wizard() {
+    let _lock = GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let mut renderer = Renderer::new(Recorder {
+        size: [1280, 720],
+        ..Default::default()
+    });
+    let mut runtime = RmlUi::new(&assets).unwrap();
+    let mut input = InputFrame::default();
+    let mut render = |step, input: &InputFrame| {
+        runtime
+            .render(
+                &create(step, "Hill"),
+                input,
+                None,
+                &mut renderer,
+                &mut Ui::default(),
+            )
+            .unwrap()
+    };
+    render(1, &input);
+    input.pointer = [340., 300.].into();
+    input.button(ButtonId::Mouse(1), true);
+    input.button(ButtonId::Mouse(1), false);
+    assert_eq!(render(1, &input), [Action::Select(0)]);
+    input.begin();
+    input.button(ButtonId::Key(13), true);
+    assert_eq!(render(1, &input), [Action::Continue]);
+    input.begin();
+    input.button(ButtonId::Key(13), false);
+    render(2, &input);
+    input.begin();
+    input.button(ButtonId::Key(13), true);
+    assert_eq!(render(2, &input), [Action::Continue]);
+    runtime.shutdown(&mut renderer);
+}
+
+#[test]
+fn tab_stays_in_dialog_and_adjustment_survives_refresh() {
+    let _lock = GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let mut renderer = Renderer::new(Recorder {
+        size: [1280, 720],
+        ..Default::default()
+    });
+    let mut runtime = RmlUi::new(&assets).unwrap();
+    let mut activate = |page: &Page, tabs: usize, reverse: bool| {
+        let mut input = InputFrame::default();
+        if reverse {
+            input.button(ButtonId::Key(0x4000_00e1), true);
+        }
+        for key in std::iter::repeat_n(9, tabs).chain([13]) {
+            input.button(ButtonId::Key(key), true);
+            input.button(ButtonId::Key(key), false);
+        }
+        runtime
+            .render(page, &input, None, &mut renderer, &mut Ui::default())
+            .unwrap()
+    };
+    let dialog = Page::Library {
+        worlds: vec![world()],
+        selected: Some(0),
+        modal: Some(Modal::Delete),
+    };
+    assert_eq!(activate(&dialog, 1, true), [Action::Confirm]);
+    assert_eq!(activate(&dialog, 1, false), [Action::Cancel]);
+    let settings = |value: &str| Page::Settings {
+        tab: 0,
+        rows: vec![Setting {
+            title: "Distance".into(),
+            detail: "Chunks".into(),
+            value: value.into(),
+            toggle: false,
+        }],
+    };
+    assert_eq!(activate(&settings("8"), 8, false), [Action::Adjust(0, 1)]);
+    assert_eq!(activate(&settings("9"), 0, false), [Action::Adjust(0, 1)]);
+    let mut input = InputFrame::default();
+    input.pointer = [1100., 200.].into();
+    input.button(ButtonId::Mouse(1), true);
+    input.button(ButtonId::Mouse(1), false);
+    for key in [9, 13] {
+        input.button(ButtonId::Key(key), true);
+        input.button(ButtonId::Key(key), false);
+    }
+    let actions = runtime
+        .render(
+            &settings("9"),
+            &input,
+            None,
+            &mut renderer,
+            &mut Ui::default(),
+        )
+        .unwrap();
+    assert_eq!(actions, [Action::Tab(5)]);
+    runtime.shutdown(&mut renderer);
+}
+
+#[test]
+fn invalid_names_show_feedback_without_losing_text_focus() {
+    let _lock = GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let mut renderer = Renderer::new(Recorder {
+        size: [1280, 720],
+        ..Default::default()
+    });
+    let mut runtime = RmlUi::new(&assets).unwrap();
+    let mut ui = Ui::default();
+    let warning = zc_renderer::UiVertex::linear_rgba([255, 174, 150, 255]);
+    // The library also has danger buttons behind the rename dialog.
+    let warning_vertices = |ui: &Ui| ui.vertices.iter().filter(|v| v.color == warning).count();
+    for rename in [false, true] {
+        let page = |name: &str| {
+            if rename {
+                Page::Library {
+                    worlds: vec![world()],
+                    selected: Some(0),
+                    modal: Some(Modal::Rename(name.into())),
+                }
+            } else {
+                create(0, name)
+            }
+        };
+        let mut input = InputFrame::default();
+        ui.clear();
+        runtime
+            .render(&page(""), &input, None, &mut renderer, &mut ui)
+            .unwrap();
+        let invalid = warning_vertices(&ui);
+        input.push(InputEvent::Text("Oak".into()));
+        let actions = runtime
+            .render(&page(""), &input, None, &mut renderer, &mut ui)
+            .unwrap();
+        assert_eq!(
+            actions,
+            [if rename {
+                Action::RenameText("Oak".into())
+            } else {
+                Action::Name("Oak".into())
+            }]
+        );
+        ui.clear();
+        input.begin();
+        runtime
+            .render(&page("Oak"), &input, None, &mut renderer, &mut ui)
+            .unwrap();
+        assert!(invalid > warning_vertices(&ui), "rename: {rename}");
+    }
+    runtime.shutdown(&mut renderer);
+}
+
+#[test]
+fn home_tab_uses_shift_at_keydown() {
+    let _lock = GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let mut renderer = Renderer::new(Recorder {
+        size: [1280, 720],
+        ..Default::default()
+    });
+    for (reverse, expected) in [(true, Action::Exit), (false, Action::Settings)] {
+        let mut runtime = RmlUi::new(&assets).unwrap();
+        let mut input = InputFrame::default();
+        let shift = ButtonId::Key(0x4000_00e1);
+        if reverse {
+            input.button(shift, true);
+        }
+        input.button(ButtonId::Key(9), true);
+        input.button(ButtonId::Key(9), false);
+        input.button(shift, !reverse);
+        input.button(ButtonId::Key(13), true);
+        let actions = runtime
+            .render(&Page::Home, &input, None, &mut renderer, &mut Ui::default())
+            .unwrap();
+        assert_eq!(actions, [expected]);
+        runtime.shutdown(&mut renderer);
+    }
+}
+
+#[test]
 fn all_documents_and_native_input_survive_session_restart() {
     let _lock = GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
     let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
@@ -61,11 +323,28 @@ fn all_documents_and_native_input_survive_session_restart() {
         actions
     };
     assert!(render(&Page::Home, &input).is_empty());
-    // Hit the primary World Library button using framebuffer coordinates.
-    input.pointer = [960., 286.].into();
+    // Hit Play using framebuffer coordinates.
+    input.pointer = [210., 286.].into();
     input.button(ButtonId::Mouse(1), true);
     input.button(ButtonId::Mouse(1), false);
     assert_eq!(render(&Page::Home, &input), [Action::Play]);
+    input.begin();
+    for key in [9, 13] {
+        input.button(ButtonId::Key(key), true);
+        input.button(ButtonId::Key(key), false);
+    }
+    assert_eq!(render(&Page::Home, &input), [Action::Settings]);
+    input.begin();
+    render(
+        &Page::Settings {
+            tab: 0,
+            rows: vec![],
+        },
+        &input,
+    );
+    input.button(ButtonId::Key(13), true);
+    input.button(ButtonId::Key(13), false);
+    assert_eq!(render(&Page::Home, &input), [Action::Settings]);
     input.begin();
     assert!(render(&create(0, ""), &input).is_empty());
     input.push(InputEvent::Text("Brick".into()));
@@ -139,6 +418,12 @@ fn all_documents_and_native_input_survive_session_restart() {
         };
         assert!(render(&page, &input).is_empty());
     }
+    for key in [9, 9, 13] {
+        input.button(ButtonId::Key(key), true);
+        input.button(ButtonId::Key(key), false);
+    }
+    assert_eq!(render(&Page::Paused, &input), [Action::Settings]);
+    input.begin();
     input.button(ButtonId::Key(27), true);
     assert_eq!(render(&Page::Paused, &input), [Action::Resume]);
     runtime.shutdown(&mut renderer);
@@ -296,7 +581,7 @@ fn scrollable_documents_retain_hit_targets_after_resize() {
     assert_eq!(click([640, 480], &controls, [164., 132.]), [Action::Tab(1)]);
     assert_eq!(click([640, 480], &Page::Home, [166., 178.]), [Action::Play]);
     assert_eq!(
-        click([320, 180], &Page::Home, [49., 119.]),
+        click([320, 180], &Page::Home, [49., 55.]),
         [Action::Settings]
     );
     runtime.shutdown(&mut renderer);
@@ -318,7 +603,7 @@ fn native_scale_changes_keep_hit_testing_in_physical_pixels() {
         runtime
             .render(&Page::Home, &input, None, &mut renderer, &mut ui)
             .unwrap();
-        input.pointer = [880. * scale, 285. * scale].into();
+        input.pointer = [210. * scale, 285. * scale].into();
         input.button(ButtonId::Mouse(1), true);
         input.button(ButtonId::Mouse(1), false);
         let actions = runtime
