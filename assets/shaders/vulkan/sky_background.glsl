@@ -1,5 +1,6 @@
 #include "atmosphere.glsl"
 #include "sky_volume.glsl"
+#include "solar_body.glsl"
 
 vec2 skyHash22(vec2 p) {
     float n = skyHash(p);
@@ -34,13 +35,7 @@ float stars(vec3 dir, float pixelAngle) {
     return mix(sum, 0.0003 * scale, smoothstep(2.0, 3.0, footprint));
 }
 
-// Sole solar body contribution. Replace this return with zero for an
-// external sphere; forward scattering below remains part of the atmosphere.
-vec3 solarBody(float alignment, vec3 radiance) {
-    return smoothstep(0.99910, 0.99978, alignment) * radiance * 2.2;
-}
-
-float starFootprint(vec3 dir) {
+float skyFootprint(vec3 dir) {
     return max(length(dFdx(dir)), length(dFdy(dir)));
 }
 
@@ -50,8 +45,7 @@ vec3 skyBackground(vec3 dir, vec3 horizon, vec4 sky, float height, vec3 sun,
     vec3 finalColor = atmosphere(dir, horizon, sky, height, sun, radiance);
     if (moonIntensity < 0.0) return skyVolume(finalColor, dir);
     float sunDot = clamp(dot(dir, sun), -1.0, 1.0);
-    vec3 sunlight = radiance * clear;
-    finalColor += solarBody(sunDot, sunlight);
+    finalColor += solarBody(dir, sun, radiance * clear, pixelAngle);
 
     float moonDisc = smoothstep(0.99924, 0.99948, -sunDot);
     float moonGlow = pow(max(-sunDot, 0.0), 42.0) * 0.12;
