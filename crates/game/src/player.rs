@@ -11,7 +11,8 @@ const CENTER: Vec3 = Vec3::new(0., 0.9, 0.);
 const SIZE: Vec3 = Vec3::new(0.6, 1.8, 0.6);
 const WALK_SPEED: f32 = 4.317;
 const FLIGHT_SPEED: f32 = 10.;
-const SPRINT_FACTOR: f32 = 1.3;
+const GROUND_SPRINT_FACTOR: f32 = 1.3;
+const FLIGHT_SPRINT_FACTOR: f32 = 5.;
 
 #[derive(Clone, Debug)]
 pub struct Player {
@@ -105,25 +106,23 @@ impl Player {
         let (sy, cy) = self.yaw.sin_cos();
         let movement = controls.movement.clamp_length_max(1.);
         let direction = Vec3::new(cy, 0., sy) * movement.y + Vec3::new(-sy, 0., cy) * movement.x;
-        let speed = if self.flying {
-            FLIGHT_SPEED
-        } else {
-            WALK_SPEED
-        };
-        let horizontal = direction
-            * if controls.sprint && !controls.crouch {
-                speed * SPRINT_FACTOR
-            } else {
-                speed
-            };
         if self.flying {
-            self.velocity = horizontal;
+            self.velocity = direction * FLIGHT_SPEED;
             if controls.jump {
                 self.velocity.y = FLIGHT_SPEED;
             } else if controls.crouch {
                 self.velocity.y = -FLIGHT_SPEED;
             }
+            if controls.sprint {
+                self.velocity *= FLIGHT_SPRINT_FACTOR;
+            }
         } else {
+            let speed = if controls.sprint && !controls.crouch {
+                WALK_SPEED * GROUND_SPRINT_FACTOR
+            } else {
+                WALK_SPEED
+            };
+            let horizontal = direction * speed;
             self.velocity.x = horizontal.x;
             self.velocity.z = horizontal.z;
             self.velocity.y = if self.grounded && controls.jump {
