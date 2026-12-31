@@ -45,18 +45,35 @@ layout(set = 0, binding = 0) uniform GlobalUniforms {
 void main() {
     vec3 dir = normalize(vWorldDir);
     float footprint = skyFootprint(dir);
-    bool split = global.params.z > 0.5 && global.water_top != global.water_bottom
-              && abs(global.horizon_color.w) > 1.0;
-    int mask = split ? 1 << vSample : -1;
-    if (split) {
-        vec4 exits = waterExitDepths(uWaterExit, vSample, int(abs(global.horizon_color.w)));
-        if (exits == vec4(0.0)) {
-            if (vSample % 4 != 0) discard;
-            mask = 15 << vSample;
+    mat3 grid = waterRayGrid(vWorldDir - global.sky_ray_offset.xyz);
+    float weight = 0.0;
+    int mask = -1;
+    if (global.params.z > 0.5 && global.water_top != global.water_bottom && global.fog_color.w > 0.0) {
+        int samples = int(abs(global.cam_pos.w));
+        bool submerged = waterFullEntry(grid);
+        vec4 exits = waterExitDepths(uWaterExit, vSample, samples);
+        weight = horizonWater(waterRayAt(grid, vSample), exits[vSample % 4], submerged);
+        if (samples > 1) {
+            mask = 1 << vSample;
+            // All exits before the horizon transition see the same sky.
+            // Share only identical weights, never a coverage average.
+            if (submerged) {
+                int first = vSample - vSample % 4;
+                for (int i = 0; i < min(4, samples); ++i) {
+                    int slot = first + i;
+                    if (slot == vSample) continue;
+                    if (horizonExitWeight(waterRayAt(grid, slot), exits[i]) == weight) {
+                        if (slot < vSample) discard;
+                        mask |= 1 << slot;
+                    }
+                }
+            }
         }
+    } else if (vSample != 0) {
+        discard;
     }
     gl_SampleMask[0] = mask;
     FragColor = vec4(skyBackground(dir, pc.horizon_color.rgb, pc.sky_color,
         pc.time.z, normalize(pc.sun_dir.xyz), global.sun_color.rgb * pc.params.z,
-        pc.params.w, footprint, vSample), 1.0);
+        pc.params.w, footprint, weight), 1.0);
 }

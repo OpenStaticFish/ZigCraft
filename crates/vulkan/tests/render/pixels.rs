@@ -1399,8 +1399,8 @@ fn water_msaa_sloped_receiver_matches_a_geometrically_clipped_exit() -> Result<(
 #[ignore = "requires Vulkan and validation layers"]
 fn water_msaa_hidden_exits_do_not_tint_visible_samples() -> Result<()> {
     let (mut r, mut f) = fixture()?;
-    if r.backend().sampled_depth_counts() & 4 == 0 {
-        eprintln!("Skipping hidden exits: no 4x sampled depth");
+    if !r.backend().standard_sample_locations() || r.backend().sampled_depth_counts() & 4 == 0 {
+        eprintln!("Skipping hidden exits: no standard 4x sampled depth");
         return Ok(());
     }
     f.settings.msaa_samples = 4;
@@ -1482,10 +1482,84 @@ fn water_msaa_hidden_exits_do_not_tint_visible_samples() -> Result<()> {
 
 #[test]
 #[ignore = "requires Vulkan and validation layers"]
+fn water_msaa_clipped_side_hands_each_ray_to_the_bed() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    if !r.backend().standard_sample_locations() || r.backend().sampled_depth_counts() & 4 == 0 {
+        eprintln!("Skipping clipped side: no standard 4x sampled depth");
+        return Ok(());
+    }
+    f.settings.msaa_samples = 4;
+    f.settings.clouds = false;
+    f.settings.reflections = false;
+    f.camera.forward = Vec3::NEG_Y;
+    f.camera.up = Vec3::NEG_Z;
+    f.camera_water[1] = [-4., 0.];
+    let mut plane = quad();
+    for v in &mut plane {
+        let [x, y, _] = v.pos;
+        v.pos = [x * 4., 0., -y * 4.];
+        v.normal = 0x7fff0000;
+    }
+    let mesh = r.upload_mesh(&plane)?;
+    let mut bed = Draw::new(mesh, Vec3::NEG_Y * 4., Layer::Opaque);
+    bed.tint = Vec3::new(1., 0.1, 0.05);
+    f.draws = vec![Draw::new(mesh, Vec3::ZERO, Layer::Water), bed];
+    // Top is clipped. Sweep the X=0 side across the near plane. The four
+    // standard sample X positions are 1/8, 3/8, 5/8 and 7/8 of a pixel.
+    let pitch = f.camera.near * (0.5 * f.camera.fov_y).tan() / 90.;
+    let mut red = Vec::new();
+    for offset in [0.05, 0.30, 0.55, 0.85, 1.25, 1.9] {
+        f.camera.position = Vec3::new(-pitch * offset, 0.01, 0.5);
+        let clipped = center(&mut r, &f)?;
+        red.push(clipped[0]);
+        // An unrelated water face behind the bed turns the exit pass on.
+        // Near-plane coverage must be identical with or without that pass.
+        f.draws
+            .push(Draw::new(mesh, Vec3::NEG_Y * 5., Layer::Water));
+        assert_eq!(center(&mut r, &f)?, clipped);
+        f.draws.pop();
+        assert_eq!(r.backend().effective_samples(), Some(4));
+        assert!(!r.backend().water_exit_fallback());
+    }
+    assert!(red.windows(2).all(|pair| pair[0] < pair[1]), "{red:?}");
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn water_contact_stops_at_submerged_entity_before_fixed_bed() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    if !r.backend().supports_read_only_contacts() {
+        eprintln!("Skipping final scene contact: no STORE_OP_NONE");
+        return Ok(());
+    }
+    f.settings.reflections = false;
+    f.settings.clouds = false;
+    f.settings.geometry_prepass = true;
+    let mesh = r.upload_mesh(&quad())?;
+    let mut bed = Draw::new(mesh, Vec3::NEG_Z * 12., Layer::Opaque);
+    bed.tint = Vec3::ZERO;
+    let mut near = Draw::new(mesh, Vec3::NEG_Z * 3., Layer::Opaque);
+    near.tint = Vec3::ZERO;
+    f.draws = vec![Draw::new(mesh, Vec3::NEG_Z * 2., Layer::Water), bed];
+    let deep = center(&mut r, &f)?;
+    f.draws.push(near);
+    let shallow = center(&mut r, &f)?;
+    assert_ne!(deep, shallow);
+    f.draws[2].layer = Layer::Entity;
+    assert_eq!(center(&mut r, &f)?, shallow);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
 fn water_msaa_bank_contact_tracks_samples_instead_of_pixel_center() -> Result<()> {
     let (mut r, mut f) = fixture()?;
-    if r.backend().sampled_depth_counts() & 4 == 0 {
-        eprintln!("Skipping bank contact: no 4x sampled depth");
+    if !r.backend().supports_read_only_contacts()
+        || !r.backend().standard_sample_locations()
+        || r.backend().sampled_depth_counts() & 4 == 0
+    {
+        eprintln!("Skipping bank contact: no STORE_OP_NONE or standard 4x sampled depth");
         return Ok(());
     }
     f.settings.msaa_samples = 4;

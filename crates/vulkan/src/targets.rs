@@ -95,7 +95,9 @@ impl Key {
             samples,
             depth: if s.clouds {
                 SceneDepth::Clouds
-            } else if s.water && samples != Samples::TYPE_1 {
+            } else if s.water
+                && (samples != Samples::TYPE_1 || (gpu.store_none && s.water_uses_depth()))
+            {
                 SceneDepth::Water
             } else {
                 SceneDepth::Attachment
@@ -210,6 +212,7 @@ pub struct Targets {
     pub key: Key,
     pub fixed: Rc<FixedTargets>,
     pub depth: Image,
+    pub sampled_depth: bool,
     pub msaa: Option<Image>,
     pub hdr: Image,
     pub normals: Image,
@@ -420,19 +423,21 @@ impl Targets {
         let ao = target(single(key.ssao), AO)?;
         let blur = target(single(key.ssao), AO)?;
         let taa = [target(single(key.taa), HDR)?, target(single(key.taa), HDR)?];
-        let (depth, water_exit_failed) = Self::scene_depth(gpu, key, water_depth_budget)?;
+        let (depth, depth_failed) = Self::scene_depth(gpu, key, water_depth_budget)?;
         Ok(Self {
             framebuffers: compat::Framebuffers::new(gpu),
             key,
             fixed,
             depth,
+            sampled_depth: key.depth != SceneDepth::Attachment && !depth_failed,
             msaa,
             hdr,
             normals,
             velocity,
             geometry_depth,
             water_exit: None,
-            water_exit_failed,
+            // Only MSAA borrows scene depth to render outward crossings.
+            water_exit_failed: depth_failed && key.samples != Samples::TYPE_1,
             clouds: None,
             cloud_allocation_failed: [false; 2],
             ao,

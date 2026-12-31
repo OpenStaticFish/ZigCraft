@@ -64,6 +64,7 @@ float lavaDepth() {
 
 void main() {
     vec2 receiverSlope = waterReceiverSlope();
+    mat3 grid = waterRayGrid(vFragPosWorld * gl_FragCoord.w);
     float time = global.render_flags.y;
 
     vec3 base_normal = normalize(vNormal);
@@ -77,12 +78,15 @@ void main() {
     bool exiting = dot(vNormal, V) < 0.0;
     float eye_distance = length(vFragPosWorld);
     bool lava = vLava != 0u;
-    // Each entering sample blends against its own destination. The underside
-    // and lava have no exit lookup and need only the first instance.
+    // Only share the underside when all near-plane rays are submerged
+    // or all four local columns are empty.
     gl_SampleMask[0] = vSample == 0 ? -1 : 0;
     float bank_distance = 0.0;
     float water_depth = lava ? lavaDepth()
         : waterThickness(exiting, eye_distance, receiverSlope, bank_distance);
+    float slot_z = waterReceiverDepth(-vViewDepth, receiverSlope, vSample);
+    if (!lava && abs(global.cam_pos.w) > 1.0 && global.water_top != global.water_bottom
+        && (!exiting || !waterFullEntry(grid))) gl_SampleMask[0] = 1 << vSample;
 
     // Use vertical depth for waves, but full ray distance for transmission.
     vec3 water_tex;
@@ -144,10 +148,10 @@ void main() {
     } else if (exiting) {
         // A visible entry already absorbs the full span to this exit. Only
         // take over as that entry clips, or when the ray starts submerged.
-        alpha *= waterEntryWeight(vFragPosWorld, -vViewDepth, false)
+        alpha *= waterEntryWeight(waterRayAt(grid, vSample), slot_z, false)
                * smoothstep(0.0, 0.45, eye_distance);
-    } else if (-vViewDepth < 2.0 * global.water_projection.x) {
-        alpha *= 1.0 - waterEntryWeight(vFragPosWorld, -vViewDepth, true);
+    } else if (slot_z < 2.0 * global.water_projection.x) {
+        alpha *= 1.0 - waterEntryWeight(waterRayAt(grid, vSample), slot_z, true);
     }
     // The destination already contains sky, faded terrain and rear clouds.
     if (global.params.z > 0.5) alpha *= 1.0 - streamEdge(vFragPosWorld.xz, global.fog_color.w);

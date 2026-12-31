@@ -266,6 +266,7 @@ pub struct Device {
     pub memory_budget: bool,
     pub anisotropy: bool,
     pub sample_shading: bool,
+    pub store_none: bool,
     pub sampled_depth_counts: vk::SampleCountFlags,
     pub cloud_samples: u8,
     pub robust: bool,
@@ -353,6 +354,16 @@ impl Device {
                 robust = opt.robust_buffer_access2 != 0;
             }
             let mut extensions = Vec::new();
+            // STORE_OP_NONE is core in 1.3. Older render passes can use
+            // the same operation through the device extension.
+            let store_none = if version >= vk::API_VERSION_1_3 {
+                true
+            } else if supports(ext::load_store_op_none::NAME) {
+                extensions.push(ext::load_store_op_none::NAME.as_ptr());
+                true
+            } else {
+                false
+            };
             let memory_budget = profiling && features2 && supports(ext::memory_budget::NAME);
             if memory_budget {
                 extensions.push(ext::memory_budget::NAME.as_ptr());
@@ -468,7 +479,7 @@ impl Device {
                 diagnostics::Diagnostics::new(&host.instance, &raw, device_fault, validation);
             tracing::info!(device = %caps.device, api_major = vk::api_version_major(version),
                 api_minor = vk::api_version_minor(version), dynamic_rendering = modern, robust,
-                device_fault, validation, "Vulkan initialized");
+                device_fault, validation, store_none, "Vulkan initialized");
             Ok(Rc::new(Self {
                 host,
                 raw,
@@ -483,6 +494,7 @@ impl Device {
                 memory_budget,
                 anisotropy,
                 sample_shading,
+                store_none,
                 sampled_depth_counts,
                 cloud_samples: cloud_samples.as_raw() as u8,
                 robust,

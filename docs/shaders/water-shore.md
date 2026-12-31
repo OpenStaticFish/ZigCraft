@@ -42,8 +42,8 @@ timeout 180s "${CARGO_TARGET_DIR:-target}/release/craftination" \
 ## How depth is used
 
 Opaque geometry and water use the same render extent, jitter and Vulkan
-Y inversion. At 1× fetch the prepass depth at the fragment pixel, independent
-of reflection UVs. With MSAA read the corresponding opaque scene sample.
+Y inversion. At 1× and with MSAA, read the corresponding scene depth
+sample after opaque geometry and entities, independent of reflection UVs.
 Reconstruct forward distance from reverse Z and convert the interval to
 distance along the ray. A clear sample means open water.
 The reference path, disabled prepass and invalid hits use a moderate tint
@@ -93,42 +93,53 @@ stays zero. A near exit on one side of a pixel cannot override a farther
 exit behind a wall on the other side.
 
 Terrain and entering water compare each covered exit against the receiver
-at that sample. Reciprocal clip W varies linearly across a triangle, so
-its screen derivatives give the depth at Vulkan's standard 2×, 4×, 8×
-and 16× locations. Device-specific layouts and counts above 16× use
-pixel-center receiver depth. Opaque contact coverage still comes from the
-actual sample on those devices.
+at that sample. Reciprocal clip W and camera-relative position divided by
+clip W vary linearly across a triangle. Their screen derivatives give both
+the receiver depth and the ray through the near plane at Vulkan's standard
+2×, 4×, 8× and 16× locations. A clipped side can cross a pixel even when
+no water geometry remains in view. The scene sample grid stays available
+independently of the exit image. Device-specific layouts and counts above
+16× use a pixel-center ray and receiver depth.
 
-With MSAA and the prepass enabled, the renderer switches scene depth to
-read-only after opaque geometry and entities. Water samples that attachment
-while depth testing against it. This reuses the cloud pass break if present
-and requires no extra image. A thin bank covering just the pixel center
-cannot cause foam on samples looking past it. The hand returns depth to
-writable before clearing it. Lava still uses the single-sample prepass.
+With the prepass enabled, the renderer switches scene depth to read-only
+after opaque geometry and entities. Water samples that attachment while
+depth testing against it. This reuses the cloud pass break if present and
+requires no extra image. A thin bank covering just the pixel center cannot
+cause foam on samples looking past it. The read-only segment uses
+`VK_ATTACHMENT_STORE_OP_NONE` to prevent a store racing the shader reads.
+The hand returns depth to writable and clears it without loading. Lava
+still uses the single-sample prepass.
+
+Vulkan 1.3 provides the store operation directly. Older devices can enable
+`VK_EXT_load_store_op_none`. Without either, or on failure to allocate
+sampled scene depth, only 1× scenes without entities can safely use
+prepass contacts. Other scenes use moderate absorption without foam.
 
 Near water, terrain draws mixed pixels with complementary sample masks.
-Before the stream fade, at most two groups need shading: wet and dry.
+Only samples with the same entry and horizon weights share a result.
+When the entire near-plane pixel lies inside all four columns' common
+vertical range and within their footprint, every sample starts wet.
+Before the stream fade, this case needs at most two groups: wet and dry.
 During the fade, two dry samples can still see different amounts of the
-submerged horizon. Only samples with the same wet/dry classification and
-horizon weight share a result. The lowest sample index in each group owns
-that draw, regardless of the order of opaque draws. For example, a bank
+submerged horizon. Grouping is independent of opaque draw order. A bank
 can hide two samples of a four-sample wall. Neither hidden exit changes
 the other two samples. Only the final scene resolve combines their color
 with the bank.
 
 The sky and entering surfaces use masked instances so hidden exits cannot
-affect the visible samples' tint or foam. Sky and surfaces without opaque
-depth can share one result for up to four samples without exits. With
-opaque depth, entering surfaces always evaluate each sample separately.
-Only the first instance contributes to underside and lava color. This
+affect the visible samples' tint or foam. Fully immersed sky samples
+with matching horizon weights can share one result. With opaque depth,
+entering surfaces always evaluate each sample separately. The underside
+also splits when the near plane can straddle the waterline. This
 works without sample-rate shading. One 32-bit output mask
 covers every game setting. The backend-only 64× mode retains scene MSAA
 but falls back to local water shading.
 
 When only water requests sampled scene depth, an unsupported or failed
 allocation falls back to attachment-only depth at the same MSAA count.
-The renderer remembers that exits are unavailable for that generation,
-even if the first frame had no water. Disabling clouds retires their
+With MSAA the renderer remembers that exits are unavailable for that
+generation, even if the first frame had no water. The separate 1× exit
+image remains usable. Disabling clouds retires their
 accumulators even when the water pass still needs sampled depth.
 
 The backend allocates the exit image on first use. On allocation failure due to
@@ -137,8 +148,8 @@ If the image still cannot be allocated or the device cannot sample the
 chosen depth format at that sample count, the backend skips the pass, binds
 a dummy texture and disables exit sampling until the scene targets change.
 Local near-plane shading still works, but a visible exit can no longer
-shorten the path to a distant wall. At 1× the prepass still supplies bank
-depth. MSAA uses moderate absorption without contact foam on fallback.
+shorten the path to a distant wall. At 1× scene depth can still supply
+bank contacts. MSAA uses moderate absorption without foam on fallback.
 
 At the streaming limit, submerged rays can miss both the bed and the
 underside. The fading bed and the background use the same deep-water
@@ -177,10 +188,15 @@ planar reflection pass. Times are in milliseconds.
 
 | View | Whole frame | Water | WaterExit | Peak local MiB |
 | --- | ---: | ---: | ---: | ---: |
-| Above, Default | 9.470 → 10.786 | 0.338 → 1.337 | off → 0.055 | 368.04 → 400.07 |
-| Above, Low | 2.823 → 2.906 | 0.277 → 0.299 | off → 0.007 | 110.40 → 119.03 |
-| Immersed, Default | 13.849 → 17.428 | 0.184 → 0.576 | 0.017 → 0.128 | 541.59 → 565.00 |
-| Immersed, Low | 2.027 → 2.223 | 0.192 → 0.233 | 0.008 → 0.008 | 119.03 |
+| Above, Default | 9.470 → 10.808 | 0.338 → 1.424 | off → 0.055 | 368.04 → 400.07 |
+| Above, Low | 2.823 → 2.917 | 0.277 → 0.314 | off → 0.007 | 110.40 → 119.03 |
+| Immersed, Default | 13.849 → 16.354 | 0.184 → 0.642 | 0.017 → 0.129 | 541.59 → 565.00 |
+| Immersed, Low | 2.027 → 1.958 | 0.192 → 0.248 | 0.008 → 0.008 | 119.03 |
+
+On the same immersed route the original `e867e312` release and assets
+measured 12.943 ms / 532.96 MiB on Default and 2.591 ms / 117.42 MiB
+on Low. The combined changes increased Default frame time by 26.4%
+and reduced Low frame time by 24.4%.
 
 The Default frame includes the cost of masked water instances. When
 immersed with fog it also includes four terrain draws and masked sky

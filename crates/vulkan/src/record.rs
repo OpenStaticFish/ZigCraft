@@ -64,12 +64,16 @@ struct Recording<'a> {
     terrain_set: Option<vk::DescriptorSet>,
 }
 
-fn water_program(commands: &Commands<'_>, key: Key) -> Program {
-    // WaterExit is omitted when sampled depth or the sample mask is unavailable.
-    if key.samples != vk::SampleCountFlags::TYPE_1
+fn sample_scene_depth(gpu: &Gpu, commands: &Commands<'_>, targets: &Targets) -> bool {
+    gpu.store_none
+        && targets.sampled_depth
         && commands.frame.settings.water_uses_depth()
-        && commands.passes.contains(&Pass::WaterExit)
-    {
+        && commands.passes.contains(&Pass::Water)
+        && (targets.msaa.is_none() || commands.passes.contains(&Pass::WaterExit))
+}
+
+fn water_program(gpu: &Gpu, commands: &Commands<'_>, targets: &Targets) -> Program {
+    if targets.msaa.is_some() && sample_scene_depth(gpu, commands, targets) {
         Program::WaterMs
     } else {
         Program::Water
@@ -80,9 +84,10 @@ pub(super) fn prepare(
     gpu: &Gpu,
     pipelines: &mut Pipelines,
     commands: &Commands<'_>,
-    key: Key,
+    targets: &Targets,
 ) -> Result<()> {
     use Program::*;
+    let key = targets.key;
     for &p in commands.passes {
         let programs: &[Program] = match p {
             Pass::Culling => &[Cull],
@@ -105,7 +110,7 @@ pub(super) fn prepare(
             Pass::Entity => &[Terrain],
             Pass::Opaque if commands.frame.settings.wireframe && gpu.caps.wireframe => &[Wireframe],
             Pass::Opaque => &[Terrain],
-            Pass::Water => &[water_program(commands, key)],
+            Pass::Water => &[water_program(gpu, commands, targets)],
             Pass::Outline => &[Outline],
             Pass::Hand => &[Hand],
             Pass::Taa => &[Taa],
@@ -184,13 +189,17 @@ pub(super) fn record(
     let cmd = slot.cmd;
     let gpu = slot.gpu.clone();
     let mut scene = commands.scene;
+    // A clipped surface can leave a wet near plane without an exit pass.
+    // Keep the scene sample grid separate from exit texture availability.
+    let samples = resources.targets.key.samples.as_raw();
+    let count = if samples <= 32 { samples as f32 } else { 1. };
+    scene.cam_pos[3] = if gpu.limits.standard_sample_locations != 0 {
+        count
+    } else {
+        -count
+    };
     scene.horizon_color[3] = if commands.passes.contains(&Pass::WaterExit) {
-        let count = resources.targets.key.samples.as_raw() as f32;
-        if gpu.limits.standard_sample_locations != 0 {
-            count
-        } else {
-            -count
-        }
+        scene.cam_pos[3]
     } else {
         0.
     };
@@ -288,11 +297,12 @@ impl Recording<'_> {
         };
         let mut scene_active = false;
         let mut resume_scene = false;
-        let water = water_program(self.commands, self.resources.targets.key);
+        let water = water_program(&self.gpu, self.commands, self.resources.targets);
+        let sample_depth = sample_scene_depth(&self.gpu, self.commands, self.resources.targets);
         // Opaque and entity draws write depth. The water and cloud composites
         // and outline only read it. Hand clears it and needs write access again.
         let read_only = |pass: Pass| {
-            water == Program::WaterMs
+            sample_depth
                 && matches!(
                     pass,
                     Pass::CloudBehindWater | Pass::Water | Pass::Cloud | Pass::Outline
@@ -415,10 +425,11 @@ impl Recording<'_> {
         let clear_alpha = if accumulating || reflection { 0. } else { 1. };
         // Store disposable scene attachments across cloud and depth layout
         // changes, including color across the hand's return to writable depth.
+        let sample_depth = sample_scene_depth(&self.gpu, self.commands, self.resources.targets);
         let preserve_scene = depth
             .is_some_and(|(d, _)| d.view == self.resources.targets.depth.view)
-            && (self.commands.passes.contains(&Pass::CloudLayer)
-                || water_program(self.commands, self.resources.targets.key) == Program::WaterMs);
+            && (self.commands.passes.contains(&Pass::CloudLayer) || sample_depth);
+        let load_depth = preserve_scene && load && (read_only || !sample_depth);
         let store_scene =
             preserve_scene && (!load || (read_only && self.commands.passes.contains(&Pass::Hand)));
         for (&image, attachment) in colors.iter().zip(&mut bindings) {
@@ -472,12 +483,17 @@ impl Recording<'_> {
                 vk::RenderingAttachmentInfo::default()
                     .image_view(view)
                     .image_layout(layout)
-                    .load_op(if preserve_scene && load {
+                    .load_op(if load_depth {
                         vk::AttachmentLoadOp::LOAD
                     } else {
                         vk::AttachmentLoadOp::CLEAR
                     })
-                    .store_op(if preserve_scene && !load {
+                    // Even DONT_CARE can write and race the fragment fetch.
+                    // The only subsequent depth user is the hand, which clears.
+                    .store_op(if read_only {
+                        debug_assert!(self.gpu.store_none);
+                        vk::AttachmentStoreOp::NONE
+                    } else if preserve_scene && !load {
                         vk::AttachmentStoreOp::STORE
                     } else {
                         image.store_op

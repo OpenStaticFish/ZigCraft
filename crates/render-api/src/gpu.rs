@@ -21,6 +21,8 @@ pub type Matrix = [[f32; 4]; 4];
 pub struct Globals {
     pub view_proj: Matrix,
     pub view_proj_prev: Matrix,
+    /// Eye XYZ. Vulkan sets W to the water ray sample count (negative for
+    /// nonstandard positions), even when the water surface is fully clipped.
     pub cam_pos: [f32; 4],
     pub sun_dir: [f32; 4],
     pub sun_color: [f32; 4],

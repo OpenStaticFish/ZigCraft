@@ -118,30 +118,24 @@ impl Recording<'_> {
                     self.sampled(&t.geometry_depth, Sampler::Nearest)
                 };
                 let reflection = self.sampled(&t.fixed.reflection, Sampler::Linear);
-                if program == Program::WaterMs {
-                    let depth = t
-                        .depth
-                        .descriptor(self.resources.samplers.get(Sampler::Nearest))
-                        .image_layout(Layout::DEPTH_STENCIL_READ_ONLY_OPTIMAL);
-                    set(&[
-                        globals,
-                        diffuse,
-                        instances,
-                        reflection,
-                        prepass,
-                        water_exit(),
-                        Binding::Image(depth),
-                    ])
+                let contact = if sample_scene_depth(&self.gpu, self.commands, t) {
+                    Binding::Image(
+                        t.depth
+                            .descriptor(self.resources.samplers.get(Sampler::Nearest))
+                            .image_layout(Layout::DEPTH_STENCIL_READ_ONLY_OPTIMAL),
+                    )
                 } else {
-                    set(&[
-                        globals,
-                        diffuse,
-                        instances,
-                        reflection,
-                        prepass,
-                        water_exit(),
-                    ])
-                }
+                    prepass
+                };
+                set(&[
+                    globals,
+                    diffuse,
+                    instances,
+                    reflection,
+                    prepass,
+                    water_exit(),
+                    contact,
+                ])
             }
             _ => {
                 let [r, g, b] = t.fixed.radiance[self.lpv]
@@ -358,10 +352,12 @@ impl Recording<'_> {
     // Only entering surfaces need the exit grid when the near plane is dry.
     fn water_samples(&self, near_only: bool) -> u32 {
         let scene = &self.commands.scene;
-        if self.commands.passes.contains(&Pass::WaterExit)
-            && (!near_only || scene.water_top != scene.water_bottom)
+        let count = self.resources.targets.key.samples.as_raw();
+        if count <= 32
+            && (scene.water_top != scene.water_bottom
+                || (!near_only && self.commands.passes.contains(&Pass::WaterExit)))
         {
-            self.resources.targets.key.samples.as_raw()
+            count
         } else {
             1
         }
@@ -375,11 +371,9 @@ impl Recording<'_> {
     ) -> Result<()> {
         let mut draws = 1;
         if matches!(program, Program::Terrain | Program::Wireframe) {
-            // Without stream fade there are only wet and dry groups.
+            // A clipped side can give every slot a different entry weight
+            // even without stream fade.
             draws = self.water_samples(true);
-            if !self.commands.frame.settings.fog {
-                draws = draws.min(2);
-            }
         }
         for index in 0..draws {
             self.draw_masked(program, layer, cascade, index)?;
@@ -450,11 +444,13 @@ impl Recording<'_> {
             push[..16].copy_from_slice(&model.to_cols_array());
             push[16..20].copy_from_slice(&color);
             push[20] = if program == Program::Water {
-                // The prepass still supplies lava at every sample count, but
-                // is only a valid bank contact at 1x, including on fallback.
+                // Without STORE_OP_NONE the prepass is reliable only at
+                // 1x and without entities. Lava always keeps the prepass.
                 f32::from(
                     commands.frame.settings.water_uses_depth()
-                        && self.resources.targets.msaa.is_none(),
+                        && self.resources.targets.msaa.is_none()
+                        && (!commands.passes.contains(&Pass::Entity)
+                            || sample_scene_depth(&self.gpu, commands, self.resources.targets)),
                 )
             } else {
                 sample_index as f32

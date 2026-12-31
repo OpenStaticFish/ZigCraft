@@ -20,7 +20,7 @@ float waterThickness(bool exiting, float eye_distance, vec2 slope, out float ban
     float opaque = texelFetch(uOpaqueSamples, pixel, vSample).r;
     gl_SampleMask[0] = 1 << vSample;
 #else
-    float opaque = contact.use_prepass > 0.5 ? texelFetch(uSceneDepth, pixel, 0).r : -1.0;
+    float opaque = contact.valid > 0.5 ? texelFetch(uOpaqueDepth, pixel, 0).r : -1.0;
 #endif
     if (opaque == 0.0) thickness = open_depth;
     if (opaque > 0.0) {

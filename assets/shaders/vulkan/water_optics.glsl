@@ -28,7 +28,7 @@ vec2 waterSampleOffset(int index) {
         vec2(-5,-2), vec2(2,5), vec2(5,3), vec2(3,-5),
         vec2(-2,6), vec2(0,-7), vec2(-4,-6), vec2(-6,4),
         vec2(-8,0), vec2(7,-4), vec2(6,7), vec2(-7,-8));
-    switch (int(global.horizon_color.w)) {
+    switch (int(global.cam_pos.w)) {
         case 2: return vec2(index == 0 ? 0.25 : -0.25);
         case 4: return x4[index] / 16.0;
         case 8: return x8[index] / 16.0;
@@ -44,13 +44,35 @@ vec2 waterReceiverSlope() {
 }
 
 float waterReceiverDepth(float center_z, vec2 slope, int index) {
-    if (global.horizon_color.w <= 1.0) return center_z;
+    if (global.cam_pos.w <= 1.0) return center_z;
     return 1.0 / max(gl_FragCoord.w + dot(slope, waterSampleOffset(index)), 1e-9);
+}
+
+// Camera-relative position divided by clip W is affine in screen space.
+// Keep the raster jitter, and evaluate derivatives before divergent branches.
+mat3 waterRayGrid(vec3 center) {
+    return mat3(dFdx(center), dFdy(center), center);
+}
+
+vec3 waterRayAt(mat3 grid, int index) {
+    return grid * vec3(waterSampleOffset(index), 1.0);
+}
+
+// The four columns extend at least half a block from the eye in X and Z.
+// When the entire pixel at the near plane is strictly inside their common
+// vertical interval, every sample starts submerged. Avoid four slab tests
+// per sample per draw in the interior of a pool.
+bool waterFullEntry(mat3 grid) {
+    vec3 reach = (abs(grid[2]) + 0.5 * (abs(grid[0]) + abs(grid[1]))) * global.water_projection.x;
+    return max(reach.x, reach.z) < 0.4999
+        && all(lessThan(global.water_bottom, vec4(-reach.y - 0.0001)))
+        && all(greaterThan(global.water_top, vec4(reach.y + 0.0001)));
 }
 
 // Each scene row occupies ceil(samples / 4) rows in the exit image.
 // A single-sample D32 view uses just the first lane.
 vec4 waterExitDepths(sampler2D image, int first, int samples) {
+    if (global.horizon_color.w == 0.0) return vec4(0.0);
     ivec2 pixel = ivec2(gl_FragCoord.xy);
     pixel.y = pixel.y * ((samples + 3) / 4) + first / 4;
     return texelFetch(image, pixel, 0);
@@ -62,7 +84,7 @@ vec4 waterExitDepths(sampler2D image, int first, int samples) {
 float waterEntryWeight(vec3 ray, float view_z, bool surface) {
     if (global.water_top == global.water_bottom) return 0.0;
     float near_z = global.water_projection.x;
-    vec3 step_ray = ray * (near_z / view_z);
+    vec3 step_ray = ray * near_z;
     // Parallel rays on a grid plane belong to its positive cell.
     vec3 inv = mix(vec3(-1.0), vec3(1.0), greaterThanEqual(step_ray, vec3(0.0)))
              / max(abs(step_ray), vec3(1e-9));

@@ -133,6 +133,9 @@ impl Vulkan {
     pub fn supports_sample_shading(&self) -> bool {
         self.gpu.sample_shading
     }
+    pub fn supports_read_only_contacts(&self) -> bool {
+        self.gpu.store_none
+    }
     pub fn standard_sample_locations(&self) -> bool {
         self.gpu.limits.standard_sample_locations != 0
     }
@@ -412,7 +415,7 @@ impl Vulkan {
         } else {
             commands
         };
-        record::prepare(&self.gpu, &mut self.pipelines, commands, key)?;
+        record::prepare(&self.gpu, &mut self.pipelines, commands, t)?;
         self.meshes.compact_uploads();
         let slot = &mut self.slots[index];
         slot.begin()?;

@@ -7,24 +7,16 @@
 layout(set = 0, binding = 14) uniform sampler2D uWaterExit;
 
 // Fill behind the distant underside before its alpha starts to fade.
-float horizonExitWeight(vec3 ray, float view_z, float raw) {
+float horizonExitWeight(vec3 ray, float raw) {
     if (raw == 0.0) return 1.0;
-    return streamEdge(ray.xz * (waterViewDepth(raw) / view_z),
+    return streamEdge(ray.xz * waterViewDepth(raw),
                       STREAM_FADE_START * global.fog_color.w);
 }
 
-vec4 horizonRay(vec3 dir) {
-    vec3 ray = dir * (global.fog_color.w / max(length(dir.xz), 0.001));
-    return vec4(ray, (global.view_proj * vec4(ray, 0.0)).w);
-}
-
-float horizonWater(vec3 dir, int index) {
-    vec4 ray = horizonRay(dir);
-    float entry = waterEntryWeight(ray.xyz, ray.w, false);
-    int samples = int(abs(global.horizon_color.w));
-    if (entry == 0.0 || samples == 0) return entry;
-    float raw = waterExitDepths(uWaterExit, index, samples)[index % 4];
-    return entry * horizonExitWeight(ray.xyz, ray.w, raw);
+float horizonWater(vec3 ray, float raw, bool submerged) {
+    float view_z = global.fog_color.w / max(length(ray.xz), 0.001);
+    float entry = submerged ? 1.0 : waterEntryWeight(ray, view_z, false);
+    return entry * horizonExitWeight(ray, raw);
 }
 
 vec2 skyHash22(vec2 p) {
@@ -65,7 +57,7 @@ float skyFootprint(vec3 dir) {
 }
 
 vec3 skyBackground(vec3 dir, vec3 horizon, vec4 sky, float height, vec3 sun,
-                   vec3 radiance, float moonIntensity, float pixelAngle, int index) {
+                   vec3 radiance, float moonIntensity, float pixelAngle, float weight) {
     float clear = sky.w;
     vec3 finalColor = atmosphere(dir, horizon, sky, height, sun, radiance);
     if (moonIntensity < 0.0) return skyVolume(finalColor, dir);
@@ -86,7 +78,6 @@ vec3 skyBackground(vec3 dir, vec3 horizon, vec4 sky, float height, vec3 sun,
     // The sky and the fading bed must agree where streamed ocean geometry
     // ends. Leave rays that exit through a visible surface to water.frag.
     if (global.water_top != global.water_bottom && global.params.z > 0.5 && global.fog_color.w > 0.0) {
-        float weight = horizonWater(dir, index);
         float light_level = clamp(global.lighting.x + global.params.w * 0.25, 0.1, 1.0);
         finalColor = mix(finalColor, waterTint(0.0) * light_level, weight);
     }

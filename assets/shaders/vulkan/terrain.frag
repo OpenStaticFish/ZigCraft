@@ -538,11 +538,13 @@ void main() {
 
     AtlasUV uv = cutoutUV(vTileID, vTexCoord);
 
-    float entry = waterEntryWeight(vFragPosWorld, vViewDepth, false);
+    mat3 grid = waterRayGrid(vFragPosWorld * gl_FragCoord.w);
     int index = int(model_data.sample_index);
     bool fading = global.params.z > 0.5 && global.water_top != global.water_bottom
                && streamEdge(vFragPosWorld.xz, global.fog_color.w) > 0.0;
-    int mask = terrainWaterMask(vViewDepth, receiverSlope, skyRay, fading, index, entry);
+    vec2 weights;
+    int mask = terrainWaterMask(grid, vViewDepth, receiverSlope, fading, index, weights);
+    float entry = weights.x;
     if (mask == 0) discard;
     gl_SampleMask[0] = mask;
 
@@ -624,7 +626,7 @@ void main() {
         float rawFog = clamp(1.0 - exp(-viewDistance * global.params.y), 0.0, 1.0);
         float fogFactor = rawFog * rawFog * 0.72 * atmosphericVisibility;
         color = mirrorPlane < 0.0 ? mix(color, global.fog_color.rgb, fogFactor)
-                                  : edgeFog(color, vFragPosWorld, fogFactor, skyRay, skyPixel, index);
+                                  : edgeFog(color, vFragPosWorld, fogFactor, skyRay, skyPixel, weights.y);
     }
 
     if (entry > 0.0) {

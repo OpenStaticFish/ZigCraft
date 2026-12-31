@@ -76,15 +76,7 @@ impl Program {
                 (13, TEX),
                 (14, TEX),
             ],
-            Water => &[
-                (0, UBO),
-                (1, TEX),
-                (5, SSBO),
-                (14, TEX),
-                (15, TEX),
-                (16, TEX),
-            ],
-            WaterMs => &[
+            Water | WaterMs => &[
                 (0, UBO),
                 (1, TEX),
                 (5, SSBO),
