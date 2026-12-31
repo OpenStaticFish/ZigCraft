@@ -64,6 +64,15 @@ impl Preferences {
         presets: &Presets,
         change: Option<(usize, i32)>,
     ) -> Result<Vec<Setting>> {
+        self.rows_with_active(presets, change, None)
+    }
+
+    pub(super) fn rows_with_active(
+        &mut self,
+        presets: &Presets,
+        change: Option<(usize, i32)>,
+        active: Option<&Settings>,
+    ) -> Result<Vec<Setting>> {
         let mut rows = Vec::new();
         let s = &mut self.settings;
         macro_rules! direction {
@@ -92,12 +101,24 @@ impl Preferences {
                 row!($title, $detail, if s.$field { "On" } else { "Off" }, true);
             }};
         }
+        // Opposite floating-point steps need not cancel exactly. When the
+        // display returns to the active value, restore its stored precision.
+        macro_rules! restore_active {
+            ($field:ident, $fmt:literal) => {
+                if let Some(original) = active
+                    && format!($fmt, s.$field) == format!($fmt, original.$field)
+                {
+                    s.$field = original.$field;
+                }
+            };
+        }
         macro_rules! range {
             ($title:expr,$field:ident,$min:expr,$max:expr,$step:expr,$fmt:literal,$detail:expr) => {{
                 let direction = direction!();
                 if direction != 0 {
                     s.$field = ((s.$field as f64 + f64::from(direction) * $step as f64)
                         .clamp($min as f64, $max as f64)) as _;
+                    restore_active!($field, $fmt);
                 }
                 let limits = if ($max as f64) == i32::MAX as f64 {
                     format!("{}+", $min)
@@ -214,6 +235,9 @@ impl Preferences {
                 if change.is_some() {
                     s.dynamic_resolution_max_scale =
                         (s.dynamic_resolution_max_scale + step as f32 * 0.05).clamp(min, 1.);
+                    if step != 0 && active.is_some_and(|a| a.dynamic_resolution_max_scale >= min) {
+                        restore_active!(dynamic_resolution_max_scale, "{:.2}×");
+                    }
                 }
                 row!(
                     "Maximum scale",

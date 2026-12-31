@@ -429,7 +429,11 @@ impl Menu {
             }
             (S::Settings, A::Tab(i)) if i < TABS.len() => self.draft.tab = i,
             (S::Settings, A::Adjust(i, dir)) => {
-                self.draft.rows(&self.presets, Some((i, dir)))?;
+                self.draft.rows_with_active(
+                    &self.presets,
+                    Some((i, dir)),
+                    Some(&self.active.settings),
+                )?;
             }
             (S::Settings, A::Apply) => return Ok(Transition::Apply),
             (S::Library, A::NewWorld) => {
@@ -748,6 +752,28 @@ mod tests {
         m.library()?;
         assert_eq!(m.selection()?.dir, selected);
         assert_eq!(m.worlds.len(), 24);
+        Ok(())
+    }
+
+    #[test]
+    fn undoing_a_fractional_edit_clears_both_row_and_footer() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut m = menu(dir.path());
+        let s = crate::Settings {
+            music_volume: 0.10,
+            ..Default::default()
+        };
+        m.act(Action::Settings, &s)?;
+        m.act(Action::Tab(4), &s)?;
+        for (direction, changed) in [(1, true), (-1, false)] {
+            m.act(Action::Adjust(3, direction), &s)?;
+            let Some(Page::Settings { rows, dirty, .. }) = m.page()? else {
+                panic!()
+            };
+            assert_eq!(rows[3].active.is_some(), changed);
+            assert_eq!(dirty, changed);
+        }
+        assert_eq!(m.draft.settings, s);
         Ok(())
     }
 

@@ -516,7 +516,7 @@ fn library(ui: &mut Ui, worlds: &[WorldRow], selected: Option<usize>, actions: &
             ),
         );
         let h = ui.available_height() - 62.;
-        let key = ui.id().with("selection");
+        let key = egui::Id::new("library-selection");
         let reveal = ui.data_mut(|data| {
             let previous = data.get_temp::<Option<usize>>(key);
             data.insert_temp(key, selected);
@@ -843,6 +843,11 @@ fn contents(ui: &mut Ui, page: &Page, actions: &mut Vec<Action>) {
 pub fn draw(ctx: &Context, page: &Page, actions: &mut Vec<Action>) {
     // Egui may do multiple layout passes. Keep only the last pass's actions.
     actions.clear();
+    if !matches!(page, Page::Library { .. }) {
+        // The scroll area survives leaving the page. Reveal the selection
+        // again on entry, even if the user previously scrolled away from it.
+        ctx.data_mut(|data| data.remove::<Option<usize>>(egui::Id::new("library-selection")));
+    }
     if !matches!(page, Page::Home) {
         ctx.data_mut(|data| data.insert_temp(egui::Id::new("home-origin"), page.home_origin()));
     }
@@ -1000,35 +1005,59 @@ mod tests {
             selected: Some(0),
             modal: None,
         };
-        let run = |page: &Page, submit: bool| {
+        let run = |page: &Page, events: Vec<egui::Event>| {
             let mut actions = Vec::new();
-            let mut input = egui::RawInput {
+            let input = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280., 720.))),
+                events,
                 ..Default::default()
             };
-            if submit {
-                input.events.push(egui::Event::Key {
-                    key: Key::Enter,
-                    physical_key: None,
-                    pressed: true,
-                    repeat: false,
-                    modifiers: Default::default(),
-                });
-            }
             let output = ctx.run(input, |ctx| draw(ctx, page, &mut actions));
             (output, actions)
         };
-        run(&page, false);
+        let visible = |output: &egui::FullOutput| {
+            output.shapes.iter().any(|s|
+            matches!(&s.shape, egui::Shape::Rect(r) if r.fill == SELECT && s.clip_rect.intersects(r.rect))
+        )
+        };
+        run(&page, vec![]);
         if let Page::Library { selected, .. } = &mut page {
             *selected = Some(27);
         }
         for _ in 0..30 {
-            run(&page, false);
+            run(&page, vec![]);
         }
-        let (output, actions) = run(&page, true);
-        assert!(output.shapes.iter().any(|s|
-            matches!(&s.shape, egui::Shape::Rect(r) if r.fill == SELECT && s.clip_rect.intersects(r.rect))
-        ));
+        assert!(visible(&run(&page, vec![]).0));
+        run(
+            &page,
+            vec![
+                egui::Event::PointerMoved(pos2(300., 300.)),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0., 900.),
+                    modifiers: Default::default(),
+                },
+            ],
+        );
+        for _ in 0..60 {
+            run(&page, vec![]);
+        }
+        assert!(!visible(&run(&page, vec![]).0));
+        run(&Page::Home, vec![]);
+        for _ in 0..30 {
+            run(&page, vec![]);
+        }
+        let (output, actions) = run(
+            &page,
+            vec![egui::Event::Key {
+                key: Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            }],
+        );
+        assert!(visible(&output));
         assert_eq!(actions, [Action::Select(27), Action::PlayWorld]);
     }
 
