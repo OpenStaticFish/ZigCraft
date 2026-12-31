@@ -151,6 +151,14 @@ impl Session {
         self.hand.sample(self.fraction())
     }
 
+    /// Count successful edits without consuming their feedback events.
+    pub fn pending_edits(&self) -> usize {
+        self.events
+            .iter()
+            .filter(|event| matches!(event, Event::Edited { .. }))
+            .count()
+    }
+
     pub fn drain_events(&mut self) -> impl Iterator<Item = Event> + '_ {
         self.events.drain(..)
     }

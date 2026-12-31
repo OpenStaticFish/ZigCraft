@@ -3,7 +3,7 @@ use anyhow::Result;
 use zc_assets::{Assets, Atlas};
 use zc_meshing::Tiles;
 use zc_renderer::{Backend, Renderer, TextureId, TextureUpdate};
-use zc_voxel::BlockId;
+use zc_voxel::{BlockId, Face};
 
 /// Retain only material lookups after staging the atlas. A 512-pixel PBR pack
 /// can otherwise hold another 768 MiB of pixels for the lifetime of the game.
@@ -88,8 +88,12 @@ impl Materials {
     }
 
     pub fn uv(&self, block: BlockId) -> [f32; 4] {
+        self.face_uv(block, Face::Top)
+    }
+
+    pub(crate) fn face_uv(&self, block: BlockId, face: Face) -> [f32; 4] {
         // Keep texture filtering inside the selected tile in UI quads.
-        let [u, v, w, h] = Atlas::uv(self.tiles[block.0 as usize][0]);
+        let [u, v, w, h] = Atlas::uv(self.tiles[block.0 as usize][(face as usize).min(2)]);
         let inset = 0.5 / (self.resolution as f32 * 16.);
         [u + inset, v + inset, w - 2. * inset, h - 2. * inset]
     }

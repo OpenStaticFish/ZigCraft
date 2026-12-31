@@ -228,7 +228,12 @@ impl Session<'_> {
         Ok(false)
     }
 
-    fn update(&mut self, dt: f64, freeze: bool) -> Result<()> {
+    fn update(
+        &mut self,
+        dt: f64,
+        freeze: bool,
+        recording: Option<&mut crate::ui_replay::Recording>,
+    ) -> Result<()> {
         let h = &mut self.host;
         let input = self.ui.input(
             &mut h.renderer,
@@ -250,6 +255,10 @@ impl Session<'_> {
             } else {
                 self.play.world.tick(self.play.game.center())?;
             }
+        }
+        // Soundscape drains the events even in silent offscreen runs.
+        if let Some(recording) = recording {
+            recording.edits += self.play.game.pending_edits();
         }
         self.soundscape.update(
             &mut h.platform.audio,
@@ -330,10 +339,7 @@ impl Session<'_> {
                 // but accept fresh input generated after focus returned.
                 self.play.game.release_input();
             }
-            if events.interrupted() {
-                // Minimized frames skip the map's normal input pass below.
-                self.ui.map.interrupt();
-            }
+            self.ui.interrupt_if_needed(events);
             self.play.game.set_input_interrupted(blocked);
             if events.quit {
                 if bounded
@@ -367,7 +373,7 @@ impl Session<'_> {
                 None
             };
             let (dt, elapsed) = clock.tick(now);
-            self.update(dt, freeze)?;
+            self.update(dt, freeze, recording.as_mut())?;
             loading = loading && !self.preview && self.play.world.terrain_pending();
             let h = &mut self.host;
             let mut frame = self.scene.frame(

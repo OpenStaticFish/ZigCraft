@@ -1,11 +1,15 @@
 //! Layout and pointer capture for the inventory. Movement of a stack is
-//! transactional, with no mutation until the pointer is released on a slot.
-use crate::Materials;
-use egui::{Align2, Color32, Context, FontId, LayerId, Order, Rect, pos2, vec2};
+//! transactional, with no mutation until a drop is confirmed.
+use crate::{
+    Materials,
+    bindings::{Action, Bindings, button_name},
+    gui::theme::*,
+    hud::slots,
+};
+use egui::{Align2, Color32, Context, FontId, LayerId, Order, Rect, StrokeKind, pos2, vec2};
 use glam::Vec2;
 use zc_game::{HOTBAR, Inventory, SLOTS};
-use zc_platform::{ButtonId, InputEvent, InputFrame};
-use zc_renderer::TextureId;
+use zc_platform::{ButtonId, InputEvent, InputFrame, PadButton};
 
 /// Shared by the inventory and the developer weather panel. Fractions start
 /// at midnight and changing the time leaves the freeze setting untouched.
@@ -25,6 +29,7 @@ pub struct Backpack {
     carried: Option<usize>,
     pressed: Option<Target>,
     hover: Option<Target>,
+    focus: Option<Target>,
     pointer: Vec2,
 }
 const CELL: f32 = 57.;
@@ -39,21 +44,41 @@ fn location(start: Vec2, index: usize) -> Vec2 {
     };
     start + Vec2::new((index % HOTBAR) as f32, row) * CELL
 }
+fn slot_rect(start: Vec2, index: usize) -> Rect {
+    let top = location(start, index);
+    Rect::from_min_size(pos2(top.x, top.y), vec2(CELL - 3., CELL - 3.))
+}
+
 fn time_rect(start: Vec2, index: usize) -> Rect {
     let width = (CELL * HOTBAR as f32 + 5.) / TIMES.len() as f32;
     Rect::from_min_size(
         pos2(start.x + width * index as f32, start.y + CELL * 4.35 + 12.),
-        vec2(width - 8., 32.),
+        vec2(width - 8., TARGET),
     )
+}
+
+fn preview_rect(screen: Rect, pointer: Vec2, target: Option<Rect>) -> Rect {
+    let pointer = pos2(pointer.x, pointer.y);
+    // Leave the entire destination visible, even at its far left edge.
+    let right = target.map_or(pointer.x, |r| r.right());
+    let left = target.map_or(pointer.x, |r| r.left());
+    let x = if right + 54. <= screen.right() {
+        (pointer.x + 42.).max(right + 30.)
+    } else {
+        (pointer.x - 42.).min(left - 30.)
+    };
+    let y = if pointer.y < screen.top() + 64. {
+        pointer.y + 38.
+    } else {
+        pointer.y - 38.
+    };
+    Rect::from_center_size(screen.shrink(24.).clamp(pos2(x, y)), vec2(48., 48.))
 }
 
 fn hit(size: Vec2, p: Vec2) -> Option<Target> {
     let start = origin(size);
     (0..SLOTS)
-        .find(|&i| {
-            let relative = p - location(start, i);
-            relative.min_element() >= 0. && relative.max_element() < CELL - 3.
-        })
+        .find(|&i| slot_rect(start, i).contains(pos2(p.x, p.y)))
         .map(Target::Slot)
         .or_else(|| {
             (0..TIMES.len())
@@ -70,6 +95,51 @@ impl Backpack {
         })
     }
 
+    fn activate(&mut self, inv: &mut Inventory, to: usize) {
+        if let Some(from) = self.carried.take() {
+            if from != to {
+                inv.swap(from, to);
+                // An occupied destination leaves its former contents in hand.
+                self.carried = (!inv.slots()[from].is_empty()).then_some(from);
+            }
+        } else {
+            inv.select(to);
+            self.carried = (!inv.slots()[to].is_empty()).then_some(to);
+        }
+    }
+
+    fn navigate(&mut self, button: ButtonId, target: Target) {
+        use ButtonId::{Key, Pad};
+        let (i, columns) = match target {
+            Target::Slot(i) => (i, HOTBAR),
+            Target::Time(i) => (i, TIMES.len()),
+        };
+        let horizontal = |next| match target {
+            Target::Slot(_) => Target::Slot(next),
+            Target::Time(_) => Target::Time(next),
+        };
+        self.focus = Some(match button {
+            Key(0x40000050) | Pad(PadButton::Left) if !i.is_multiple_of(columns) => {
+                horizontal(i - 1)
+            }
+            Key(0x4000004f) | Pad(PadButton::Right) if i % columns + 1 < columns => {
+                horizontal(i + 1)
+            }
+            Key(0x40000052) | Pad(PadButton::Up) => match target {
+                Target::Time(i) => Target::Slot((2 * i + 1) * HOTBAR / (2 * TIMES.len())),
+                Target::Slot(i) if i < HOTBAR => Target::Slot(SLOTS - HOTBAR + i),
+                Target::Slot(i) if i >= 2 * HOTBAR => Target::Slot(i - HOTBAR),
+                _ => target,
+            },
+            Key(0x40000051) | Pad(PadButton::Down) => match target {
+                Target::Slot(i) if i < HOTBAR => Target::Time(i * TIMES.len() / HOTBAR),
+                Target::Slot(i) => Target::Slot((i + HOTBAR) % SLOTS),
+                _ => target,
+            },
+            _ => return,
+        });
+    }
+
     /// Returns a requested time of day, in fractions of a day.
     pub fn input(
         &mut self,
@@ -77,7 +147,12 @@ impl Backpack {
         inv: &mut Inventory,
         extent: [u32; 2],
         scale: f32,
+        bindings: &Bindings,
     ) -> Option<f32> {
+        if input.interrupted() {
+            *self = Self::default();
+            return None;
+        }
         let size = Vec2::new(extent[0] as f32, extent[1] as f32) / scale;
         self.pointer = input.pointer / scale;
         self.hover = hit(size, self.pointer);
@@ -90,6 +165,7 @@ impl Backpack {
                     down,
                     ..
                 } => {
+                    self.focus = None;
                     let target = hit(size, *pointer / scale);
                     if *down {
                         self.pressed = target;
@@ -103,33 +179,44 @@ impl Backpack {
                             time = Some(TIMES[i].0);
                         }
                         (Some(Target::Slot(start)), Some(Target::Slot(to))) => {
-                            if let Some(from) = self.carried.take() {
-                                if from != to {
-                                    inv.swap(from, to);
-                                    // Clicking an occupied slot picks up its former contents.
-                                    if !inv.slots()[from].is_empty() {
-                                        self.carried = Some(from);
-                                    }
-                                }
-                            } else if start != to {
+                            if start != to && self.carried.is_none() {
                                 if !inv.slots()[start].is_empty() {
                                     inv.swap(start, to);
                                 }
                             } else {
-                                if to < HOTBAR {
-                                    inv.select(to);
-                                }
-                                if !inv.slots()[to].is_empty() {
-                                    self.carried = Some(to);
-                                }
+                                self.activate(inv, to);
                             }
                         }
                         _ => self.carried = None,
                     }
                 }
-                InputEvent::Focus(false) | InputEvent::PointerGone => {
-                    self.pressed = None;
-                    self.carried = None;
+                InputEvent::PointerGone => *self = Self::default(),
+                InputEvent::Pointer(_) => self.focus = None,
+                InputEvent::Button {
+                    button,
+                    pointer,
+                    down: true,
+                    repeat: false,
+                    ..
+                } if self.pressed.is_none() => {
+                    // The final hover can be several motion events past this edge.
+                    let target = self.focus.or_else(|| hit(size, *pointer / scale));
+                    let selected = Target::Slot(inv.selected());
+                    if bindings.buttons(Action::UiConfirm).any(|b| b == *button) {
+                        // Selection can seed a pickup, never an implicit drop.
+                        let target = match target {
+                            Some(target) => target,
+                            None if self.carried.is_none() => selected,
+                            None => continue,
+                        };
+                        self.focus = Some(target);
+                        match target {
+                            Target::Slot(i) => self.activate(inv, i),
+                            Target::Time(i) => time = Some(TIMES[i].0),
+                        }
+                    } else {
+                        self.navigate(*button, target.unwrap_or(selected));
+                    }
                 }
                 _ => {}
             }
@@ -137,93 +224,134 @@ impl Backpack {
         time
     }
 
-    pub fn draw(&self, ctx: &Context, inv: &Inventory, materials: &Materials) {
+    pub fn draw(&self, ctx: &Context, inv: &Inventory, materials: &Materials, bindings: &Bindings) {
         let screen = ctx.content_rect();
         let size = Vec2::new(screen.width(), screen.height());
         let start = origin(size);
-        let painter = ctx.layer_painter(LayerId::new(Order::Middle, "inventory".into()));
-        painter.rect_filled(screen, 0, Color32::from_black_alpha(155));
+        let painter = ctx.layer_painter(LayerId::new(Order::Foreground, "inventory".into()));
+        painter.rect_filled(screen, 0, Color32::from_black_alpha(126));
+        let width = CELL * HOTBAR as f32 - 3.;
         let panel = Rect::from_min_size(
-            pos2(start.x - 26., start.y - 69.),
-            vec2(CELL * 9. + 49., CELL * 4.35 + 158.),
+            pos2(start.x - 22., start.y - 62.),
+            vec2(width + 44., CELL * 4.35 + 152.),
         );
-        painter.rect_filled(panel, 9, Color32::from_rgb(22, 32, 41));
+        painter.rect_filled(
+            panel.translate(vec2(0., 5.)),
+            9,
+            Color32::from_black_alpha(80),
+        );
+        painter.rect_filled(panel, 9, PANEL);
         painter.text(
-            panel.min + vec2(26., 18.),
-            Align2::LEFT_TOP,
+            panel.min + vec2(22., 31.),
+            Align2::LEFT_CENTER,
             "Inventory",
-            FontId::proportional(25.),
-            Color32::WHITE,
+            FontId::proportional(27.),
+            TEXT,
         );
-        let display = |center, index: usize| {
-            let slot = inv.slots()[index];
-            if slot.is_empty() {
-                return;
-            }
-            let [x, y, w, h] = materials.uv(slot.block);
-            painter.image(
-                egui::TextureId::User(TextureId::ATLAS.0.into()),
-                Rect::from_center_size(center, vec2(38., 38.)),
-                Rect::from_min_size(pos2(x, y), vec2(w, h)),
-                Color32::WHITE,
-            );
-            crate::hud::number(
-                &painter,
-                center + vec2(23., 23.),
-                Align2::RIGHT_BOTTOM,
-                slot.count.into(),
-                14.,
-            );
+        let target = self.focus.or(self.hover);
+        let focus = match target {
+            Some(Target::Slot(i)) => Some(i),
+            _ => None,
         };
-        for index in 0..SLOTS {
-            let top = location(start, index);
-            let rect = Rect::from_min_size(pos2(top.x, top.y), vec2(CELL - 3., CELL - 3.));
-            let fill = if self.hover == Some(Target::Slot(index)) {
-                Color32::from_rgb(69, 99, 100)
-            } else if inv.selected() == index {
-                Color32::from_rgb(76, 119, 98)
-            } else {
-                Color32::from_rgb(43, 58, 66)
-            };
-            painter.rect_filled(rect, 4, fill);
-            if self.source() != Some(index) {
-                display(rect.center(), index);
-            }
-        }
-        for (index, (_, label)) in TIMES.iter().enumerate() {
-            let rect = time_rect(start, index);
-            let target = Some(Target::Time(index));
-            let color = if self.hover != target {
-                Color32::from_rgb(43, 58, 66)
-            } else if self.pressed == target {
-                Color32::from_rgb(76, 119, 98)
-            } else {
-                Color32::from_rgb(69, 99, 100)
-            };
-            painter.rect_filled(rect, 4, color);
-            painter.text(
-                rect.center(),
-                Align2::CENTER_CENTER,
-                *label,
-                FontId::proportional(15.),
-                Color32::WHITE,
-            );
-        }
-        let prompt = match self.hover {
-            Some(Target::Slot(i)) if !inv.slots()[i].is_empty() => inv.slots()[i].block.def().name,
-            Some(Target::Time(_)) => "Set the time of day",
-            _ if self.carried.is_some() => "Click a slot to place or click outside to cancel",
-            _ => "Click to pick up and place, or drag between slots",
+        let source = self.source().filter(|&i| !inv.slots()[i].is_empty());
+        let title = if let Some(i) = source {
+            let stack = inv.slots()[i];
+            format!("Carrying   {}  × {}", slots::label(stack), stack.count)
+        } else if let Some(i) = focus {
+            slots::label(inv.slots()[i])
+        } else {
+            format!("Selected   {}", slots::label(inv.held()))
         };
         painter.text(
-            panel.left_bottom() + vec2(26., -13.),
-            Align2::LEFT_BOTTOM,
-            prompt,
-            FontId::proportional(15.),
-            Color32::LIGHT_GRAY,
+            panel.right_top() + vec2(-22., 31.),
+            Align2::RIGHT_CENTER,
+            title,
+            FontId::proportional(BODY),
+            MINT,
         );
-        if let Some(index) = self.source() {
-            display(pos2(self.pointer.x, self.pointer.y), index);
+        let divider = slot_rect(start, 0).left_top() - vec2(0., 12.);
+        painter.text(
+            divider,
+            Align2::LEFT_CENTER,
+            "Hotbar",
+            FontId::proportional(DETAIL),
+            MUTED,
+        );
+        painter.line_segment(
+            [divider + vec2(56., 0.), divider + vec2(width, 0.)],
+            (1., ROW),
+        );
+        slots::Grid {
+            stacks: inv.slots(),
+            selected: inv.selected(),
+            focus,
+            source,
+        }
+        .draw(&painter, materials, bindings, |i| slot_rect(start, i));
+        for (index, (time, label)) in TIMES.iter().enumerate() {
+            let rect = time_rect(start, index);
+            let active = target == Some(Target::Time(index));
+            let pressed = active && self.pressed == target;
+            painter.rect_filled(rect, 5, if pressed { MINT } else { ROW });
+            if active {
+                painter.rect_stroke(rect, 5, (2., TEXT), StrokeKind::Inside);
+            }
+            painter.text(
+                rect.left_center() + vec2(12., 0.),
+                Align2::LEFT_CENTER,
+                *label,
+                FontId::proportional(DETAIL),
+                if pressed { INK } else { TEXT },
+            );
+            painter.text(
+                rect.right_center() - vec2(12., 0.),
+                Align2::RIGHT_CENTER,
+                format!("{:02}:00", (time * 24.) as u8),
+                FontId::monospace(13.),
+                if pressed { INK } else { MUTED },
+            );
+        }
+        let prompt = match (source, target) {
+            (Some(_), Some(Target::Time(_))) => "Time control  ·  Drop on a slot instead".into(),
+            (Some(from), Some(Target::Slot(i))) if from == i && self.carried.is_none() => {
+                "Release to pick up  ·  Drag to another slot to swap".into()
+            }
+            (Some(from), Some(Target::Slot(i))) if from == i => {
+                "Return to this slot to cancel".into()
+            }
+            (Some(_), Some(Target::Slot(i))) if inv.slots()[i].is_empty() => {
+                "Place in empty slot".into()
+            }
+            (Some(_), Some(Target::Slot(i))) => {
+                format!("Swap with {}", slots::label(inv.slots()[i]))
+            }
+            (Some(_), None) => "Choose a slot to place  ·  Click outside to cancel".into(),
+            (_, Some(Target::Slot(i))) if inv.slots()[i].is_empty() => {
+                "Nothing to pick up  ·  Drop a stack here".into()
+            }
+            (_, Some(Target::Time(_))) => "Set the time of day".into(),
+            _ if self.focus.is_some() => format!(
+                "Arrows to move  ·  {} to pick up",
+                button_name(bindings.buttons(Action::UiConfirm).next())
+            ),
+            _ => "Click to pick up or place  ·  Drag to swap".into(),
+        };
+        painter.text(
+            panel.center_bottom() - vec2(0., 20.),
+            Align2::CENTER_CENTER,
+            prompt,
+            FontId::proportional(DETAIL),
+            if source.is_some() { MINT } else { MUTED },
+        );
+        if let Some(i) = source
+            && self.focus.is_none()
+        {
+            slots::carried(
+                &painter,
+                materials,
+                preview_rect(screen, self.pointer, focus.map(|i| slot_rect(start, i))),
+                inv.slots()[i],
+            );
         }
     }
 }
@@ -237,7 +365,106 @@ mod tests {
         input.push(InputEvent::Pointer(point * 1.5));
         input.button(ButtonId::Mouse(1), true);
         input.button(ButtonId::Mouse(1), false);
-        bag.input(&input, inv, [1350, 810], 1.5)
+        bag.input(&input, inv, [1350, 810], 1.5, &Bindings::default())
+    }
+
+    #[test]
+    fn confirm_over_margin_keeps_backpack_stack_in_hand() {
+        let mut bag = Backpack::default();
+        let mut inv = Inventory::default();
+        inv.select(4);
+        inv.remove(12, 17);
+        let expected = *inv.slots();
+        let start = origin(Vec2::new(900., 540.));
+        click(&mut bag, &mut inv, location(start, 12) + Vec2::splat(20.));
+        for confirm in [ButtonId::Key(13), ButtonId::Pad(PadButton::South)] {
+            let mut input = InputFrame::default();
+            input.push(InputEvent::Pointer((start - Vec2::X * 10.) * 1.5));
+            input.button(confirm, true);
+            input.button(confirm, false);
+            bag.input(&input, &mut inv, [1350, 810], 1.5, &Bindings::default());
+            assert_eq!(bag.source(), Some(12));
+            assert_eq!(bag.focus, None);
+            assert_eq!(inv.selected(), 4);
+            assert_eq!(*inv.slots(), expected);
+        }
+    }
+
+    #[test]
+    fn confirm_uses_pointer_at_press_not_later_motion_in_the_same_poll() {
+        let mut bag = Backpack::default();
+        let mut inv = Inventory::default();
+        inv.remove(1, 7);
+        inv.remove(2, 23);
+        let mut expected = *inv.slots();
+        let slot = |i| location(origin(Vec2::new(900., 540.)), i) + Vec2::splat(20.);
+        click(&mut bag, &mut inv, slot(0));
+        let mut input = InputFrame::default();
+        input.push(InputEvent::Pointer(slot(1) * 1.5));
+        input.button(ButtonId::Key(13), true);
+        input.push(InputEvent::Pointer(slot(2) * 1.5));
+        bag.input(&input, &mut inv, [1350, 810], 1.5, &Bindings::default());
+        expected.swap(0, 1);
+        assert_eq!(*inv.slots(), expected);
+        assert_eq!(bag.source(), Some(0));
+        assert_eq!(bag.focus, None);
+        assert_eq!(bag.hover, Some(Target::Slot(2)));
+    }
+
+    #[test]
+    fn carried_preview_clears_every_slot_corner_at_minimum_size() {
+        let screen = Rect::from_min_size(pos2(0., 0.), vec2(760., 490.));
+        let start = origin(Vec2::new(screen.width(), screen.height()));
+        for i in 0..SLOTS {
+            let target = slot_rect(start, i);
+            for p in [
+                target.min,
+                target.right_top(),
+                target.max,
+                target.left_bottom(),
+            ] {
+                let preview = preview_rect(screen, Vec2::new(p.x, p.y), Some(target));
+                assert!(screen.contains_rect(preview));
+                assert!(!preview.intersects(target.expand(3.)));
+            }
+        }
+    }
+
+    #[test]
+    fn keyboard_and_controller_share_carry_and_cancel_with_pointer() {
+        let mut bag = Backpack::default();
+        let mut inv = Inventory::default();
+        inv.set(SLOTS - HOTBAR, Default::default());
+        let mut expected = *inv.slots();
+        let mut bindings = Bindings::default();
+        let confirm = ButtonId::Key(113);
+        bindings.set(Action::UiConfirm, false, Some(confirm));
+        let mut press = |bag: &mut Backpack, button| {
+            let mut input = InputFrame::default();
+            input.button(button, true);
+            input.button(button, false);
+            bag.input(&input, &mut inv, [1280, 720], 1., &bindings)
+        };
+        press(&mut bag, ButtonId::Key(13));
+        assert_eq!(bag.source(), None);
+        press(&mut bag, confirm);
+        assert_eq!(bag.source(), Some(0));
+        press(&mut bag, ButtonId::Key(0x40000052));
+        press(&mut bag, ButtonId::Pad(PadButton::South));
+        expected.swap(0, SLOTS - HOTBAR);
+        assert_eq!(bag.source(), None);
+        assert_eq!(*inv.slots(), expected);
+        let slot = location(origin(Vec2::new(900., 540.)), 2) + Vec2::splat(20.);
+        click(&mut bag, &mut inv, slot);
+        assert!(bag.focus.is_none());
+        assert_eq!(bag.source(), Some(2));
+        let mut interrupted = InputFrame::default();
+        interrupted.push(InputEvent::Focus(false));
+        interrupted.push(InputEvent::Focus(true));
+        interrupted.button(confirm, true);
+        bag.input(&interrupted, &mut inv, [1280, 720], 1., &bindings);
+        assert_eq!(bag.source(), None);
+        assert_eq!(*inv.slots(), expected);
     }
 
     #[test]
@@ -277,7 +504,7 @@ mod tests {
         click(&mut bag, &mut inv, slot);
         let mut input = InputFrame::default();
         input.push(InputEvent::Focus(false));
-        bag.input(&input, &mut inv, [1350, 810], 1.5);
+        bag.input(&input, &mut inv, [1350, 810], 1.5, &Bindings::default());
         assert_eq!(bag.source(), None);
         assert_eq!(*inv.slots(), before);
     }
@@ -309,14 +536,14 @@ mod tests {
         input.push(InputEvent::PointerGone);
         input.push(pointer(16));
         input.button(ButtonId::Mouse(1), false);
-        backpack.input(&input, &mut inventory, [900, 540], 1.);
+        backpack.input(&input, &mut inventory, [900, 540], 1., &Bindings::default());
         assert_eq!(*inventory.slots(), before);
         input.begin();
         input.push(pointer(0));
         input.button(ButtonId::Mouse(1), true);
         input.push(pointer(16));
         input.button(ButtonId::Mouse(1), false);
-        backpack.input(&input, &mut inventory, [900, 540], 1.);
+        backpack.input(&input, &mut inventory, [900, 540], 1., &Bindings::default());
         assert_eq!(inventory.slots()[0], before[16]);
         assert_eq!(inventory.slots()[16], before[0]);
     }

@@ -29,6 +29,10 @@ struct Step {
     seed: Option<u64>,
     world: Option<String>,
     held: Option<u8>,
+    /// Zero-based slot, block ID and exact count.
+    stacks: Vec<(usize, u8, u8)>,
+    edits: Option<usize>,
+    focus: Option<bool>,
     hour: Option<u8>,
     frozen: Option<bool>,
     creative: Option<bool>,
@@ -80,6 +84,8 @@ pub fn isolate(args: &mut Options) -> Result<Option<tempfile::TempDir>> {
 }
 
 pub struct Recording {
+    pub(super) edits: usize,
+    focused: bool,
     steps: VecDeque<Step>,
     index: usize,
     start: Instant,
@@ -131,6 +137,8 @@ impl Recording {
             }
         }
         Ok(Self {
+            edits: 0,
+            focused: true,
             steps,
             index: 0,
             start: Instant::now(),
@@ -158,7 +166,7 @@ impl Recording {
         );
         // Ignore ambient mouse and controller state when using a real window.
         frame.begin();
-        frame.focused = true;
+        frame.focused = self.focused;
         let step = self.steps.front_mut().context("recording is complete")?;
         if step.wait != 0 {
             step.wait -= 1;
@@ -193,6 +201,19 @@ impl Recording {
         check!(frozen_frustum, settings.debug_frustum_active);
         check!(target, play.game.target.is_some());
         check!(held, play.game.inventory.held().block.0);
+        check!(edits, self.edits);
+        for (slot, block, count) in s.stacks {
+            let stack = play
+                .game
+                .inventory
+                .slots()
+                .get(slot)
+                .with_context(|| format!("step {index}: invalid slot {slot}"))?;
+            ensure!(
+                (stack.block.0, stack.count) == (block, count),
+                "step {index}: slot {slot} expected block {block} × {count}, got {stack:?}"
+            );
+        }
         check!(hour, play.game.environment.clock.hours() as u8);
         check!(frozen, play.game.environment.clock.frozen);
         check!(creative, play.game.player.creative);
@@ -260,6 +281,10 @@ impl Recording {
                 _ => anyhow::bail!("expected a settings page"),
             }
         );
+        if let Some(focused) = s.focus {
+            self.focused = focused;
+            frame.push(InputEvent::Focus(focused));
+        }
         if let Some(xy) = s.pointer {
             frame.push(InputEvent::Pointer(Vec2::from(xy)));
         }
