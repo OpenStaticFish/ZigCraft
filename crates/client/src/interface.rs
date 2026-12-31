@@ -634,6 +634,18 @@ mod tests {
         let mut platform = Platform::new(None, false)?;
         let toggle = ButtonId::Key(109);
         let pan = ButtonId::Key(100);
+        let sample = |f: &mut InputFrame, active| {
+            use zc_platform::PadButton::{LeftTrigger, RightTrigger};
+            f.sample_controller(
+                if active {
+                    glam::Vec2::X
+                } else {
+                    glam::Vec2::ZERO
+                },
+                glam::Vec2::ZERO,
+                [(RightTrigger, active), (LeftTrigger, active)],
+            );
+        };
         for hz in [20, 144] {
             let mut tick = |platform: &mut Platform| -> Result<Input> {
                 let input = ui.input(
@@ -646,7 +658,7 @@ mod tests {
                 platform.input.begin();
                 Ok(input)
             };
-            for frame in 0..6 {
+            for frame in 0..10 {
                 let f = &mut platform.input;
                 match frame {
                     0 | 4 => {
@@ -663,8 +675,11 @@ mod tests {
                         f.push(InputEvent::Focus(false));
                         f.push(InputEvent::Focus(true));
                     }
+                    6 => f.push(InputEvent::Focus(false)),
+                    7 => f.push(InputEvent::Focus(true)),
                     _ => {}
                 }
+                sample(f, matches!(frame, 3..=5 | 7..=8));
                 let input = tick(&mut platform)?;
                 assert_eq!(input.controls.movement, glam::Vec2::ZERO);
                 assert!(input.commands.is_empty());
@@ -672,6 +687,14 @@ mod tests {
             for button in [pan, ButtonId::Mouse(1), ButtonId::Mouse(3)] {
                 platform.input.button(button, false);
             }
+            sample(&mut platform.input, true);
+            let fresh = tick(&mut platform)?;
+            assert_eq!(fresh.controls.movement, glam::Vec2::X);
+            assert!(matches!(
+                fresh.commands.as_slice(),
+                [zc_game::Command::Break, zc_game::Command::Place]
+            ));
+            sample(&mut platform.input, false);
             platform.input.button(pan, true);
             platform.input.button(ButtonId::Mouse(1), true);
             let resumed = tick(&mut platform)?;

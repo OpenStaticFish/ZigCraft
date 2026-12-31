@@ -63,6 +63,7 @@ pub struct InputFrame {
     held: HashSet<ButtonId>,
     muted: HashSet<ButtonId>,
     mute_stick: bool,
+    resync_pad: bool,
     interrupted: bool,
 }
 
@@ -81,6 +82,7 @@ impl Default for InputFrame {
             held: HashSet::new(),
             muted: HashSet::new(),
             mute_stick: false,
+            resync_pad: false,
             interrupted: false,
         }
     }
@@ -106,7 +108,7 @@ impl InputFrame {
         self.interrupted = true;
         self.held.clear();
         self.muted.clear();
-        self.mute_stick = false;
+        self.resync_pad = true;
         self.events.clear();
         self.scroll = Vec2::ZERO;
         self.delta = Vec2::ZERO;
@@ -267,15 +269,11 @@ impl InputFrame {
 
     pub(crate) fn controller(&mut self, pad: Option<&Gamepad>) {
         use PadButton as P;
-        let pad = pad.filter(|_| self.focused && !self.minimized);
-        let axis = |a| pad.map_or(0., |p| p.axis(a) as f32 / 32767.);
-        self.left_stick = deadzone(Vec2::new(axis(Axis::LeftX), -axis(Axis::LeftY)));
-        self.mute_stick &= self.left_stick != Vec2::ZERO;
-        if self.mute_stick {
-            self.left_stick = Vec2::ZERO;
+        if !self.focused || self.minimized {
+            return;
         }
-        self.right_stick = deadzone(Vec2::new(axis(Axis::RightX), axis(Axis::RightY)));
-        for (button, mapped) in [
+        let axis = |a| pad.map_or(0., |p| p.axis(a) as f32 / 32767.);
+        let buttons = [
             (Button::South, P::South),
             (Button::East, P::East),
             (Button::West, P::West),
@@ -290,17 +288,46 @@ impl InputFrame {
             (Button::DPadDown, P::Down),
             (Button::DPadLeft, P::Left),
             (Button::DPadRight, P::Right),
-        ] {
-            self.set_pad(mapped, pad.is_some_and(|p| p.button(button)));
-        }
-        self.set_pad(P::LeftTrigger, axis(Axis::TriggerLeft) > 0.4);
-        self.set_pad(P::RightTrigger, axis(Axis::TriggerRight) > 0.4);
+        ]
+        .into_iter()
+        .map(|(button, mapped)| (mapped, pad.is_some_and(|p| p.button(button))));
+        self.sample_controller(
+            Vec2::new(axis(Axis::LeftX), -axis(Axis::LeftY)),
+            Vec2::new(axis(Axis::RightX), axis(Axis::RightY)),
+            buttons.chain([
+                (P::LeftTrigger, axis(Axis::TriggerLeft) > 0.4),
+                (P::RightTrigger, axis(Axis::TriggerRight) > 0.4),
+            ]),
+        );
     }
-    fn set_pad(&mut self, pad: PadButton, active: bool) {
-        let id = ButtonId::Pad(pad);
-        if active != self.held.contains(&id) {
-            self.button(id, active);
+
+    /// Apply a physical pad snapshot (also used by deterministic replays).
+    /// The first focused sample establishes a baseline, not fresh presses.
+    pub fn sample_controller(
+        &mut self,
+        left: Vec2,
+        right: Vec2,
+        buttons: impl IntoIterator<Item = (PadButton, bool)>,
+    ) {
+        if !self.focused || self.minimized {
+            return;
         }
+        self.left_stick = deadzone(left);
+        self.mute_stick = (self.resync_pad || self.mute_stick) && self.left_stick != Vec2::ZERO;
+        if self.mute_stick {
+            self.left_stick = Vec2::ZERO;
+        }
+        self.right_stick = deadzone(right);
+        for (pad, active) in buttons {
+            let id = ButtonId::Pad(pad);
+            if self.resync_pad && active {
+                self.held.insert(id);
+                self.muted.insert(id);
+            } else if active != self.held.contains(&id) {
+                self.button(id, active);
+            }
+        }
+        self.resync_pad = false;
     }
 }
 

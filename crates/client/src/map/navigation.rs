@@ -69,6 +69,7 @@ impl Map {
         let mut pointer = self.pointer.unwrap_or(inputs.pointer);
         self.pointer = Some(inputs.pointer);
         let mut direct = self.drag.is_some();
+        let mut recentered = false;
         let mut travel = Vec2::ZERO;
         let mut scrolled = false;
         for event in &inputs.events {
@@ -97,18 +98,24 @@ impl Map {
                 travel += delta;
             }
             if let InputEvent::Button {
-                button: ButtonId::Mouse(1),
+                button,
                 down,
                 repeat: false,
                 ..
             } = *event
             {
-                if down && viewport.contains(pointer) {
+                if down && bindings.buttons(Action::MapCenter).any(|key| key == button) {
+                    self.interrupt();
+                    self.target_center = bounded(Vec2::new(eye.x, eye.z));
+                    recentered = true;
+                    direct = false;
+                    travel = Vec2::ZERO;
+                } else if button == ButtonId::Mouse(1) && down && viewport.contains(pointer) {
                     self.interrupt();
                     self.drag = Some(pointer);
                     direct = true;
                     travel = Vec2::ZERO;
-                } else if !down {
+                } else if button == ButtonId::Mouse(1) && !down {
                     self.drag = None;
                 }
             }
@@ -123,17 +130,14 @@ impl Map {
         if keyboard == Vec3::ZERO {
             self.keyboard = Vec3::ZERO;
         }
-        if bindings.pressed(inputs, Action::MapCenter) {
-            self.interrupt();
-            self.target_center = bounded(Vec2::new(eye.x, eye.z));
-        } else if direct {
+        if direct {
             // Never integrate inertia on the release frame. A stationary
             // hold cancels a flick, but a button-up alone preserves it.
             if travel != Vec2::ZERO || self.drag.is_some() {
                 self.velocity = (travel / dt.max(0.001)).clamp_length_max(900. * self.zoom);
             }
             return;
-        } else if keyboard != Vec3::ZERO {
+        } else if !recentered && keyboard != Vec3::ZERO {
             if self.keyboard == Vec3::ZERO || keyboard.dot(self.keyboard) <= 0. {
                 self.interrupt();
             }
@@ -167,6 +171,35 @@ impl Map {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn later_wheel_or_recenter_wins_across_poll_boundaries() {
+        for split in [false, true] {
+            for wheel_last in [false, true] {
+                let eye = Vec3::new(-1024., 0., -256.);
+                let mut map = Map::default();
+                let mut f = InputFrame::default();
+                f.push(InputEvent::Pointer(Vec2::new(720., 360.)));
+                for last in [false, true] {
+                    if last == wheel_last {
+                        f.push(InputEvent::Scroll(Vec2::Y));
+                    } else {
+                        f.button(ButtonId::Key(32), true);
+                    }
+                    if split || last {
+                        map.input(&f, &Bindings::default(), eye, [1280, 720], 1. / 60.);
+                        f.begin();
+                    }
+                }
+                assert!(map.zoom < 4.);
+                if wheel_last {
+                    assert_eq!(map.target_center, map.center);
+                } else {
+                    assert_eq!(map.target_center, Vec2::new(eye.x, eye.z));
+                }
+            }
+        }
+    }
 
     #[test]
     fn same_poll_release_outside_and_new_press_cancel_coast() {

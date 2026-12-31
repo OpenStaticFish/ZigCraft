@@ -20,6 +20,7 @@ pub(super) struct Rasters {
     active: Option<(u64, MapView)>,
     destination: Option<MapView>,
     received: bool,
+    deferred: Option<MapImage>,
     overview: Option<MapView>,
     pub(super) detail: Option<(MapView, MapPass)>,
 }
@@ -66,6 +67,7 @@ impl Rasters {
         if self.active != Some((id, view)) {
             self.active = Some((id, view));
             self.received = false;
+            self.deferred = None;
         }
     }
 
@@ -81,6 +83,15 @@ impl Rasters {
         self.received = true;
         let view = image.view;
         let overview = view.width == PREVIEW_SIZE;
+        if image.pass == MapPass::Coarse
+            && (self.detail == Some((view, MapPass::Full))
+                || self
+                    .deferred
+                    .as_ref()
+                    .is_some_and(|old| old.pass == MapPass::Full))
+        {
+            return Ok(());
+        }
         let old = if overview {
             self.overview
         } else {
@@ -90,12 +101,12 @@ impl Rasters {
             && coverage(view, camera) == 0.
             && coverage(old, camera) > 0.
         {
+            // The worker won't redeliver a completed request. Keep its
+            // newest pass until the easing camera enters its footprint.
+            self.deferred = Some(image);
             return Ok(());
         }
-        if !overview && image.pass == MapPass::Coarse && self.detail == Some((view, MapPass::Full))
-        {
-            return Ok(());
-        }
+        self.deferred = None;
         renderer.set_texture(
             if overview { OVERVIEW } else { TextureId::MAP },
             view.width,
@@ -106,6 +117,26 @@ impl Rasters {
             self.overview = Some(view);
         } else {
             self.detail = Some((view, image.pass));
+        }
+        Ok(())
+    }
+
+    fn poll<B: Backend>(
+        &mut self,
+        incoming: Option<MapImage>,
+        camera: MapView,
+        renderer: &mut Renderer<B>,
+    ) -> Result<()> {
+        if let Some(image) = incoming {
+            self.accept(image, camera, renderer)?;
+        }
+        if self
+            .deferred
+            .as_ref()
+            .is_some_and(|image| coverage(image.view, camera) > 0.)
+            && let Some(image) = self.deferred.take()
+        {
+            self.accept(image, camera, renderer)?;
         }
         Ok(())
     }
@@ -162,9 +193,8 @@ impl Map {
         world: &mut World,
         renderer: &mut Renderer<B>,
     ) -> Result<()> {
-        if let Some(image) = world.poll_map()? {
-            self.rasters.accept(image, self.view(), renderer)?;
-        }
+        self.rasters
+            .poll(world.poll_map()?, self.view(), renderer)?;
         let destination = Self::raster(self.target_center, self.target_zoom);
         let previous = self.rasters.destination.replace(destination);
         let moving =
@@ -190,6 +220,37 @@ mod tests {
             revision: 0,
             rgba: vec![255; (view.width * view.height * 4) as usize],
         }
+    }
+
+    #[test]
+    fn early_full_recenter_result_is_promoted_without_redelivery() -> Result<()> {
+        let mut renderer = Renderer::new(Recorder::default());
+        let mut map = Map::default();
+        let initial = map.view();
+        map.rasters.detail = Some((initial, MapPass::Full));
+        let eye = Vec3::new(-4096., 80., -256.);
+        let mut f = InputFrame::default();
+        f.button(ButtonId::Key(32), true);
+        let tick = |map: &mut Map, f: &InputFrame| {
+            map.input(f, &Bindings::default(), eye, [1280, 720], 1. / 144.);
+        };
+        tick(&mut map, &f);
+        f.begin();
+        let destination = Map::raster(map.target_center, map.target_zoom);
+        map.rasters.requested(2, destination);
+        map.rasters.poll(
+            Some(image(2, destination, MapPass::Full)),
+            map.view(),
+            &mut renderer,
+        )?;
+        assert_eq!(map.rasters.detail, Some((initial, MapPass::Full)));
+        for _ in 0..60 {
+            tick(&mut map, &f);
+            map.rasters.poll(None, map.view(), &mut renderer)?;
+            map.rasters.requested(2, destination);
+        }
+        assert!(map.ready());
+        Ok(())
     }
 
     #[test]
