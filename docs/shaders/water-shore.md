@@ -46,12 +46,18 @@ fades out as it moves from twice the near distance to the clipping plane.
 The bed takes over absorption with the same weight, so the opaque pass
 already supplies the full submerged color when the surface clips.
 
-Both passes intersect the ray with four water columns around the nearest
-grid corner. This catches top and side entries from a dry cell, and keeps
-a wall beyond a local exit dry. The intervals include aquatic plants
-connected to water. They are empty for reflections and the hand. This
-approximation covers the normal 0.03-block near plane and assumes the last
-column continues beyond the footprint. It does not trace multiple pools.
+Four water columns around the nearest grid corner cover top and side
+entries at the normal 0.03-block near plane. The intervals include aquatic
+plants under water. Reflections and the hand use dry uniforms.
+
+When the camera is near water and water geometry is visible, `WaterExit`
+draws outward crossings into a single-sample depth target before the sky
+and terrain. The nearest exit ends the submerged path, even if it lies
+outside those four columns. A wall behind an exit stays dry as the camera
+moves along a narrow channel. A wall inside a stepped pool stays submerged
+when the ray passes under the step. This tracks the first connected span,
+not multiple disjoint pools. It works with clouds and the opaque prepass
+disabled.
 
 At the streaming limit, submerged rays can miss both the bed and the
 underside. The fading bed and the background use the same deep-water
@@ -62,11 +68,11 @@ the boundary before (`3f11e645`, left) and after the fix (right).
 
 ![Underwater sunset at the streaming limit, before and after](water-horizon.webp)
 
-The two bounds add 32 bytes to the scene uniform. The CPU shares an
-immutable chunk snapshot with each uploaded mesh group so an edit cannot
-change the tint ahead of the visible surface. Changes to voxels or lighting
-can temporarily retain an older chunk (192 KiB of blocks and light plus
-metadata) until the replacement uploads or the chunk is evicted.
+The two bounds add 32 bytes to the scene uniform. Each mesh group publishes
+its water masks only after all uploads succeed. Dry chunks require no mask
+allocation. Wet chunks use one bit per voxel (8 KiB), including while edits
+or light changes await a replacement. The scene does not retain old block
+and light arrays.
 
 ## Cost
 
@@ -80,15 +86,27 @@ application-local allocation, unchanged in each pair.
 | Default, distance 15, 4× MSAA | 9.941 → 10.094 | 0.776 → 0.789 | 368.04 |
 | Low, distance 6, 1× | 3.290 → 3.348 | 0.654 → 0.659 | 117.42 |
 
-With the reflection changes (`f817de4f`) and underwater horizon fix,
-the same run measured 9.930 ms Default and 3.213 ms Low, including
+With the reflection changes (`f817de4f`) and exit depth,
+the same run measured 9.952 ms Default and 3.222 ms Low, including
 0.813 and 0.673 ms for water. Peak local allocation was 368.04 and
 110.40 MiB respectively. Low now skips the planar pass.
+
+The above-water route never schedules `WaterExit`. To measure immersion,
+use the same run with feet `[26, 61.2, -26]` and angles `[-174, 22]`.
+Compared with `68f1d633` (local columns only), the single-sample depth
+target added 8.63 MiB on both presets. It is allocated on first use and
+retained with the scene targets. The frame times include the extra depth
+lookup in sky and terrain. The benchmark groups exit and surface times
+under `water`; the replay reports them separately.
+
+| Underwater | Whole frame (ms) | Exit pass (ms) | Peak local MiB |
+| --- | ---: | ---: | ---: |
+| Default | 13.897 → 14.193 | 0.017 | 532.96 → 541.59 |
+| Low | 2.248 → 2.328 | 0.009 | 110.40 → 119.03 |
 
 For timing, keep just the first step, remove `capture`, set pitch to −48°
 and append 304 copies of `{"live": true}`. Run as above at 1920×1080
 without validation, setting `ZIGCRAFT_LOG_LEVEL=debug` and
 `ZIGCRAFT_GPU_DIAGNOSTICS=1`. Use GPU frame IDs 61–300 from `replay GPU
 timings` (240/240 water samples in each run) and `Vulkan retirement` for
-memory. The measured differences include run-to-run noise. No additional
-depth attachment or render pass is required.
+memory. The measured differences include run-to-run noise.

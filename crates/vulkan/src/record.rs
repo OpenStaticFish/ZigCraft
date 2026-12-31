@@ -3,7 +3,9 @@
 use super::*;
 use ash::vk::{DescriptorBufferInfo as Buf, ImageLayout as Layout};
 use glam::{Mat4, Vec3};
-use zc_render_api::{Commands, Layer, Pass, ProjectionMode, SkyPush, Stats, TextureId};
+use zc_render_api::{
+    Commands, Globals, Layer, Matrix, Pass, ProjectionMode, SkyPush, Stats, TextureId,
+};
 
 mod draws;
 mod effects;
@@ -26,6 +28,16 @@ struct Uniforms {
     hand: Buf,
     shadows: Buf,
     instances: Buf,
+}
+
+impl Uniforms {
+    fn globals(&self, program: Program) -> Buf {
+        match program {
+            Program::Hand => self.hand,
+            Program::Reflection => self.reflection,
+            _ => self.scene,
+        }
+    }
 }
 
 fn world_to_view(basis: &SkyPush) -> Mat4 {
@@ -70,6 +82,7 @@ pub(super) fn prepare(
                 Blur,
             ],
             Pass::Reflection => &[Reflection],
+            Pass::WaterExit => &[WaterExit],
             Pass::Sky => &[Sky],
             Pass::CloudLayer if commands.passes.contains(&Pass::Water) => &[WaterDepth, Cloud],
             Pass::CloudLayer => &[CloudDry],
@@ -97,6 +110,56 @@ pub(super) fn prepare(
     Ok(())
 }
 
+fn reflection_globals(scene: Globals, mode: ProjectionMode, mirror: Matrix) -> Globals {
+    let mut reflected = scene;
+    // Neither reflection path is immersed in the player's local water.
+    // Reference keeps the original unmirrored projection.
+    reflected.water_top = reflected.water_bottom;
+    reflected.render_flags[1] = 0.;
+    if mode == ProjectionMode::Standard {
+        reflected.view_proj = mirror;
+        reflected.view_proj_prev = mirror;
+        reflected.water_projection[3] = -scene.water_projection[3];
+        reflected.sky_ray_offset = [0., 0., 0., -1.];
+        reflected.pbr_params[3] = 0.;
+    }
+    reflected
+}
+
+#[test]
+fn reflection_binds_a_dry_copy_in_both_projections() {
+    let scene = Globals {
+        water_top: [1.; 4],
+        render_flags: [0., 1., 0., 0.],
+        ..Default::default()
+    };
+    let uniforms = Uniforms {
+        scene: Buf::default(),
+        reflection: Buf::default().offset(512),
+        hand: Buf::default().offset(1024),
+        shadows: Buf::default(),
+        instances: Buf::default(),
+    };
+    let mirror = Mat4::IDENTITY.to_cols_array_2d();
+    for mode in [ProjectionMode::Standard, ProjectionMode::Reference] {
+        let reflected = reflection_globals(scene, mode, mirror);
+        assert_eq!(reflected.water_top, reflected.water_bottom);
+        assert_eq!(reflected.render_flags[1], 0.);
+        assert_eq!(
+            reflected.view_proj == mirror,
+            mode == ProjectionMode::Standard
+        );
+    }
+    assert_eq!(
+        uniforms.globals(Program::Reflection).offset,
+        uniforms.reflection.offset
+    );
+    assert_eq!(
+        uniforms.globals(Program::Terrain).offset,
+        uniforms.scene.offset
+    );
+}
+
 pub(super) fn record(
     slot: &mut Slot,
     commands: &Commands<'_>,
@@ -105,20 +168,16 @@ pub(super) fn record(
 ) -> Result<Stats> {
     let cmd = slot.cmd;
     let gpu = slot.gpu.clone();
-    let scene = commands.scene;
-    let mut reflected = scene;
-    // Neither reflection path is immersed in the player's local water.
-    // Reference keeps the original unmirrored projection.
-    reflected.water_top = reflected.water_bottom;
-    if commands.frame.settings.projection_mode == ProjectionMode::Standard {
-        reflected.view_proj = commands.reflection;
-        reflected.view_proj_prev = commands.reflection;
-        reflected.water_projection[3] = -scene.water_projection[3];
-        reflected.sky_ray_offset = [0., 0., 0., -1.];
-        reflected.pbr_params[3] = 0.;
-    }
+    let mut scene = commands.scene;
+    scene.render_flags[1] = f32::from(commands.passes.contains(&Pass::WaterExit));
+    let reflected = reflection_globals(
+        scene,
+        commands.frame.settings.projection_mode,
+        commands.reflection,
+    );
     let mut hand = scene;
     hand.water_top = hand.water_bottom;
+    hand.render_flags[1] = 0.;
     hand.view_proj = Mat4::perspective_rh(
         commands.frame.camera.fov_y,
         commands.render_extent[0] as f32 / commands.render_extent[1] as f32,
@@ -223,6 +282,7 @@ impl Recording<'_> {
                 Pass::Shadow(i) => self.shadow(i as usize)?,
                 Pass::Geometry => self.geometry()?,
                 Pass::Reflection => self.reflection()?,
+                Pass::WaterExit => self.water_exit()?,
                 Pass::Sky => self.sky()?,
                 Pass::CloudLayer => self.cloud_layer()?,
                 Pass::Cloud | Pass::CloudBehindWater => self.composite_clouds(pass)?,

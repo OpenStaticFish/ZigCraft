@@ -14,8 +14,7 @@ float waterThickness(bool exiting, float eye_distance) {
     // A foreground pixel at a partially covered MSAA edge is not a contact.
     if (!(raw > 0.0 && raw < gl_FragCoord.z)) return unknown_depth;
 
-    vec2 planes = global.water_projection.xy;
-    float opaque_z = planes.x * planes.y / (planes.x + raw * (planes.y - planes.x));
+    float opaque_z = waterViewDepth(raw);
     float surface_z = -vViewDepth; // clip W, not radial distance
     return max(opaque_z - surface_z, 0.0) * (eye_distance / surface_z);
 }

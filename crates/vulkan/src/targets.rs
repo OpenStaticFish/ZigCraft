@@ -192,6 +192,9 @@ pub struct Targets {
     pub normals: Image,
     pub velocity: Image,
     pub geometry_depth: Image,
+    // Allocate on the first immersed frame, retaining the view with this
+    // generation's framebuffers without resetting history at the waterline.
+    pub water_exit: Option<Image>,
     // Lazy and retained with this extent's framebuffer cache. Visibility
     // changes must not replace the scene targets or reset temporal history.
     pub clouds: Option<CloudTargets>,
@@ -312,6 +315,7 @@ impl Targets {
             normals: geometry_output(UNORM, key.ssao)?,
             velocity: geometry_output(VELOCITY, key.taa)?,
             geometry_depth: target(geometry, DEPTH)?,
+            water_exit: None,
             clouds: None,
             cloud_allocation_failed: [false; 2],
             ao: target(single(key.ssao), AO)?,

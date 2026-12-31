@@ -31,6 +31,7 @@ impl Diagnostics {
             Pass::Geometry => c"Normals, velocity and depth",
             Pass::Ssao => c"Ambient occlusion",
             Pass::Reflection => c"Planar reflection",
+            Pass::WaterExit => c"Submerged water exits",
             Pass::Sky => c"Sky",
             Pass::CloudLayer => c"Cloud layer",
             Pass::Cloud => c"Clouds",

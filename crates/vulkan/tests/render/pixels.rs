@@ -1030,6 +1030,86 @@ fn water_side_entry_converges_on_the_lit_wall_before_clipping() -> Result<()> {
 
 #[test]
 #[ignore = "requires Vulkan and validation layers"]
+fn water_channel_exit_keeps_the_sky_and_wall_dry_across_a_footprint_shift() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.camera.forward = Vec3::X;
+    f.camera.near = 0.03;
+    f.settings.reflections = false;
+    f.settings.sky = true;
+    f.settings.fog = true;
+    f.sky.fog_end = 32.;
+    f.sky.sun_dir = Vec3::NEG_X;
+    f.sky.horizon_color = Vec3::new(0.9, 0.3, 0.05);
+    let mut face = quad();
+    for v in &mut face {
+        v.pos.swap(0, 2);
+        v.normal = 0x7fff; // +X, exiting
+    }
+    let exit = Draw::new(r.upload_mesh(&face)?, Vec3::X, Layer::Water);
+    for v in &mut face {
+        v.normal = 0x8001; // -X, facing the eye
+    }
+    let mut wall = Draw::new(r.upload_mesh(&face)?, Vec3::X * 4., Layer::Opaque);
+    wall.tint = Vec3::new(1., 0.6, 0.25);
+    for behind in [None, Some(wall)] {
+        f.settings.msaa_samples = if behind.is_some() { 4 } else { 1 };
+        f.settings.geometry_prepass = behind.is_some();
+        f.draws = vec![exit];
+        f.draws.extend(behind);
+        for (x, column) in [(0.49, 1), (0.51, 0)] {
+            f.camera.position.x = x;
+            f.camera_water = [[0.; 2]; 4];
+            let dry = center(&mut r, &f)?;
+            // One channel at 0 <= X < 1. Only its local index changes.
+            f.camera_water[column] = [-1., 1.];
+            f.camera_water[column + 2] = [-1., 1.];
+            let wet = center(&mut r, &f)?;
+            assert_eq!(
+                wet,
+                dry,
+                "backdrop changed at {x}, wall={}",
+                behind.is_some()
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn water_stepped_pool_absorbs_until_the_actual_exit() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.camera.near = 0.03;
+    f.camera.position = Vec3::new(0., -0.2, 0.25);
+    f.camera.forward = Vec3::new(0., 0.4, -1.);
+    let mut wall = Draw::new(r.upload_mesh(&quad())?, Vec3::NEG_Z, Layer::Opaque);
+    wall.tint = Vec3::new(1., 0.6, 0.25);
+    // A far exit behind the wall must not suppress the nearer wet hit.
+    let mut exit = quad();
+    for v in &mut exit {
+        v.normal = 0x7fff7fff;
+    }
+    let exit = r.upload_mesh(&exit)?;
+    f.draws = vec![wall, Draw::new(exit, Vec3::NEG_Z * 2., Layer::Water)];
+    let dry = center(&mut r, &f)?;
+    f.camera_water = [[-1., 1.]; 4];
+    let wet = center(&mut r, &f)?;
+    assert!(dry[0] > 80 && dry != wet, "{dry:?} vs {wet:?}");
+    // Cross Z=0 below Y=0, then hit the wall above Y=0 in deeper water.
+    f.camera_water[2..].fill([-1., 0.]);
+    assert_eq!(center(&mut r, &f)?, wet);
+    // Open a dry gap at Z=0. Now there is a real outward face between
+    // the camera and wall, and the backdrop beyond it should stay dry.
+    f.camera_water[..2].fill([0.; 2]);
+    f.draws.push(Draw::new(exit, Vec3::ZERO, Layer::Water));
+    let separated = center(&mut r, &f)?;
+    f.camera_water = [[0.; 2]; 4];
+    assert_eq!(separated, center(&mut r, &f)?);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
 fn water_horizon_matches_the_submerged_stream_edge() -> Result<()> {
     let (mut r, mut f) = fixture()?;
     f.settings.sky = true;
@@ -1042,19 +1122,29 @@ fn water_horizon_matches_the_submerged_stream_edge() -> Result<()> {
     let horizon = pixel(&open, 160, 90);
     assert!(horizon[2] > horizon[0], "{horizon:?}");
     assert_ne!(horizon, pixel(&dry, 160, 90));
-    // At this angle the underside intersects the ray about 23 blocks
-    // away, inside the 18.56..32 streaming fade. Its backdrop must
-    // already be fully submerged before the surface loses opacity.
-    let fading = pixel(&open, 160, 84);
-    for i in 0..3 {
-        assert!(
-            fading[i].abs_diff(horizon[i]) <= 2,
-            "{fading:?} vs {horizon:?}"
-        );
+    let mut surface = quad();
+    for v in &mut surface {
+        v.pos = [v.pos[0] * 32., 1., v.pos[1] * 32.];
+        v.normal = 0x7fff0000;
     }
+    f.draws.push(Draw::new(
+        r.upload_mesh(&surface)?,
+        Vec3::ZERO,
+        Layer::Water,
+    ));
+    let immersed = capture(&mut r, &f)?;
+    f.camera_water = [[0.; 2]; 4];
+    let above = capture(&mut r, &f)?;
     // A steep upward ray exits before the streaming fade. The visible
     // interface alone will attenuate it, so leave its background intact.
-    assert_eq!(pixel(&open, 160, 45), pixel(&dry, 160, 45));
+    assert_eq!(pixel(&immersed, 160, 45), pixel(&above, 160, 45));
+    // At about 23 blocks the underside has begun to fade. Its backdrop
+    // must already be submerged, with no bright sunset leaking through.
+    let fading = pixel(&immersed, 160, 84);
+    let exposed = pixel(&above, 160, 84);
+    assert!(fading[0] + 15 < exposed[0], "{fading:?} vs {exposed:?}");
+    f.camera_water = [[-8., 1.]; 4];
+    f.draws.clear();
     let mesh = r.upload_mesh(&quad())?;
     f.draws
         .push(Draw::new(mesh, Vec3::NEG_Z * 32., Layer::Opaque));

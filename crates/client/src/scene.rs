@@ -6,16 +6,15 @@ use crate::{Materials, Play, Settings, geometry};
 use anyhow::Result;
 use glam::{Mat4, Quat, Vec3, Vec4};
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
 use zc_environment::clouds::{CloudField, CloudSettings};
 use zc_meshing::{Mesh, Vertex};
 use zc_renderer::{Backend, Camera, Draw, Frame, Layer, Light, MeshId, RenderError, Renderer, Sky};
-use zc_voxel::{BlockId, BlockPos, CHUNK_SIZE_Y, Chunk, ChunkPos, Face};
+use zc_voxel::{BlockId, BlockPos, CHUNK_AREA, CHUNK_VOLUME, Chunk, ChunkPos, Face};
 use zc_world::{LpvGrid, World};
 
 // Sample the half-block neighbourhood of the eye. Even when the eye is
 // dry, the 3 cm near plane can enter a pool across a voxel edge or corner.
-fn camera_water(eye: Vec3, block: impl Fn(BlockPos) -> Option<BlockId>) -> [[f32; 2]; 4] {
+fn camera_water(eye: Vec3, wet: impl Fn(BlockPos) -> bool) -> [[f32; 2]; 4] {
     let start = BlockPos::from_point(eye - Vec3::splat(0.5));
     std::array::from_fn(|i| {
         let mut pos = start;
@@ -25,42 +24,58 @@ fn camera_water(eye: Vec3, block: impl Fn(BlockPos) -> Option<BlockId>) -> [[f32
         if i & 2 != 0 {
             pos = pos.neighbor(Face::South);
         }
-        let mut bottom = None;
-        let mut top = None;
-        // Follow plants up to actual water; dry plants alone do not count.
-        for y in start.y.max(0)..CHUNK_SIZE_Y as i32 {
-            if bottom.is_none() && y > start.y.saturating_add(1) {
-                break;
-            }
-            pos.y = y;
-            match block(pos) {
-                Some(BlockId::WATER) => top = Some(y + 1),
-                Some(plant) if plant.is_aquatic_plant() => (),
-                _ if bottom.is_some() => break,
-                _ => continue,
-            }
-            bottom.get_or_insert(y);
-        }
-        let Some((mut lo, hi)) = bottom.zip(top) else {
-            return [0.; 2];
-        };
-        // A downward ray may reach the bed well below the near plane.
-        for y in (0..lo).rev() {
-            pos.y = y;
-            match block(pos) {
-                Some(id) if id == BlockId::WATER || id.is_aquatic_plant() => lo = y,
-                _ => break,
+        if !wet(pos) {
+            pos = pos.neighbor(Face::Top);
+            if !wet(pos) {
+                return [0.; 2];
             }
         }
-        [lo as f32, hi as f32]
+        let mut bottom = pos;
+        while wet(bottom.neighbor(Face::Bottom)) {
+            bottom.y -= 1;
+        }
+        while wet(pos.neighbor(Face::Top)) {
+            pos.y += 1;
+        }
+        [bottom.y as f32, (pos.y + 1) as f32]
     })
+}
+
+// One bit per voxel in wet chunks, no heap allocation for dry chunks.
+// Scan downward so only plants connected to water above them count.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct WaterMask(Box<[u64]>);
+
+impl WaterMask {
+    fn from_chunk(chunk: &Chunk) -> Self {
+        if !chunk.blocks.contains(&BlockId::WATER) {
+            return Self(Box::default());
+        }
+        let mut bits = vec![0u64; CHUNK_VOLUME / 64];
+        let mut above = [false; CHUNK_AREA];
+        for (index, &id) in chunk.blocks.iter().enumerate().rev() {
+            let wet = &mut above[index % CHUNK_AREA];
+            *wet = id == BlockId::WATER || (*wet && id.is_aquatic_plant());
+            if *wet {
+                bits[index / 64] |= 1 << (index % 64);
+            }
+        }
+        Self(bits.into_boxed_slice())
+    }
+
+    fn contains(&self, pos: BlockPos) -> bool {
+        pos.local().is_some_and(|local| {
+            let i = local.index();
+            !self.0.is_empty() && self.0[i / 64] & (1 << (i % 64)) != 0
+        })
+    }
 }
 
 // Occupancy changes only when the whole seam group has uploaded successfully.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct PublishedChunk {
     parts: Vec<(MeshId, Layer)>,
-    voxels: Arc<Chunk>,
+    water: WaterMask,
 }
 
 #[derive(Default)]
@@ -203,8 +218,9 @@ impl Scene {
 
     fn published_water(&self, eye: Vec3) -> [[f32; 2]; 4] {
         camera_water(eye, |pos| {
-            let chunk = self.chunks.get(&pos.chunk())?;
-            Some(chunk.voxels.blocks[pos.local()?.index()])
+            self.chunks
+                .get(&pos.chunk())
+                .is_some_and(|chunk| chunk.water.contains(pos))
         })
     }
 
@@ -238,8 +254,9 @@ impl Scene {
                     Ok(parts) => {
                         uploaded += mesh.bytes();
                         // mesh_is_current verified the resident revision above.
-                        let voxels = world.chunk_snapshot(change.pos).expect("current mesh");
-                        staged.push((change.pos, PublishedChunk { parts, voxels }));
+                        let water =
+                            WaterMask::from_chunk(world.chunk(change.pos).expect("current mesh"));
+                        staged.push((change.pos, PublishedChunk { parts, water }));
                     }
                     Err(err) => {
                         for (id, _) in staged.drain(..).flat_map(|(_, chunk)| chunk.parts) {
@@ -460,19 +477,19 @@ mod tests {
 
     #[test]
     fn camera_water_tracks_adjacent_pool_through_plants_at_negative_coordinates() {
-        let sample = |pos: BlockPos| {
-            Some(match (pos.x, pos.y, pos.z) {
-                (-1, 89, -17) => BlockId::KELP,
-                (-1, 90..=92, -17) => BlockId::WATER,
-                (0, 89, -17) => BlockId::SEAGRASS,
-                _ => BlockId::AIR,
-            })
-        };
-        let levels = |y| camera_water(Vec3::new(0.01, y, -15.99), sample);
+        let mut chunk = Chunk::new(ChunkPos::new(-1, -2));
+        chunk.set_block(15, 89, 15, BlockId::KELP);
+        for y in 90..=92 {
+            chunk.set_block(15, y, 15, BlockId::WATER);
+        }
+        chunk.set_block(14, 89, 15, BlockId::SEAGRASS);
+        let water = WaterMask::from_chunk(&chunk);
+        assert!(!water.contains(BlockPos::new(-2, 89, -17)));
+        let levels = |y| camera_water(Vec3::new(0.01, y, -15.99), |pos| water.contains(pos));
         assert_eq!(levels(89.1), [[89., 93.], [0.; 2], [0.; 2], [0.; 2]]);
         assert_eq!(levels(93.01), [[89., 93.], [0.; 2], [0.; 2], [0.; 2]]);
         assert_eq!(levels(94.), [[0.; 2]; 4]);
-        assert_eq!(camera_water(Vec3::ZERO, |_| None), [[0.; 2]; 4]);
+        assert_eq!(camera_water(Vec3::ZERO, |_| false), [[0.; 2]; 4]);
     }
 
     fn check_clearance(pose: Vec4) {
@@ -609,6 +626,40 @@ mod tests {
         world.set_block(9, 99, 8, BlockId::STONE)?;
         volume.update(&world, origin, 8, 1.)?;
         assert_ne!(volume.revision, torch);
+        Ok(())
+    }
+
+    #[test]
+    fn deferred_water_edits_retain_at_most_one_bit_per_published_voxel() -> Result<()> {
+        let mut world = flat();
+        let mut renderer = Renderer::new(Recorder::default());
+        let mut scene = Scene::new();
+        world.settle(CENTER)?;
+        let columns = [-8, 8, 24];
+        for x in columns {
+            world.set_block(x, 98, 8, BlockId::WATER)?;
+        }
+        world.settle(CENTER)?;
+        scene.sync(&mut renderer, &mut world, usize::MAX)?;
+        for x in columns {
+            world.set_block(x, 98, 8, BlockId::AIR)?;
+        }
+        world.settle(CENTER)?;
+        scene.sync(&mut renderer, &mut world, 0)?;
+        let retained: usize = scene
+            .chunks
+            .values()
+            .map(|c| size_of_val(&*c.water.0))
+            .sum();
+        assert_eq!(retained, columns.len() * CHUNK_VOLUME / 8);
+        for x in columns {
+            assert_eq!(
+                scene.published_water(Vec3::new(x as f32, 98.2, 8.))[3],
+                [98., 99.]
+            );
+        }
+        scene.sync(&mut renderer, &mut world, usize::MAX)?;
+        assert!(scene.chunks.values().all(|c| c.water.0.is_empty()));
         Ok(())
     }
 

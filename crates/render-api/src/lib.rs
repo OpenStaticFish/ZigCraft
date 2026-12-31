@@ -497,6 +497,7 @@ pub enum Pass {
     Geometry,
     Ssao,
     Reflection,
+    WaterExit,
     CloudLayer,
     Sky,
     Cloud,

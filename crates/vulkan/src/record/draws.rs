@@ -70,20 +70,29 @@ impl Recording<'_> {
             self.sampled(self.resources.textures.cutout_atlas(), atlas)
         };
         let instances = B(self.uniforms.instances);
-        let globals = B(match program {
-            Program::Hand => self.uniforms.hand,
-            Program::Reflection => self.uniforms.reflection,
-            _ => self.uniforms.scene,
-        });
+        let globals = B(self.uniforms.globals(program));
+        // Reflections are recorded before the main camera's exit depth.
+        // Never bind a retained image unless this frame has written it.
+        let water_exit = || {
+            if !matches!(program, Program::Reflection | Program::Hand)
+                && self.commands.passes.contains(&Pass::WaterExit)
+            {
+                self.sampled(t.water_exit.as_ref().unwrap(), Sampler::Nearest)
+            } else {
+                self.tex(TextureId::WHITE, Sampler::Nearest)
+            }
+        };
         let normal = self.tex(TextureId::NORMAL, atlas);
         let shadows = B(self.uniforms.shadows);
         let cmp = self.sampled(&t.fixed.shadow, Sampler::Shadow);
         let environment = self.tex(TextureId::ENVIRONMENT, env);
         match program {
             Program::Shadow => set(&[diffuse, instances]),
-            Program::Sky => set(&[globals, shadows, cmp]),
+            Program::Sky => set(&[globals, shadows, cmp, water_exit()]),
             Program::Geometry => set(&[globals, diffuse, instances, normal]),
-            Program::Outline | Program::WaterDepth => set(&[globals, instances]),
+            Program::Outline | Program::WaterDepth | Program::WaterExit => {
+                set(&[globals, instances])
+            }
             Program::CloudDry => {
                 set(&[globals, self.sampled(&t.depth, Sampler::Nearest), instances])
             }
@@ -132,6 +141,7 @@ impl Recording<'_> {
                     r,
                     g,
                     b,
+                    water_exit(),
                 ])
             }
         }
@@ -165,6 +175,15 @@ impl Recording<'_> {
         if t.key.taa {
             t.velocity.sampled(self.cmd);
         }
+        Ok(())
+    }
+
+    pub(super) fn water_exit(&mut self) -> Result<()> {
+        let depth = self.resources.targets.water_exit.as_ref().unwrap();
+        self.begin(&[], Some((depth, None)), None, false)?;
+        self.draw(Program::WaterExit, Layer::Water, None)?;
+        self.end();
+        depth.sampled(self.cmd);
         Ok(())
     }
 

@@ -4,6 +4,21 @@
 #include "stream_edge.glsl"
 #include "water_optics.glsl"
 
+layout(set = 0, binding = 14) uniform sampler2D uWaterExit;
+
+// The nearest outward crossing ends the connected water span, even beyond
+// the near-plane columns. Internal steps have no face along a submerged ray.
+float waterPathWeight(vec3 ray, float view_z, bool horizon) {
+    float weight = waterEntryWeight(ray, view_z, false);
+    if (weight == 0.0 || global.render_flags.y == 0.0) return weight;
+    float raw = texelFetch(uWaterExit, ivec2(gl_FragCoord.xy), 0).r;
+    if (raw == 0.0) return weight;
+    float exit_z = waterViewDepth(raw);
+    if (!horizon) return exit_z < view_z * 0.99999 ? 0.0 : weight;
+    // Fill behind the distant underside before its alpha starts to fade.
+    return weight * streamEdge(ray.xz * (exit_z / view_z), STREAM_FADE_START * global.fog_color.w);
+}
+
 vec2 skyHash22(vec2 p) {
     float n = skyHash(p);
     return vec2(n, skyHash(p + n));
@@ -65,7 +80,7 @@ vec3 skyBackground(vec3 dir, vec3 horizon, vec4 sky, float height, vec3 sun,
     if (global.water_top != global.water_bottom && global.params.z > 0.5 && global.fog_color.w > 0.0) {
         vec3 ray = dir * (global.fog_color.w / max(length(dir.xz), 0.001));
         float view_z = (global.view_proj * vec4(ray, 0.0)).w;
-        float submerged = waterPathWeight(ray, view_z, WATER_HORIZON);
+        float submerged = waterPathWeight(ray, view_z, true);
         float light_level = clamp(global.lighting.x + global.params.w * 0.25, 0.1, 1.0);
         finalColor = mix(finalColor, waterTint(0.0) * light_level, submerged);
     }

@@ -160,7 +160,7 @@ void main() {
     if (exiting) {
         alpha *= smoothstep(0.0, 0.45, eye_distance);
     } else if (-vViewDepth < 2.0 * global.water_projection.x) {
-        alpha *= 1.0 - waterPathWeight(vFragPosWorld, -vViewDepth, WATER_SURFACE);
+        alpha *= 1.0 - waterEntryWeight(vFragPosWorld, -vViewDepth, true);
     }
     // The destination already contains sky, faded terrain and rear clouds.
     if (global.params.z > 0.5) alpha *= 1.0 - streamEdge(vFragPosWorld.xz, global.fog_color.w);

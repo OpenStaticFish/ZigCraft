@@ -18,6 +18,7 @@ pub enum Program {
     CloudDry,
     CloudComposite,
     WaterDepth,
+    WaterExit,
     Terrain,
     Wireframe,
     Water,
@@ -50,10 +51,10 @@ impl Program {
         use Program::*;
         match self {
             Shadow => &[(1, TEX), (5, SSBO)],
-            Sky => &[(0, UBO), (2, UBO), (3, TEX)],
+            Sky => &[(0, UBO), (2, UBO), (3, TEX), (14, TEX)],
             CloudComposite => &[(0, TEX), (1, TEX), (2, TEX)],
             Geometry => &[(0, UBO), (1, TEX), (5, SSBO), (6, TEX)],
-            Outline | WaterDepth => &[(0, UBO), (5, SSBO)],
+            Outline | WaterDepth | WaterExit => &[(0, UBO), (5, SSBO)],
             CloudDry => &[(0, UBO), (2, TEX), (5, SSBO)],
             Cloud => &[(0, UBO), (1, TEX), (2, TEX), (5, SSBO)],
             Terrain | Reflection | Hand | Wireframe => &[
@@ -71,6 +72,7 @@ impl Program {
                 (11, TEX),
                 (12, TEX),
                 (13, TEX),
+                (14, TEX),
             ],
             Water => &[(0, UBO), (1, TEX), (5, SSBO), (14, TEX), (15, TEX)],
             Ssao(_) => &[(0, TEX), (1, TEX), (2, TEX), (3, UBO)],
@@ -136,6 +138,7 @@ impl Program {
             Outline => (shader!("outline.vert"), shader!("outline.frag")),
             Sky => (shader!("sky.vert"), shader!("sky.frag")),
             WaterDepth => (shader!("water_depth.vert"), shader!("water_depth.frag")),
+            WaterExit => (shader!("water_exit.vert"), shader!("water_depth.frag")),
             CloudComposite if samples != vk::SampleCountFlags::TYPE_1 && gpu.sample_shading => (
                 shader!("post_process.vert"),
                 shader!("cloud_composite_sample.frag"),
@@ -177,7 +180,7 @@ impl Program {
     fn colors(self, gpu: &Gpu) -> &'static [Format] {
         use Program::*;
         match self {
-            Shadow | WaterDepth => &[],
+            Shadow | WaterDepth | WaterExit => &[],
             Geometry => &[UNORM, VELOCITY],
             Cloud => &[HDR, HDR],
             Ssao(_) | Blur => &[AO],
@@ -196,6 +199,7 @@ impl Program {
                 | Reflection
                 | Sky
                 | WaterDepth
+                | WaterExit
                 | CloudComposite
                 | Terrain
                 | Wireframe
@@ -237,6 +241,7 @@ impl Program {
             ],
             Outline => &[(0, F::R32G32B32_SFLOAT), (12, F::R32_UINT)],
             WaterDepth => &[(0, F::R32G32B32_SFLOAT)],
+            WaterExit => &[(0, F::R32G32B32_SFLOAT), (16, F::R32_UINT)],
             Shadow | Geometry => &[
                 (0, F::R32G32B32_SFLOAT),
                 (16, F::R32_UINT),

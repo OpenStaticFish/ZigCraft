@@ -617,7 +617,7 @@ void main() {
                                   : edgeFog(color, vFragPosWorld, fogFactor, skyRay, skyPixel);
     }
 
-    float immersion = waterPathWeight(vFragPosWorld, vViewDepth, WATER_BED);
+    float immersion = waterPathWeight(vFragPosWorld, vViewDepth, false);
     if (immersion > 0.0) {
         float transmission = waterTransmission(viewDistance * immersion);
         float light_level = clamp(global.lighting.x + vSkyLight * global.params.w * 0.25, 0.1, 1.0);

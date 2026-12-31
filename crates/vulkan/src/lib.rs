@@ -369,6 +369,9 @@ impl Vulkan {
             fence_wait_ms += self.prepare_clouds(water, 1 - index)?;
         }
         let t = self.targets.as_mut().unwrap();
+        if commands.passes.contains(&Pass::WaterExit) && t.water_exit.is_none() {
+            t.water_exit = Some(Image::new(&self.gpu, ImageInfo::target(key.size, DEPTH))?);
+        }
         // Only change the backend's execution plan, after validating the
         // caller's full schedule. Keep water, UI, readback and preferences.
         let fallback;
