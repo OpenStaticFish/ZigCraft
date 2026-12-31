@@ -29,6 +29,7 @@ pub struct Atlas {
 
 struct Tile {
     diffuse: Option<PathBuf>,
+    leaf_fallback: Option<PathBuf>,
     normal: Option<PathBuf>,
     roughness: Option<PathBuf>,
     height: Option<PathBuf>,
@@ -65,6 +66,7 @@ impl Tile {
         };
         Self {
             diffuse: channel(&["_diff", ""]).or_else(|| flat(pack, name)),
+            leaf_fallback: None,
             normal: channel(&["_nor_gl", "_normal"]),
             roughness: channel(&["_rough", "_roughness"]),
             height: channel(&["_disp", "_height"]),
@@ -107,7 +109,13 @@ impl Assets {
                 .enumerate()
             {
                 mappings[block.0 as usize][index] = *indices.entry(name).or_insert_with(|| {
-                    tiles.push(Tile::find(&path, name, def.default_color));
+                    let mut tile = Tile::find(&path, name, def.default_color);
+                    // A flat replacement color would seal the entire canopy.
+                    // Prefer the active pack (including aliases) when decodable.
+                    if block.is_leaves() && path != textures.join("default") {
+                        tile.leaf_fallback = flat(&textures.join("default"), name);
+                    }
+                    tiles.push(tile);
                     tiles.len() as u16
                 });
             }
@@ -148,6 +156,7 @@ impl Assets {
             if image.is_some() {
                 loaded += 1;
             }
+            let image = image.or_else(|| pixels(tile.leaf_fallback.as_deref()));
             let normal = pixels(tile.normal.as_deref());
             let roughness = pixels(tile.roughness.as_deref());
             let height = pixels(tile.height.as_deref());
@@ -219,6 +228,28 @@ impl Atlas {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn partial_packs_keep_leaf_cutouts_and_respect_aliases() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("textures");
+        for pack in ["default", "partial"] {
+            std::fs::create_dir_all(root.join(pack)).unwrap();
+        }
+        let mut leaves = RgbaImage::from_pixel(2, 2, Rgba([137, 134, 131, 255]));
+        leaves.put_pixel(0, 0, Rgba([0; 4]));
+        leaves.save(root.join("default/spruce_leaves.png")).unwrap();
+        let assets = Assets::new(dir.path());
+        let atlas = assets.atlas("partial", 16).unwrap();
+        let tile = u32::from(atlas.tiles[BlockId::SPRUCE_LEAVES.0 as usize][0]);
+        let (x, y) = (tile % 16 * 16, tile / 16 * 16);
+        assert_eq!(atlas.diffuse.get_pixel(x, y)[3], 0);
+        assert_eq!(atlas.top_color(BlockId::SPRUCE_LEAVES), [137, 134, 131]);
+        assert_eq!(atlas.loaded, 0);
+        leaves.put_pixel(0, 0, Rgba([12, 34, 56, 255]));
+        leaves.save(root.join("partial/leaves_spruce.png")).unwrap();
+        let custom = assets.atlas("partial", 16).unwrap();
+        assert_eq!(custom.diffuse.get_pixel(x, y).0, [12, 34, 56, 255]);
+    }
     #[test]
     fn stable_tiles_with_missing_and_pbr_textures() {
         let dir = tempfile::tempdir().unwrap();
