@@ -9,7 +9,7 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
-use zc_voxel::GeneratorId;
+use zc_voxel::{GeneratorId, OverworldRevision};
 
 pub const LIGHTING_VERSION: u32 = 1;
 // Legacy readers cap level.dat at 4096 bytes. Do not silently publish a file a
@@ -54,12 +54,37 @@ pub struct Level {
     pub name: String,
     pub seed: u64,
     pub generator: GeneratorId,
+    pub overworld_revision: OverworldRevision,
     pub created_timestamp: i64,
     pub last_played: i64,
     pub spawn_x: i32,
     pub spawn_z: i32,
     pub lighting_algorithm_version: u32,
     pub extra: BTreeMap<String, Value>,
+}
+
+// Pre-revision readers require a top-level seed. Nest the entire document,
+// including extensions, so those readers fail before starting a writer.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Envelope {
+    craftination_v2: VersionedLevel,
+}
+
+#[derive(Deserialize, Serialize)]
+struct VersionedLevel {
+    overworld_revision: u32,
+    #[serde(flatten)]
+    level: Metadata,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Document {
+    // A top-level seed identifies the original schema. Every other unknown
+    // field belongs to extensions, even if it resembles the new envelope.
+    Original(Metadata),
+    Versioned(Envelope),
 }
 
 #[derive(Deserialize, Serialize)]
@@ -93,6 +118,7 @@ impl Level {
             name: name.into(),
             seed,
             generator,
+            overworld_revision: OverworldRevision::default(),
             created_timestamp: now,
             last_played: now,
             spawn_x: 8,
@@ -110,7 +136,13 @@ impl Level {
         let file = atomic::open_file(&dir.join("level.dat"))?
             .ok_or(io::Error::from(io::ErrorKind::NotFound))?;
         let bytes = read_bytes(file)?;
-        let meta: Metadata = serde_json::from_slice(&bytes)?;
+        let (meta, revision) = match serde_json::from_slice(&bytes)? {
+            Document::Original(meta) => (meta, None),
+            Document::Versioned(envelope) => {
+                let inner = envelope.craftination_v2;
+                (inner.level, Some(inner.overworld_revision))
+            }
+        };
         // The old menu wrote the index and optional ID. The save manager
         // wrote only the display name. Rust always supplies all three.
         let legacy = matches!(
@@ -141,6 +173,11 @@ impl Level {
         if generators.iter().any(|&id| id != generator) {
             return Err(Error::Metadata("conflicting generator fields"));
         }
+        let overworld_revision = match (generator, revision) {
+            (GeneratorId::Overworld, None) => OverworldRevision::V3,
+            (GeneratorId::Overworld, Some(4)) | (_, None) => OverworldRevision::V4,
+            _ => return Err(Error::Metadata("unsupported Overworld revision")),
+        };
         let name = meta.name.unwrap_or_else(|| {
             dir.file_name()
                 .unwrap_or_default()
@@ -155,6 +192,7 @@ impl Level {
             name,
             seed: meta.seed,
             generator,
+            overworld_revision,
             last_played,
             created_timestamp: meta.created_timestamp.unwrap_or(last_played),
             spawn_x: meta.spawn_x.unwrap_or(8),
@@ -169,7 +207,9 @@ impl Level {
         if self.lighting_algorithm_version > LIGHTING_VERSION {
             return Err(Error::Metadata("unsupported lighting algorithm"));
         }
-        let meta = Metadata {
+        let versioned = self.generator == GeneratorId::Overworld
+            && self.overworld_revision == OverworldRevision::V4;
+        let mut meta = Metadata {
             name: Some(self.name.clone()),
             seed: self.seed,
             generator_id: Some(self.generator.as_str().to_owned()),
@@ -186,10 +226,27 @@ impl Level {
         // The Zig runtime scans one field per line without tracking nesting.
         // Keep each extension on a single line, so a nested "seed" or
         // "generator_name" cannot override the real field in that reader.
-        let known = serde_json::to_value(meta)?;
+        let known = serde_json::to_value(&meta)?;
         let fields = known.as_object().expect("metadata is a JSON object");
-        if self.extra.keys().any(|key| fields.contains_key(key)) {
+        if self
+            .extra
+            .keys()
+            .any(|key| fields.contains_key(key) || (versioned && key == "overworld_revision"))
+        {
             return Err(Error::Metadata("extension shadows a standard field"));
+        }
+        if versioned {
+            meta.extra.clone_from(&self.extra);
+            let bytes = serde_json::to_vec(&Envelope {
+                craftination_v2: VersionedLevel {
+                    overworld_revision: self.overworld_revision as u32,
+                    level: meta,
+                },
+            })?;
+            if bytes.len() as u64 > MAX_BYTES {
+                return Err(Error::Metadata("larger than 4096 bytes"));
+            }
+            return Ok(bytes);
         }
         let mut bytes = vec![b'{'];
         for (key, value) in fields.iter().chain(&self.extra) {

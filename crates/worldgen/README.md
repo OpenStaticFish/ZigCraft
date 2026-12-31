@@ -13,7 +13,7 @@ The following indices, keys, display names and terrain revisions are stable.
 
 | Index | Key | Name | Revision | Aliases |
 | --- | --- | --- | --- | --- |
-| 0 | `zigcraft:overworld` | Overworld | 3 | normal, overworld |
+| 0 | `zigcraft:overworld` | Overworld | 4 (3 for legacy saves) | normal, overworld |
 | 1 | `zigcraft:flat` | Flat World | 1 | flat |
 | 2 | `zigcraft:shadow-test` | Shadow Test Scene | 1 | test, shadow-test, lighting-test |
 | 3 | `zigcraft:overworld-v2` | Overworld V2 | 3 | overworld-v2, v2, v7 |
@@ -21,13 +21,21 @@ The following indices, keys, display names and terrain revisions are stable.
 When adding a generator, append its identity in `zc-voxel`, implement the
 terrain and query paths in a dedicated module, and add fixtures. Keep old
 implementations available for saves that reference them. Changing the height
-equations or random sequence calls for a new generator identity.
+equations or random sequence requires a distinct persisted revision. New
+normal worlds put all `level.dat` fields, including `overworld_revision: 4`,
+inside `craftination_v2`. Older readers require a top-level `seed` and
+reject this envelope before opening a writer. A top-level seed always
+selects original metadata (revision 3 for normal worlds), preserving all
+extensions, even keys named `overworld_revision` or `craftination_v2`.
+Only the seedless envelope defines a revision; missing, null and unsupported
+revisions inside it fail to open.
 
-Overworld generates a base climate, selects the biome from unmodified
-heights and slopes, blends nearby biome modifiers, then applies surface
-materials, caves, ores and decoration in that order. An unsaved column query
-uses the requested noise detail. Map samples use one central modifier and
-distinguish inland water from ocean water. Loaded map areas can supply an
+Revision 4 shapes relief from continuous climate and region fields, then
+selects biomes and applies surfaces, caves, ores and decoration. Full-detail
+map and column samples use the same heights and waterline as generation.
+Reduced queries drop noise octaves; individual banks can shift. Revision 3
+retains a second height pass blending nearby biome modifiers and uses one
+central modifier on the map. Loaded map areas can supply an
 overlay with live heights and blocks. The renderer checks cancellation
 between rows, including during terrain shading.
 
@@ -71,7 +79,7 @@ centre before its first cancellation check. A seed and coordinate therefore
 cannot recover a unique historical result for every unsaved chunk.
 
 The runtime reads saved chunks first. For missing chunks,
-`Generator::generate` reproduces the original generator's **first request**
+revision 3 `Generator::generate` reproduces the original generator's **first request**
 at each coordinate. It starts at (0, 0) on every call, so a retry, another
 worker or a different exploration route gives the same result. At a distance
 of 256 through 512 blocks inclusive, it skips transitions. Above 512 the
@@ -87,7 +95,8 @@ from storage. A replay has its own centre and leaves normal generation alone.
 use zc_voxel::ChunkPos;
 use zc_worldgen::{Generator, GeneratorId};
 
-let generator = Generator::new(GeneratorId::Overworld, 12345);
+let generator = Generator::with_revision(GeneratorId::Overworld, 12345,
+    Default::default(), zc_worldgen::OverworldRevision::V3);
 let pos = ChunkPos::new(6, 2);
 let cold = generator.generate(pos);
 let mut replay = generator.ordered_replay();
