@@ -142,22 +142,30 @@ before and 1.579/1.597 ms after. Treat this as a local regression check.
 `cargo xtask graphics integration --release` runs the settled edits on Low
 and the [live recording](../tests/replays/surface-live.json) on Medium at
 960×540, radius 2. A `live` step advances the simulation and streams with
-the interactive 16 MiB upload budget once per rendered tick. Only the last
-frame of a step is read back. Each edit has 30 frames to replace both
-meshes; compare the result to the same view four ticks later. The movement
-samples `near`, `stride1` through `stride5` and `east` are consecutive
+the interactive 16 MiB upload budget once per rendered tick. With
+`capture_ticks` the runner also saves frames 1–29 of each glowstone and
+roof edit. The integration check tracks two 24×24 patches on opposite
+sides of x=16. It rejects reversals or overshoot above 0.005 in linear
+luminance and allows at most one tick between the two halfway crossings.
+Each edit has 30 frames to replace both meshes; the result must still
+match the same view four ticks later. The movement samples `near`,
+`stride1` through `stride5` and `east` are consecutive
 frames. The outdoor sequence holds noon and advances cloud drift by one
 block every ten ticks while increasing coverage.
 
-In the [live captures](shaders/surface-live.webp), both edits were stable
+In the [live captures](shaders/surface-live.webp), both sides changed at
+tick 2 in all four edits. The two floor patches rose from 0.008/0.010 to
+0.156/0.185 on placement. Opening the roof raised the two ceiling samples
+from 0.004/0.0001 to 0.621/0.025. All four views matched pixel for pixel
 at frames 30 and 34. Full-frame linear luminance stayed between 0.1742
 and 0.1752 through the crossing, including the drop from 13 to 8 resident
 meshes and recovery to 13. The integration check allows a change of 0.01
 per frame and requires the outdoor sequence to darken at each checkpoint
 (0.282, 0.271, 0.243, 0.225 here). Repeating with the optional LPV + SSAO
 preset above gave 0.1549–0.1560 across the seam and identical pixels at
-frames 30 and 34 of each edit. These captures include the solar-body
-integration from `67c79cd6`.
+frames 30 and 34 of each edit. During removal the two sides darkened on
+ticks 2 and 3 in that run. These captures include the solar-body
+integration from `67c79cd6` and predate the new foliage masks in `05e5c4bf`.
 
 ## Grazing-light regression (#1043)
 

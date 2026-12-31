@@ -25,7 +25,20 @@ fn linear(v: u8) -> f64 {
 }
 
 pub fn mean_luminance(path: &Path) -> Result<f64> {
+    Ok(luminance(&image::open(path)?.into_rgb8()))
+}
+
+pub fn seam_luminance(path: &Path, x: u32, rows: [u32; 2]) -> Result<[f64; 2]> {
     let image = image::open(path)?.into_rgb8();
+    ensure!(
+        image.dimensions() == (960, 540),
+        "unexpected seam capture size"
+    );
+    Ok(rows
+        .map(|y| luminance(&image::imageops::crop_imm(&image, x - 12, y - 12, 24, 24).to_image())))
+}
+
+fn luminance(image: &RgbImage) -> f64 {
     let lut: [f64; 256] = std::array::from_fn(|i| linear(i as u8) / 255.);
     let sum = image
         .pixels()
@@ -34,7 +47,7 @@ pub fn mean_luminance(path: &Path) -> Result<f64> {
             0.2126 * r + 0.7152 * g + 0.0722 * b
         })
         .sum::<f64>();
-    Ok(sum / (f64::from(image.width()) * f64::from(image.height())))
+    sum / (f64::from(image.width()) * f64::from(image.height()))
 }
 
 pub fn compare(expected: &Path, actual: &Path, difference: Option<&Path>) -> Result<Difference> {

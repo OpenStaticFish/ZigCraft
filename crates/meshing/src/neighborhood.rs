@@ -1,8 +1,8 @@
 use zc_voxel::palette;
 use zc_voxel::{Biome, BlockId, Chunk, Face, PackedLight};
 
-/// The four immutable inputs are shared by all meshing stages. Corners use the
-/// nearest X neighbor for tint and AO, and open space for smooth lighting.
+/// The four immutable inputs are shared by all meshing stages. Only tint
+/// clamps missing diagonal samples onto the nearest X neighbor.
 #[derive(Clone, Copy, Default)]
 pub struct Neighbors<'a> {
     pub north: Option<&'a Chunk>,
@@ -120,14 +120,8 @@ impl Samples<'_> {
             let mut q = p;
             q[u] += offset_u;
             q[v] += offset_v;
-            let [x, y, z] = q;
-            if !(0..256).contains(&y) {
-                return 0.0;
-            }
-            let Some((chunk, x, z)) = self.column(x, z, true) else {
-                return 0.0;
-            };
-            let def = chunk.block(x, y as usize, z).def();
+            // An unavailable diagonal is open, not a second copy of a side.
+            let def = self.block(q).def();
             if def.is_solid && !def.is_transparent {
                 1.0
             } else {

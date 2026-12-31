@@ -422,6 +422,55 @@ impl Args {
         Ok(())
     }
 }
+
+fn check_seam_edits(live: &Path) -> Result<()> {
+    // Each pair of 24x24 patches straddles x=16 on the floor or ceiling.
+    // Placement and opening brighten both sides; the reverse edits darken them.
+    for (before, after, x, rows, direction) in [
+        ("before", "lit", 690, [215, 290], 1.),
+        ("east-lit", "removed", 245, [300, 390], -1.),
+        ("roof", "open", 480, [270, 356], 1.),
+        ("hole", "closed", 480, [245, 337], -1.),
+    ] {
+        let sample = |name: &str| super::images::seam_luminance(&live.join(name), x, rows);
+        let start = sample(&format!("{before}.png"))?;
+        let end = sample(&format!("{after}.png"))?;
+        ensure!(
+            (0..2).all(|i| (end[i] - start[i]) * direction > 0.01),
+            "{after} did not relight both sides: {start:?} to {end:?}"
+        );
+        let mut crossed = [0u32; 2];
+        let mut previous = start;
+        for tick in 1..=30 {
+            let current = if tick == 30 {
+                end
+            } else {
+                sample(&format!("{after}.png.{tick:02}.png"))?
+            };
+            for side in 0..2 {
+                if crossed[side] == 0
+                    && (current[side] - (end[side] + start[side]) * 0.5) * direction >= 0.
+                {
+                    crossed[side] = tick;
+                }
+                ensure!(
+                    (current[side] - previous[side]) * direction >= -0.005
+                        && (end[side] - current[side]) * direction >= -0.005,
+                    "{after} tick {tick} side {side} flashed: {previous:?} to {current:?}, expected {end:?}"
+                );
+            }
+            previous = current;
+        }
+        // A worker may finish just after the frame budget was drained.
+        ensure!(
+            crossed[0].abs_diff(crossed[1]) <= 1,
+            "{after} stale seam at ticks {crossed:?}"
+        );
+        println!("Verified {after} through 30 frames, seam transitions at ticks {crossed:?}");
+    }
+    Ok(())
+}
+
 pub fn run(args: Args) -> Result<()> {
     fs::create_dir_all(&args.output)?;
     let data = tempfile::tempdir()?;
@@ -461,10 +510,13 @@ pub fn run(args: Args) -> Result<()> {
                 ("west", "east", false),
                 ("east-lit", "removed", false),
                 ("removed", "dark", true),
+                ("open", "open-stable", true),
+                ("closed", "closed-stable", true),
                 ("clear", "overcast", false),
             ],
         )?;
         let live = args.output.join("surface-live");
+        check_seam_edits(&live)?;
         let luminance =
             |name: &str| super::images::mean_luminance(&live.join(format!("{name}.png")));
         // A sixth of a block per frame moves the texture but should not

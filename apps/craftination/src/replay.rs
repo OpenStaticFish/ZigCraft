@@ -40,6 +40,8 @@ struct Step {
     expect_drift: Option<glam::DVec2>,
     expect_time: Option<f32>,
     capture: Option<String>,
+    /// Also save the intermediate frames of a live checkpoint.
+    capture_ticks: bool,
 }
 
 pub fn run<B: Backend>(
@@ -58,6 +60,18 @@ pub fn run<B: Backend>(
     play.settle()?;
     scene.sync(renderer, &mut play.world, usize::MAX)?;
     for (index, step) in recording.steps.into_iter().enumerate() {
+        if let Some(name) = &step.capture {
+            ensure!(
+                Path::new(name)
+                    .file_name()
+                    .is_some_and(|s| s == name.as_str()),
+                "invalid screenshot name"
+            );
+        }
+        ensure!(
+            !step.capture_ticks || (step.live && step.capture.is_some()),
+            "step {index} needs a named live capture"
+        );
         if let Some(time) = step.time {
             ensure!((0.0..1.0).contains(&time), "invalid time in step {index}");
             play.game.environment.clock.set(time);
@@ -116,12 +130,19 @@ pub fn run<B: Backend>(
                 )?;
                 // The last tick is drawn by the common checkpoint path.
                 if tick + 1 < ticks {
-                    let frame =
+                    let mut frame =
                         scene.frame(renderer, play, materials, &settings, recording.show_hand)?;
-                    ensure!(
-                        renderer.render(&frame)?.rendered,
-                        "skipped live frame in step {index}"
-                    );
+                    frame.capture = step.capture_ticks;
+                    let rendered = renderer.render(&frame)?;
+                    ensure!(rendered.rendered, "skipped live frame in step {index}");
+                    if step.capture_ticks
+                        && let Some(name) = &step.capture
+                    {
+                        crate::capture::write(
+                            &out.join(format!("{name}.{:02}.png", tick + 1)),
+                            &rendered.capture.context("missing live frame")?,
+                        )?;
+                    }
                 }
             }
         }
@@ -193,12 +214,6 @@ pub fn run<B: Backend>(
         }
         ensure!(rendered.rendered, "replay frame was skipped");
         if let Some(name) = step.capture {
-            ensure!(
-                Path::new(&name)
-                    .file_name()
-                    .is_some_and(|s| s == name.as_str()),
-                "invalid screenshot name"
-            );
             crate::capture::write(
                 &out.join(name),
                 &rendered.capture.context("missing replay capture")?,

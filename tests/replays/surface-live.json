@@ -11,6 +11,7 @@
     {
       "live": true,
       "ticks": 30,
+      "capture_ticks": true,
       "input": { "commands": ["place"] },
       "expect": [[[15, 64, 32], "glowstone"]],
       "changed_chunks": [
@@ -42,6 +43,7 @@
     {
       "live": true,
       "ticks": 30,
+      "capture_ticks": true,
       "input": { "commands": ["break"] },
       "expect": [[[15, 64, 32], "air"]],
       "changed_chunks": [
@@ -51,6 +53,34 @@
       "capture": "removed.png"
     },
     { "live": true, "ticks": 4, "capture": "dark.png" },
+    { "live": true, "feet": [15.5, 65, 32.5], "angles": [0, 89], "capture": "roof.png" },
+    {
+      "live": true,
+      "ticks": 30,
+      "capture_ticks": true,
+      "input": { "commands": ["break"] },
+      "expect": [[[15, 70, 32], "air"]],
+      "changed_chunks": [
+        [0, 2],
+        [1, 2]
+      ],
+      "capture": "open.png"
+    },
+    { "live": true, "ticks": 4, "capture": "open-stable.png" },
+    { "live": true, "feet": [14.5, 65, 32.5], "angles": [0, 69], "capture": "hole.png" },
+    {
+      "live": true,
+      "ticks": 30,
+      "capture_ticks": true,
+      "input": { "commands": [{ "select": 7 }, "place"] },
+      "expect": [[[15, 70, 32], "cobblestone"]],
+      "changed_chunks": [
+        [0, 2],
+        [1, 2]
+      ],
+      "capture": "closed.png"
+    },
+    { "live": true, "ticks": 4, "capture": "closed-stable.png" },
     { "feet": [9.5, 66, 25.5], "angles": [-118, -13], "ticks": 0, "capture": "clear.png" },
     {
       "live": true,
