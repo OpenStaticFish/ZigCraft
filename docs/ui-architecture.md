@@ -85,8 +85,9 @@ timeout 360s cargo run --locked --features rmlui -- --skip-present \
 ## Library, creation and settings
 
 The library keeps its selection by save directory across refreshes. The
-first row marks the most recently played world. Up/Down or the d-pad moves
-the selection, scrolling it into view. Play opens the selected save. Delete
+first row marks the most recently played world. Up/Down on the keyboard or
+d-pad moves the selection, scrolling it into view. D-pad Right/Left follows
+Tab/Shift+Tab through the list, detail actions and footer. Play opens the selected save. Delete
 and Delete all worlds each require an explicit confirmation. Invalid names
 stay in the editor; storage failures go through the host's error path.
 

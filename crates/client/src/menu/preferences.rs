@@ -207,14 +207,19 @@ impl Preferences {
                     "{:.2}×",
                     "Lowest dynamic resolution"
                 );
-                range!(
+                // Raising the minimum can also raise the maximum. Reflect the
+                // same bound as Settings::sanitize before formatting either edit.
+                let min = s.dynamic_resolution_min_scale;
+                let step = direction!();
+                if change.is_some() {
+                    s.dynamic_resolution_max_scale =
+                        (s.dynamic_resolution_max_scale + step as f32 * 0.05).clamp(min, 1.);
+                }
+                row!(
                     "Maximum scale",
-                    dynamic_resolution_max_scale,
-                    0.25,
-                    1.,
-                    0.05,
-                    "{:.2}×",
-                    "Highest dynamic resolution"
+                    format!("Highest dynamic resolution   ·   {min:.2}–1"),
+                    format!("{:.2}×", s.dynamic_resolution_max_scale),
+                    false
                 );
                 range!(
                     "Target frame rate",
@@ -689,6 +694,35 @@ impl Preferences {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn maximum_scale_tracks_minimum_through_edits_and_reload() -> Result<()> {
+        let presets = Presets::default();
+        let mut draft = Preferences::new(&Settings::default(), &Bindings::default());
+        let rows = draft.rows(&presets, None)?;
+        let index = |title| rows.iter().position(|r| r.title == title).unwrap();
+        let min = index("Minimum scale");
+        let max = index("Maximum scale");
+        for _ in 0..12 {
+            draft.rows(&presets, Some((max, -1)))?;
+        }
+        let at_floor = draft.rows(&presets, None)?;
+        assert_eq!(at_floor[max].value, "0.50×");
+        assert!(at_floor[max].detail.ends_with("0.50–1"));
+        let raised = draft.rows(&presets, Some((min, 1)))?;
+        assert_eq!(raised[max].value, "0.55×");
+        assert!(raised[max].detail.ends_with("0.55–1"));
+        let blocked = draft.rows(&presets, Some((max, -1)))?;
+        assert_eq!(blocked[max], raised[max]);
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("settings.json");
+        draft.settings.save(&path)?;
+        let mut reopened = Preferences::new(&Settings::load(&path)?, &Bindings::default());
+        let loaded = reopened.rows(&presets, None)?;
+        assert_eq!(loaded[min], raised[min]);
+        assert_eq!(loaded[max], raised[max]);
+        Ok(())
+    }
 
     #[test]
     fn distance_can_cross_sixty_four_without_wrapping_at_the_numeric_limit() -> Result<()> {

@@ -87,7 +87,7 @@ fn key(button: ButtonId) -> Option<Key> {
     })
 }
 
-fn events(
+pub(crate) fn events(
     frame: &InputFrame,
     scale: f32,
     composing: &mut bool,

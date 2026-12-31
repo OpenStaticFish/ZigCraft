@@ -188,12 +188,24 @@ impl Menu {
             return;
         }
         let len = self.worlds.len();
-        // Arrow keys and d-pad move the same selection as a pointer click.
-        frame.events.retain(|event| {
-            let InputEvent::Button { button, down, .. } = event else {
+        // Up/Down browse saves. Keep horizontal traversal on the same focus
+        // path as Tab/Shift+Tab, including the detail pane and footer.
+        frame.events.retain_mut(|event| {
+            let InputEvent::Button {
+                button,
+                down,
+                modifiers,
+                ..
+            } = event
+            else {
                 return true;
             };
             let direction = match button {
+                ButtonId::Pad(PadButton::Left | PadButton::Right) => {
+                    modifiers.shift = *button == ButtonId::Pad(PadButton::Left);
+                    *button = ButtonId::Key(9);
+                    return true;
+                }
                 ButtonId::Key(0x40000052) | ButtonId::Pad(PadButton::Up) => len - 1,
                 ButtonId::Key(0x40000051) | ButtonId::Pad(PadButton::Down) => 1,
                 _ => return true,
@@ -615,6 +627,82 @@ mod tests {
         m.act(Confirm, &s)?;
         assert_eq!(m.selection()?.level.name, long);
         assert_eq!(m.selection()?.dir, entry.dir);
+        Ok(())
+    }
+
+    #[test]
+    fn controller_reaches_egui_library_actions() -> Result<()> {
+        let ctx = egui::Context::default();
+        controller_library_actions(3, 2, |page, frame| {
+            let mut actions = vec![];
+            let input = crate::gui::events(frame, 1., &mut false, || None);
+            let _ = ctx.run(input, |ctx| draw(ctx, page, &mut actions));
+            Ok(actions)
+        })
+    }
+
+    #[cfg(feature = "rmlui")]
+    #[test]
+    fn controller_reaches_native_library_actions() -> Result<()> {
+        use zc_renderer::{Renderer, Ui, recording::Recorder};
+        let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let mut runtime = zc_rmlui::RmlUi::new(&assets)?;
+        let mut renderer = Renderer::new(Recorder {
+            size: [1280, 720],
+            ..Default::default()
+        });
+        let result = controller_library_actions(5, 1, |page, frame| {
+            runtime.render(page, frame, None, &mut renderer, &mut Ui::default())
+        });
+        runtime.shutdown(&mut renderer);
+        result
+    }
+
+    fn controller_library_actions(
+        right_to_delete: usize,
+        left_to_new_world: usize,
+        mut render: impl FnMut(&Page, &InputFrame) -> Result<Vec<Action>>,
+    ) -> Result<()> {
+        use PadButton::{Down, East, Left, Right, South};
+        let dir = tempfile::tempdir()?;
+        let mut m = menu(dir.path());
+        let settings = crate::Settings::default();
+        m.catalog.create("Keep", 42, GeneratorId::Flat)?;
+        m.catalog.create("Keep too", 43, GeneratorId::Flat)?;
+        m.library()?;
+        let mut press = |m: &mut Menu, pad: Option<PadButton>| -> Result<()> {
+            let mut frame = InputFrame::default();
+            if let Some(key) = pad {
+                frame.button(ButtonId::Pad(key), true);
+                frame.button(ButtonId::Pad(key), false);
+            }
+            m.route_input(&mut frame, false);
+            for action in render(&m.page()?.unwrap(), &frame)? {
+                assert!(matches!(m.act(action, &settings)?, Transition::None));
+            }
+            Ok(())
+        };
+        press(&mut m, None)?;
+        press(&mut m, Some(Down))?;
+        assert_eq!(m.selected, Some(1));
+        // egui focuses the selected row; RmlUi keeps Tab traversal separate.
+        for _ in 0..right_to_delete {
+            press(&mut m, Some(Right))?;
+        }
+        press(&mut m, Some(South))?;
+        assert_eq!(m.modal, Some(Modal::Delete));
+        press(&mut m, None)?;
+        press(&mut m, Some(East))?;
+        assert_eq!(m.modal, None);
+        assert_eq!(m.catalog.scan()?.len(), 2);
+        press(&mut m, None)?;
+        for _ in 0..left_to_new_world {
+            press(&mut m, Some(Left))?;
+            press(&mut m, None)?;
+        }
+        press(&mut m, Some(South))?;
+        assert_eq!(m.screen, Screen::Create);
+        assert_eq!(m.form.name, "World 3");
         Ok(())
     }
 

@@ -165,7 +165,7 @@ impl Layout {
                 if n == 0 {
                     "No saved worlds yet."
                 } else {
-                    "Select a world or use the arrow keys to browse."
+                    "Up/Down to browse   ·   Tab or D-pad Left/Right for actions"
                 }
                 .into(),
             ),

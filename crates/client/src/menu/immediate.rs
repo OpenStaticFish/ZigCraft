@@ -73,6 +73,9 @@ fn button(text: impl Into<String>, style: Style, size: Vec2) -> impl Widget {
         }
         let response = button.ui(ui);
         ui.spacing_mut().button_padding = padding;
+        if response.gained_focus() {
+            response.scroll_to_me(None);
+        }
         indicator(ui, &response, style == Style::Selected);
         response
     }
@@ -508,7 +511,7 @@ fn library(ui: &mut Ui, worlds: &[WorldRow], selected: Option<usize>, actions: &
         detail(
             ui,
             format!(
-                "{} saved   ·   Recent first   ·   Select a world or use the arrow keys to browse.",
+                "{} saved   ·   Recent first   ·   Up/Down to browse   ·   Tab or D-pad Left/Right for actions",
                 worlds.len()
             ),
         );
