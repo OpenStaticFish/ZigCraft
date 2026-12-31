@@ -1,4 +1,4 @@
-//! Reference map and column data captured with ZigCraft 6346dc24, Zig 0.16.0.
+//! Reference columns from ZigCraft 6346dc24 (Zig 0.16.0) and atlas raster fixtures.
 use std::fmt::Write;
 use zc_voxel::BlockId;
 use zc_worldgen::map::{MapPass, MapView, render};
@@ -229,7 +229,64 @@ fn map_projection_preserves_marker_positions_and_sampling_scale() {
 }
 
 #[test]
-fn map_pixels_match_original_live_terrain_shading_and_water() {
+fn inland_water_keeps_its_tint_across_the_residency_boundary() {
+    let generator = Generator::new(GeneratorId::Overworld, 42);
+    let river = MapView {
+        center_x: -1024.,
+        center_z: -924.,
+        ..view()
+    };
+    let water = render(&generator, river, MapPass::Full, |_, _| None, || false).unwrap();
+    let resident = render(
+        &generator,
+        river,
+        MapPass::Full,
+        |x, _| (x < -1024).then_some((64, BlockId::WATER)),
+        || false,
+    )
+    .unwrap();
+    let row = 8 * 16 * 4;
+    assert_eq!(&water[row..row + 32], &resident[row..row + 32]);
+}
+
+#[test]
+fn atlas_separates_shore_elevation_and_zoom_dependent_contours() {
+    let generator = Generator::new(GeneratorId::Flat, 42);
+    let raster = |scale, surface: fn(i32) -> (u8, BlockId)| {
+        render(
+            &generator,
+            MapView { scale, ..view() },
+            MapPass::Full,
+            |x, _| Some(surface(x)),
+            || false,
+        )
+        .unwrap()
+    };
+    let pixel = |image: &[u8], x: usize| image.as_chunks::<4>().0[8 * 16 + x];
+    let shore = raster(1., |x| {
+        if x < 0 {
+            (64, BlockId::WATER)
+        } else {
+            (65, BlockId::SAND)
+        }
+    });
+    let water = pixel(&shore, 4);
+    let rim = pixel(&shore, 7);
+    let beach = pixel(&shore, 12);
+    assert!(water[2] > water[0] && beach[0] > beach[2]);
+    assert!(rim[1] > water[1] && rim[2] > rim[0]);
+    let low = pixel(&raster(1., |_| (68, BlockId::GRASS)), 8);
+    let high = pixel(&raster(1., |_| (210, BlockId::GRASS)), 8);
+    assert!(low[1] > low[0] && high[2] > low[2] + 80);
+    for scale in [1., 16.] {
+        let step = raster(scale, |x| (if x < 0 { 71 } else { 72 }, BlockId::GRASS));
+        let flat = raster(scale, |x| (if x < 0 { 70 } else { 71 }, BlockId::GRASS));
+        assert_eq!(pixel(&step, 8)[0] < pixel(&flat, 8)[0], scale == 1.);
+    }
+}
+
+#[test]
+fn atlas_pixels_cover_live_terrain_shading_and_water() {
     fn overlay(x: i32, z: i32) -> Option<(u8, BlockId)> {
         if (0..16).contains(&x) && (0..16).contains(&z) {
             let i = (x + z * 16) as u8;
@@ -260,50 +317,45 @@ fn map_pixels_match_original_live_terrain_shading_and_water() {
         height: 58,
     };
     for (id, seed, hashes) in [
-        (GeneratorId::Overworld, 42, [0xb8446732, 0x7abc54cb, 0]),
+        (
+            GeneratorId::Overworld,
+            42,
+            [0x20c7c12a, 0x9f519afc, 0x58b2aef7],
+        ),
         (
             GeneratorId::Overworld,
             u64::MAX,
-            [0x80aca7c2, 0xf0ca99e2, 0],
+            [0xd5d1f02b, 0xd815a2b9, 0xfb4e9b3e],
         ),
-        (GeneratorId::Flat, 42, [0xc1957161, 0xd479160e, 0xb1048349]),
+        (GeneratorId::Flat, 42, [0x39ce5d62, 0x7600494f, 0x7600494f]),
         (
             GeneratorId::ShadowTest,
             42,
-            [0xc8b44fde, 0x4214f850, 0x4214f850],
+            [0x38405ab4, 0xa1a55731, 0xa1a55731],
         ),
         (
             GeneratorId::OverworldV2,
             42,
-            [0xbaa04a12, 0x2392b26c, 0x89c05ff1],
+            [0x25bca9d6, 0x6ef7bcfb, 0xf40d3434],
         ),
         (
             GeneratorId::OverworldV2,
             u64::MAX,
-            [0x4f0a3935, 0xabacca5f, 0xfa35ff28],
+            [0x2693586c, 0x46fd58d3, 0x7ed6bdc4],
         ),
     ] {
         let g = Generator::with_revision(id, seed, Default::default(), V3);
         let pixels = |v, p| crc32fast::hash(&render(&g, v, p, overlay, || false).unwrap());
-        assert_eq!(pixels(first, MapPass::Full), 0xcd770bb5);
+        assert_eq!(pixels(first, MapPass::Full), 0x4f7974e4, "{id} {seed} live");
         assert_eq!(
-            pixels(second, MapPass::Full),
-            hashes[0],
-            "{id} {seed} full 2.25"
-        );
-        assert_eq!(
-            pixels(third, MapPass::Full),
-            hashes[1],
-            "{id} {seed} full 8"
-        );
-        // Coarse Overworld used the invalid zero-octave field.
-        if id != GeneratorId::Overworld {
-            assert_eq!(
+            [
+                pixels(second, MapPass::Full),
+                pixels(third, MapPass::Full),
                 pixels(third, MapPass::Coarse),
-                hashes[2],
-                "{id} {seed} preview"
-            );
-        }
+            ],
+            hashes,
+            "{id} {seed}: full 2.25, full 8, preview 8"
+        );
     }
 }
 
