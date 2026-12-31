@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 import unittest
 
-from opencode_verdict import decision
+from opencode_verdict import decision, parse_verdict
 
 HEAD, BASE = "a" * 40, "b" * 40
 CANDIDATE = "d" * 40
@@ -21,21 +21,21 @@ class Verdict(unittest.TestCase):
     def test_severity(self):
         for recommendation in ("MERGE", "MERGE WITH FIXES", "DO NOT MERGE"):
             verdict = dict(VERDICT, recommendation=recommendation)
-            self.assertEqual(decision(json.dumps(verdict), HEAD), "success")
+            self.assertEqual(decision(parse_verdict(json.dumps(verdict), HEAD)), "success")
             for field in ("critical_issues", "high_priority_issues"):
-                self.assertEqual(decision(json.dumps({**verdict, field: 1}), HEAD), "failure")
+                self.assertEqual(decision(parse_verdict(json.dumps({**verdict, field: 1}), HEAD)), "failure")
 
     def test_invalid(self):
         text = json.dumps(VERDICT)
         for bad in ("", "{}", text + text, '{"critical_issues":1,' + text[1:],
                     text.replace("5,", "05,"), text.replace(HEAD, BASE)):
             with self.assertRaises(ValueError):
-                decision(bad, HEAD)
+                parse_verdict(bad, HEAD)
         for change in (dict(extra=1), dict(critical_issues=False), dict(high_priority_issues=-1),
                        dict(medium_priority_issues=1.5), dict(overall_confidence_score=101),
                        dict(recommendation="OK")):
             with self.assertRaises(ValueError):
-                decision(json.dumps({**VERDICT, **change}), HEAD)
+                parse_verdict(json.dumps({**VERDICT, **change}), HEAD)
 
 
 GH = r"""#!/usr/bin/env bash
@@ -94,11 +94,28 @@ class Review(unittest.TestCase):
             path = self.root / name
             path.write_text(text)
             path.chmod(0o755)
-        headings = ("Summary", "Review Metadata", "Critical Issues", "High Priority Issues",
-                    "Medium Priority Issues", "Low Priority Suggestions", "SOLID Principles Score",
-                    "Final Assessment")
-        prose = "".join(f"## {title}\nNone identified.\n" for title in headings)
-        prose = prose.replace("None identified.", "Review prose", 1)
+        prose = f"""## 📋 Summary
+Review prose for a CI change. No linked issues.
+## 📌 Review Metadata
+- **Reviewed Commit SHA:** `{HEAD}`
+- **Reviewed PR:** #7
+## 🔴 Critical Issues (Must Fix - Blocks Merge)
+None identified.
+## ⚠️ High Priority Issues (Must Fix - Blocks Merge)
+None identified.
+## 💡 Medium Priority Issues (Advisory)
+None identified.
+## ℹ️ Low Priority Suggestions (Optional)
+None identified.
+## 📊 SOLID Principles Score
+| Principle | Score | Notes |
+| Average | 8 | Isolated policy |
+## 🎯 Final Assessment
+### Overall Confidence Score: 1%
+### Verdict:
+**MERGE WITH FIXES**
+Live verification pending.
+"""
         self.result = f"{prose}Review complete: {HEAD}\n```json\n{json.dumps(VERDICT)}\n```\n"
 
     def invoke(self, *args, ok=True, **env):
@@ -106,7 +123,7 @@ class Review(unittest.TestCase):
         for name, obj in (("event", self.event), ("pr", self.pr)):
             (self.root / name).write_text(json.dumps(obj))
         (self.root / "result").write_text(self.result)
-        defaults = dict(PATH=f"{self.root}:{os.environ['PATH']}", FIX=str(self.root),
+        defaults = dict(PATH=f"{self.root}:{os.environ['PATH']}", FIX=str(self.root), APP="15368",
                         GITHUB_EVENT_PATH=str(self.root / "event"), GITHUB_EVENT_NAME="workflow_run",
                         GITHUB_REPOSITORY=REPO, GITHUB_ACTOR="dev", GITHUB_TRIGGERING_ACTOR="dev",
                         GITHUB_SERVER_URL="https://github.com", GITHUB_RUN_ID="1", GITHUB_RUN_ATTEMPT="1",
@@ -132,7 +149,8 @@ class Review(unittest.TestCase):
         self.assertNotIn("graphql", self.invoke("publish", REVIEW_RESULT="success"))
 
     def test_protection_required_before_auto_merge(self):
-        for override in (dict(GATE="other"), dict(APP="123"), dict(SOURCE="other")):
+        for override in (dict(GATE="other"), dict(APP="123"), dict(APP=""),
+                         dict(SOURCE="other"), dict(GITHUB_RUN_ATTEMPT="2")):
             log = self.invoke("publish", REVIEW_RESULT="success", ok=False, **override)
             self.assertNotIn("graphql", log)
             self.assertNotIn("state=success", log)
@@ -144,19 +162,22 @@ class Review(unittest.TestCase):
     def test_incomplete_and_blocking(self):
         original = self.result
         for self.result in ("", original.replace("Review complete", "Partial"), original + "extra",
-                            original.replace("## Summary", "Placeholder"),
+                             original.replace("## 📋 Summary", "Placeholder"),
+                             original.replace("**Reviewed PR:** #7", "None identified."),
+                             original.replace("### Verdict:", "None identified."),
                             original.replace("```json", "Extra\n```json"),
                             original.replace("```json", f"Review complete: {HEAD}\n```json")):
             self.assertNotIn("state=success", self.invoke(ok=False))
         self.result = original.replace('"critical_issues": 0', '"critical_issues": 1').replace(
-            "Critical Issues\nNone identified.", "Critical Issues\n**[CRITICAL]** data loss")
+            "None identified.", "**[CRITICAL]** data loss", 1)
         self.assertIn("context=ai-merge-gate -f state=failure", self.invoke(ok=False))
         self.assertFalse((self.root / "output").exists())
 
     def test_contradictory_blockers(self):
         original = self.result
         for section, tag in (("High Priority Issues", "HIGH"), ("Critical Issues", "CRITICAL")):
-            self.result = original.replace(f"{section}\nNone identified.", f"{section}\n**[{tag}]** bug")
+            header = f"{section} (Must Fix - Blocks Merge)\n"
+            self.result = original.replace(header + "None identified.", header + f"**[{tag}]** bug")
             self.assertNotIn("state=success", self.invoke(ok=False))
             self.assertFalse((self.root / "comment").exists())
             self.assertFalse((self.root / "output").exists())

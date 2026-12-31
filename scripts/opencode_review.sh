@@ -82,21 +82,24 @@ check_candidate() {
         jq -e --arg base "$base" --arg head "$head" '[.parents[].sha] == [$base, $head]' >/dev/null
 }
 check_protection() {
-    # Effective rules include inherited rulesets. The current rules accept
-    # any source, so independently verify the latest status and its owner.
+    # GitHub enforces the Actions app at merge time. Also verify this run
+    # owns both pending statuses before requesting or releasing auto-merge.
     gh api "$repo/rules/branches/dev" | jq -e '
         [.[] | select(.type == "required_status_checks") |
             .parameters.required_status_checks[]] as $checks |
         (["ai-merge-gate","build","unit-test"] - [$checks[].context] | length == 0)
         and all($checks[] | select(.context == "ai-merge-gate");
-            .integration_id == null or .integration_id == 15368)
+            .integration_id == 15368)
         ' >/dev/null || { echo "Cannot verify required dev checks for GitHub Actions" >&2; exit 1; }
     local sha
     for sha in "$head" "$CANDIDATE"; do
         gh api "$repo/commits/$sha/statuses?per_page=100" | jq -e --arg run "$run" '
             first(.[] | select(.context == "ai-merge-gate")) |
             .state == "pending" and .target_url == $run and .creator.id == 41898282
-            and .creator.login == "github-actions[bot]"' >/dev/null
+            and .creator.login == "github-actions[bot]"' >/dev/null || {
+                echo 'Missing pending gate for this attempt. Re-run all jobs or dispatch a fresh review.' >&2
+                exit 1
+            }
     done
 }
 check_target
@@ -197,7 +200,7 @@ awk -v verdict="$tmp/verdict" -v prose="$tmp/prose" '
     stage == 1 { print > verdict }
     END { if (stage != 2) exit 1 }
 ' "$tmp/result"
-decision=$(python3 scripts/opencode_verdict.py "$head" "$tmp/prose" < "$tmp/verdict")
+decision=$(python3 scripts/opencode_verdict.py "$head" "$tmp/prose" "$number" < "$tmp/verdict")
 
 {
     printf '%s\n<!-- zigcraft-static-review -->\n### AI merge gate · %s\n\nBase %s.\n\n' "$marker" "$head" "$base"

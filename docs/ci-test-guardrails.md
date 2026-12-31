@@ -191,8 +191,9 @@ stays pinned to stable. Look for the matching profile's log on failure.
   review. Medium and low findings, confidence and recommendation are advisory.
   Missing, incomplete, invalid, failed or stale reviews cannot pass.
   Rollout requires effective `dev` rules for `build`, `unit-test` and
-  `ai-merge-gate` accepting the GitHub Actions gate. The current rules allow
-  any source. The publisher checks the rules and verifies this run's pending
+  `ai-merge-gate`, with the gate restricted to GitHub Actions (app `15368`).
+  This trusts the Actions app across workflows. The publisher refuses
+  unrestricted sources and verifies this run's pending
   GitHub Actions statuses on both head and candidate before requesting merge
   and before posting success. If either check fails, publication stops.
   After successful inference, a separate job requests GitHub squash auto-merge
@@ -203,6 +204,8 @@ stays pinned to stable. Look for the matching profile's log on failure.
   fresh review (push an update or use recovery). GitHub enforces `build`, `unit-test`,
   thread resolution and all other branch rules. For recovery, dispatch
   `opencode-pr.yml` on `dev` with `pr_number` and the full current `head_sha`.
+  For retries, rerun **all jobs** so both pending statuses belong to the
+  same attempt. Rerunning only failed jobs cannot refresh the binding.
   If another auto-merge method is already selected, a maintainer must
   disable that request before recovery.
 - [Workflow Validation](../.github/workflows/workflow-validation.yml)
