@@ -1,4 +1,4 @@
-// Linear atmospheric background only. Celestial bodies remain in sky.frag.
+// Linear atmospheric background only. Celestial bodies live in sky_background.glsl.
 vec3 atmosphere(vec3 dir, vec3 horizon, vec4 sky, float height, vec3 sun, vec3 radiance) {
     float altitude = smoothstep(96.0, 640.0, height);
     float elevation = max(dir.y, 0.0);

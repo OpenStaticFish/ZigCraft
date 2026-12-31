@@ -109,7 +109,7 @@ pub(super) fn record(
     let mut reflected = scene;
     reflected.view_proj = commands.reflection;
     reflected.view_proj_prev = commands.reflection;
-    reflected.sky_ray_offset = [0.; 4];
+    reflected.sky_ray_offset = [0., 0., 0., -1.];
     reflected.pbr_params[3] = 0.;
     let mut hand = scene;
     hand.view_proj = Mat4::perspective_rh(

@@ -49,7 +49,9 @@ coverage and use thickness-weighted color within each layer. Without sample
 shading, enabling clouds and water together selects one scene sample so
 both depths are evaluated at the same position. Dry views need only one
 accumulator. Water depth and the rear accumulator are allocated on first
-joint use and retained with the scene generation. If optional images
+joint use and retained while clouds are enabled. Switching clouds off
+retires both frame slots before releasing cached framebuffers and cloud
+images. If optional images
 do not fit, the backend retries after retiring an overlapping generation
 when present, then skips only the failed configuration until the next
 target generation. Dry views can still allocate or reuse the front layer
@@ -67,8 +69,10 @@ velocity fades to zero with the surface. At and below the horizon they
 converge on the snapshot's linear horizon RGB. The star filter expands
 to neighboring cells when the projected footprint crosses cell margins.
 The clear-sky fraction travels in the zenith's fourth component. In
-`sky.frag`, `solarBody` is the only solid sun contribution; return zero
+`sky_background.glsl`, `solarBody` is the only solid sun contribution; return zero
 there when drawing a sphere separately. Its surrounding glow is atmospheric.
+The stream fade blends in this same background, including sun, moon and
+stars, so nearby ridges occlude the discs and fully faded ones do not.
 
 ## Extension and verification
 

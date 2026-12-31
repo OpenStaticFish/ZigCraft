@@ -39,7 +39,7 @@ pub struct Globals {
     pub lpv_origin: [f32; 4],
     /// Linear zenith RGB and clear-sky transmission for directional haze.
     pub sky_color: [f32; 4],
-    /// World-space correction per unit clip W from geometry to the sky ray.
+    /// XYZ: world-space correction per clip W. W: moon intensity, negative if sky is off.
     pub sky_ray_offset: [f32; 4],
 }
 

@@ -341,6 +341,17 @@ impl Vulkan {
             }
         }
         let settings = commands.frame.settings;
+        if !settings.clouds {
+            if self.targets.as_ref().unwrap().clouds.is_some() {
+                // This slot has retired already. Release cached compatibility
+                // framebuffers before their views, after the last other use.
+                fence_wait_ms += self.retire(1 - index)?;
+                let targets = self.targets.as_mut().unwrap();
+                targets.framebuffers = compat::Framebuffers::new(&self.gpu);
+                targets.clouds = None;
+            }
+            self.targets.as_mut().unwrap().cloud_allocation_failed = [false; 2];
+        }
         let atlas = self.textures.get(TextureId::ATLAS);
         let tile = [atlas.extent.width / 16, atlas.extent.height / 16];
         let levels = atlas.range.level_count;

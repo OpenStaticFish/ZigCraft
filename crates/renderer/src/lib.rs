@@ -445,7 +445,7 @@ fn globals(
         // camera space and rotate back to the unjittered world ray.
         sky_ray_offset: (-view.right * (view.projection.z_axis.x / view.projection.x_axis.x)
             - view.up * (view.projection.z_axis.y / view.projection.y_axis.y))
-            .extend(0.)
+            .extend(if s.sky { sky.moon_intensity } else { -1. })
             .to_array(),
     }
 }

@@ -892,6 +892,54 @@ fn ssao_tracks_world_normals_while_turning_the_camera() -> Result<()> {
 
 #[test]
 #[ignore = "requires Vulkan and validation layers"]
+fn sky_low_discs_cross_faded_ridges_but_not_near_terrain() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.sky = true;
+    f.settings.fog = true;
+    f.settings.water = true;
+    f.settings.reflections = false;
+    f.sky.fog_end = 4.;
+    f.sky.horizon_color = Vec3::splat(0.03);
+    f.sky.fog_color = f.sky.horizon_color;
+    f.sky.sky_color = Vec3::splat(0.02);
+    let slope = (f.camera.fov_y * 0.5).tan() / 9.;
+    let direction = Vec3::new(0., slope, -1.).normalize();
+    let mesh = r.upload_mesh(&quad())?;
+    // The disc center and the top of each quad both project to row 80.
+    let ridge = |distance: f32, layer| {
+        Draw::new(mesh, Vec3::new(0., slope * distance - 1., -distance), layer)
+    };
+    for moon in [false, true] {
+        f.draws.clear();
+        f.sky.sun_dir = if moon { -direction } else { direction };
+        f.sky.sun_intensity = if moon { 0. } else { 1. };
+        f.sky.moon_intensity = if moon { 1. } else { 0. };
+        let sky = capture(&mut r, &f)?;
+        assert!(pixel(&sky, 160, 81)[0] > pixel(&sky, 175, 81)[0] + 30);
+        for layer in [Layer::Opaque, Layer::Water] {
+            f.draws = vec![ridge(5., layer)];
+            let faded = capture(&mut r, &f)?;
+            for y in 76..85 {
+                let edge = pixel(&faded, 160, y);
+                let reference = pixel(&sky, 160, y);
+                for i in 0..3 {
+                    assert!(
+                        edge[i].abs_diff(reference[i]) <= 2,
+                        "moon={moon} {layer:?} y={y}: {edge:?} vs {reference:?}"
+                    );
+                }
+            }
+        }
+        f.draws = vec![ridge(2., Layer::Opaque)];
+        let near = capture(&mut r, &f)?;
+        assert_eq!(pixel(&near, 160, 78), pixel(&sky, 160, 78));
+        assert_ne!(pixel(&near, 160, 81), pixel(&sky, 160, 81));
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
 fn sky_matches_elevated_terrain_and_water_at_the_stream_edge() -> Result<()> {
     let (mut r, mut f) = fixture()?;
     f.settings.sky = true;
@@ -1103,6 +1151,54 @@ fn sky_no_sample_shading_uses_one_depth_at_a_sloping_water_crossing() -> Result<
         colors.push(pixel(&actual, 160, 90));
     }
     assert_ne!(colors[0], colors[1]);
+    // With water disabled the compatibility compositor must retain 4x.
+    // Place the right edge at x=160.25: one sample, but not the center.
+    f.settings.water = false;
+    f.settings.sky = false;
+    f.draws.clear();
+    let empty = pixel(&capture(&mut r, &f)?, 160, 90);
+    f.draws.push(Draw::new(
+        r.upload_mesh(&quad())?,
+        Vec3::new(-1. + pixel_width * 0.25, 0., -4.),
+        Layer::Cloud,
+    ));
+    let partial = pixel(&capture(&mut r, &f)?, 160, 90);
+    assert_eq!(r.backend().effective_samples(), Some(4));
+    f.settings.msaa_samples = 1;
+    assert_eq!(pixel(&capture(&mut r, &f)?, 160, 90), empty);
+    f.draws[0].model = Mat4::from_translation(Vec3::NEG_Z * 4.);
+    let full = pixel(&capture(&mut r, &f)?, 160, 90);
+    assert!(empty[0] < partial[0] && partial[0] < full[0]);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn sky_disabling_clouds_reclaims_wet_images_without_resizing() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.msaa_samples = 1;
+    f.settings.water = true;
+    f.settings.clouds = false;
+    let id = r.upload_mesh(&quad())?;
+    f.draws.push(Draw::new(id, Vec3::NEG_Z * 6., Layer::Water));
+    f.draws.push(Draw::new(id, Vec3::NEG_Z * 4., Layer::Cloud));
+    let base = r.render(&f)?;
+    f.settings.clouds = true;
+    // Submit without readback so disabling must handle in-flight attachments.
+    f.capture = false;
+    let wet = r.render(&f)?;
+    assert_eq!(wet.stats.texture_count, base.stats.texture_count + 3);
+    assert!(wet.stats.texture_bytes > base.stats.texture_bytes);
+    f.settings.clouds = false;
+    f.capture = true;
+    let disabled = r.render(&f)?;
+    assert_eq!(r.backend().effective_samples(), Some(1));
+    assert_eq!(disabled.stats.texture_bytes, base.stats.texture_bytes);
+    assert_eq!(disabled.stats.texture_count, base.stats.texture_count);
+    let water = base.capture.unwrap();
+    assert_eq!(changed_pixels(&water, &disabled.capture.unwrap()), 0);
+    f.settings.clouds = true;
+    assert_ne!(changed_pixels(&water, &capture(&mut r, &f)?), 0);
     Ok(())
 }
 
