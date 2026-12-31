@@ -38,5 +38,5 @@ void main() {
     vec3 dir = normalize(vWorldDir);
     FragColor = vec4(skyBackground(dir, pc.horizon_color.rgb, pc.sky_color,
         pc.time.z, normalize(pc.sun_dir.xyz), global.sun_color.rgb * pc.params.z,
-        pc.params.w, starFootprint(dir)), 1.0);
+        pc.params.w, skyFootprint(dir)), 1.0);
 }
