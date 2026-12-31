@@ -103,7 +103,7 @@ layout(set = 0, binding = 2) uniform ShadowUniforms {
     vec4 overlap_starts;
     vec4 shadow_texel_sizes;
     vec4 shadow_depth_spans;
-    vec4 shadow_params; // y = inverse resolution
+    vec4 shadow_params; // x = rasterization allowance in texels, y = inverse resolution
     vec4 fade_params; // x = fade start, y = configured shadow distance
 } shadows;
 
@@ -245,9 +245,8 @@ float computeShadowFactor(vec3 projCoords, vec3 face, vec3 N, vec3 L, int layer)
         vec2 normalXY = (mat3(shadows.light_space_matrices[layer]) * face).xy * radius;
         vec2 slope = -normalXY * (worldTexelSize / (cosine * depthSpan));
         vec2 receiver = projCoords.xy / uvTexelSize - 0.5;
-        // Project subpixel rasterization error onto the depth axis. Even a
-        // 1/256 texel displacement matters for nearly edge-on triangles.
-        float rounding = dot(abs(slope), vec2(1.0 / 256.0));
+        // Project the device's subpixel rasterization error onto the depth axis.
+        float rounding = dot(abs(slope), vec2(shadows.shadow_params.x));
         float depth = currentDepth + 0.02 * worldTexelSize / depthSpan + rounding;
         if (pcfSamples <= 1) {
             ivec2 texel = shadowTexelCoord(projCoords.xy);
