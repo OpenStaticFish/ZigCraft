@@ -27,16 +27,14 @@ impl MapSource for World {
 const OVERVIEW: TextureId = TextureId(16);
 const PREVIEW_SIZE: u32 = 256;
 
-fn span(view: MapView) -> f32 {
-    view.scale * view.width as f32
+fn span(view: MapView) -> DVec2 {
+    DVec2::new(view.width.into(), view.height.into()) * f64::from(view.scale)
 }
 
-fn placement(camera: &Map, square: Rect, view: MapView, pass: MapPass) -> (Rect, Rect) {
-    let center = camera.project(square, Vec2::new(view.center_x, view.center_z).as_dvec2());
-    let rect = Rect::from_center_size(
-        center,
-        square.size() * (span(view) / (camera.zoom * MAP_UNITS)),
-    );
+fn placement(camera: &Map, terrain: Rect, view: MapView, pass: MapPass) -> (Rect, Rect) {
+    let center = camera.project(terrain, Vec2::new(view.center_x, view.center_z).as_dvec2());
+    let size = (span(view) / camera.per_point()).as_vec2();
+    let rect = Rect::from_center_size(center, vec2(size.x, size.y));
     // The worker samples at integer offset step / 2 within each group.
     // Even groups are already centered. Full and odd groups need half a
     // texel of UV bias; the clamp sampler extends the last texel to the edge.
@@ -52,28 +50,28 @@ fn placement(camera: &Map, square: Rect, view: MapView, pass: MapPass) -> (Rect,
     (rect, uv)
 }
 
-/// Visible terrain is measured against the unpadded display square, never
+/// Visible terrain is measured against the unpadded display rectangle, never
 /// against a worker footprint enlarged to compensate for f32 rounding.
 #[derive(Clone, Copy)]
 struct Display {
     center: DVec2,
-    span: f64,
+    span: DVec2,
 }
 
 impl Display {
     fn footprint(view: MapView) -> Self {
         Self {
             center: DVec2::new(f64::from(view.center_x), f64::from(view.center_z)),
-            span: f64::from(span(view)),
+            span: span(view),
         }
     }
 
     fn coverage(self, image: MapView) -> f64 {
-        let width = f64::from(span(image));
-        let half = (width + self.span) * 0.5;
-        let overlap = |delta: f64| (half - delta.abs()).clamp(0., width.min(self.span));
-        overlap(f64::from(image.center_x) - self.center.x)
-            * overlap(f64::from(image.center_z) - self.center.y)
+        let image = Self::footprint(image);
+        let half = (image.span + self.span) * 0.5;
+        let overlap = (half - (image.center - self.center).abs())
+            .clamp(DVec2::ZERO, image.span.min(self.span));
+        overlap.x * overlap.y
     }
 }
 
@@ -126,20 +124,23 @@ impl Rasters {
         }
         // Spend the same sample budget as a coarse pass on extra coverage.
         // Keep the high resolution image above it until detail catches up.
-        let width = span(destination);
+        let target = Display::footprint(destination);
         if let Some(wide) = self.overview
-            && (2. * width..=6. * width).contains(&span(wide))
-            && (wide.center_x - destination.center_x)
+            && span(wide).cmpge(target.span * 2.).all()
+            && span(wide).cmple(target.span * 6.).all()
+            && (Display::footprint(wide).center - target.center)
                 .abs()
-                .max((wide.center_z - destination.center_z).abs())
-                < width * 0.5
+                .cmplt(target.span * 0.5)
+                .all()
         {
             return wide;
         }
+        let longest = destination.width.max(destination.height);
+        let axis = |length: u32| (length * PREVIEW_SIZE).div_ceil(longest);
         MapView {
-            scale: (width * 3.).min(MAX_ZOOM * MAP_UNITS * 2.) / PREVIEW_SIZE as f32,
-            width: PREVIEW_SIZE,
-            height: PREVIEW_SIZE,
+            scale: destination.scale * longest as f32 * 3. / PREVIEW_SIZE as f32,
+            width: axis(destination.width),
+            height: axis(destination.height),
             ..destination
         }
     }
@@ -162,13 +163,16 @@ impl Rasters {
         {
             self.received = true;
             let view = image.view;
-            let overview = view.width == PREVIEW_SIZE;
+            let overview = view.width.max(view.height) == PREVIEW_SIZE;
             let pending = &mut self.deferred[usize::from(overview)];
             let full = (view, MapPass::Full);
             if image.pass == MapPass::Full
-                || !(self.detail == Some(full)
-                    || self.overview.zip(self.overview_pass) == Some(full)
-                    || pending.iter().any(|old| (old.view, old.pass) == full))
+                || !((self.detail == Some(full) && self.installed_revision[0] >= image.revision)
+                    || (self.overview.zip(self.overview_pass) == Some(full)
+                        && self.installed_revision[1] >= image.revision)
+                    || pending
+                        .iter()
+                        .any(|old| (old.view, old.pass) == full && old.revision >= image.revision))
             {
                 pending.retain(|old| old.view != view);
                 pending.push(image);
@@ -251,44 +255,50 @@ impl Rasters {
         Ok(())
     }
 
-    pub(super) fn draw(&self, painter: &egui::Painter, square: Rect, camera: &Map) {
-        let mut visible = false;
-        let mut last = None;
-        let uv = Rect::from_min_max(pos2(0., 0.), pos2(1., 1.));
-        for (texture, raster) in [
+    fn layers(&self) -> [(TextureId, Option<(MapView, MapPass)>); 2] {
+        // Newer surface snapshots win only where they overlap. Keep older
+        // detail outside that footprint and prefer detail on equal revisions.
+        let mut layers = [
             (OVERVIEW, self.overview.zip(self.overview_pass)),
             (TextureId::MAP, self.detail),
-        ] {
+        ];
+        if self.installed_revision[1] > self.installed_revision[0] {
+            layers.reverse();
+        }
+        layers
+    }
+
+    pub(super) fn draw(&self, painter: &egui::Painter, terrain: Rect, camera: &Map) {
+        let mut visible = false;
+        let mut last = None;
+        for (texture, raster) in self.layers() {
             let Some((view, pass)) = raster else { continue };
             let id = egui::TextureId::User(texture.0.into());
-            last = Some(id);
-            let (rect, uv) = placement(camera, square, view, pass);
-            if rect.intersects(square) {
+            let (rect, uv) = placement(camera, terrain, view, pass);
+            if rect.intersects(terrain) {
                 painter.image(id, rect, uv, Color32::WHITE);
                 visible = true;
             }
+            last = Some((id, rect.size()));
         }
-        if !visible {
-            // A teleport or unbounded pan can leave both footprints. Show
-            // the previous image explicitly as a reference, never as terrain
-            // under unrelated world coordinates.
-            let label = if let Some(id) = last {
-                let inset = Rect::from_center_size(square.center(), square.size() * 0.32);
-                painter.image(id, inset, uv, Color32::WHITE);
-                inset.center_bottom() + vec2(0., 15.)
-            } else {
-                square.center()
-            };
+        if !visible && let Some((id, size)) = last {
+            // A teleport can leave both footprints. Show an explicitly
+            // labelled reference, never stretched to the new aspect ratio.
+            let size = size * (terrain.size() / size).min_elem() * 0.25;
+            let inset = Rect::from_center_size(terrain.center(), size);
+            painter.rect_filled(inset.expand(3.), 3, crate::gui::theme::INK);
+            painter.image(
+                id,
+                inset,
+                Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
+                Color32::WHITE,
+            );
             painter.text(
-                label,
-                Align2::CENTER_CENTER,
-                if last.is_some() {
-                    "Previous view · mapping terrain…"
-                } else {
-                    "Mapping terrain…"
-                },
-                FontId::proportional(17.),
-                Color32::LIGHT_GRAY,
+                inset.center_bottom() + vec2(0., 8.),
+                Align2::CENTER_TOP,
+                "Previous view",
+                FontId::proportional(14.),
+                Color32::WHITE,
             );
         }
     }
@@ -298,7 +308,7 @@ impl Map {
     fn display(&self) -> Display {
         Display {
             center: self.center,
-            span: f64::from(self.zoom * MAP_UNITS),
+            span: self.viewport.span(self.zoom),
         }
     }
 
@@ -307,7 +317,7 @@ impl Map {
         source: &mut impl MapSource,
         renderer: &mut Renderer<B>,
     ) -> Result<()> {
-        let destination = Self::raster(self.target_center, self.target_zoom);
+        let destination = self.raster(self.target_center, self.target_zoom);
         let previous = self.rasters.destination.replace(destination);
         self.rasters
             .poll(source.poll()?, self.display(), renderer)?;
@@ -329,24 +339,65 @@ mod tests {
     use zc_renderer::recording::Recorder;
 
     #[test]
+    fn wide_and_tall_rasters_cover_the_display_at_one_world_scale() {
+        let mut map = Map::default();
+        for (extent, scale) in [([760, 1250], 1.), ([1600, 900], 1.25), ([5120, 1440], 2.)] {
+            map.resize(extent, scale);
+            let terrain = map.viewport.terrain();
+            for zoom in [0.05, 4., MAX_ZOOM] {
+                map.zoom = zoom;
+                for center in [
+                    DVec2::new(-123.5, 52.),
+                    bounded(DVec2::splat(i32::MAX as f64)) - DVec2::splat(31.),
+                ] {
+                    map.center = center;
+                    let detail = map.view();
+                    assert_eq!(
+                        detail.width > detail.height,
+                        terrain.width() > terrain.height()
+                    );
+                    for view in [detail, map.rasters.next(detail, true)] {
+                        assert!(view.is_valid());
+                        let (rect, _) = placement(&map, terrain, view, MapPass::Full);
+                        assert!(rect.expand(0.01).contains_rect(terrain));
+                        let texel = rect.size() / vec2(view.width as f32, view.height as f32);
+                        assert!((texel.x - texel.y).abs() < 0.01);
+                        let world = map.unproject(terrain, terrain.left_bottom());
+                        let origin = Display::footprint(view).center;
+                        let offset = ((world - origin) / f64::from(view.scale)).as_vec2();
+                        let projected = rect.center() + vec2(offset.x, offset.y) * texel;
+                        assert!(projected.distance(terrain.left_bottom()) * scale < 1.);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn preview_coarse_and_detail_project_the_same_water_cell_at_4k() {
         use zc_voxel::{BlockId, GeneratorId};
         use zc_worldgen::{Generator, map::render};
 
         let generator = Generator::new(GeneratorId::Flat, 42);
-        let camera = Map {
+        let mut camera = Map {
             zoom: 8.,
             ..Map::default()
         };
-        let square = navigation::Viewport::new([3840, 2160]).square(1.);
+        camera.resize([3840, 2160], 2.);
+        let terrain = camera.viewport.terrain();
         let feature = DVec2::new(96., -96.);
-        let expected = camera.project(square, feature);
-        let detail = camera.view();
+        let expected = camera.project(terrain, feature);
+        let detail = MapView {
+            width: 2048,
+            height: 1024,
+            scale: 2.,
+            ..camera.view()
+        };
         let wide = camera.rasters.next(detail, true);
         // Offset the coarse request so the same cell is at a group center.
         let coarse = MapView {
-            center_x: -4.,
-            center_z: -4.,
+            center_x: -8.,
+            center_z: -8.,
             ..detail
         };
         for (view, pass) in [
@@ -362,7 +413,7 @@ mod tests {
                 || false,
             )
             .unwrap();
-            let (rect, uv) = placement(&camera, square, view, pass);
+            let (rect, uv) = placement(&camera, terrain, view, pass);
             let mut sum = egui::Vec2::ZERO;
             let mut count = 0;
             for (i, pixel) in rgba.as_chunks::<4>().0.iter().enumerate() {
@@ -370,7 +421,8 @@ mod tests {
                     continue;
                 }
                 let w = view.width as usize;
-                let texel = vec2((i % w) as f32 + 0.5, (i / w) as f32 + 0.5) / w as f32;
+                let texel = vec2((i % w) as f32 + 0.5, (i / w) as f32 + 0.5)
+                    / vec2(w as f32, view.height as f32);
                 sum += rect.min.to_vec2() + (texel - uv.min.to_vec2()) / uv.size() * rect.size();
                 count += 1;
             }
@@ -381,6 +433,88 @@ mod tests {
                 "{view:?} {pass:?}: {actual:?} vs {expected:?}"
             );
         }
+    }
+
+    #[test]
+    fn edited_water_wins_the_overlap_until_matching_detail_arrives() -> Result<()> {
+        use zc_voxel::{BlockId, GeneratorId};
+        use zc_worldgen::{Generator, map::render};
+        let mut renderer = Renderer::new(Recorder::default());
+        let generator = Generator::new(GeneratorId::Flat, 42);
+        let mut camera = Map::default();
+        let detail = MapView {
+            width: 512,
+            height: 256,
+            scale: 1.,
+            ..camera.view()
+        };
+        let overview = MapView {
+            width: 256,
+            height: 128,
+            scale: 2.,
+            center_x: 128.,
+            ..detail
+        };
+        let mut colors = [0; 2];
+        for (id, view, revision, winner) in [
+            (1, detail, 1, TextureId::MAP),
+            (2, overview, 2, OVERVIEW),
+            (3, detail, 2, TextureId::MAP),
+        ] {
+            let rgba = render(
+                &generator,
+                view,
+                MapPass::Full,
+                |x, z| (revision == 2 && (x, z) == (0, 0)).then_some((90, BlockId::WATER)),
+                || false,
+            )
+            .unwrap();
+            let [u, v] = view.map_point(0., 0.);
+            let i = (v as usize * view.width as usize + u as usize) * 4;
+            let blue = rgba[i + 2] > rgba[i];
+            colors[usize::from(view == overview)] = u8::from(blue);
+            camera.rasters.requested(id, view);
+            camera.rasters.poll(
+                Some(MapImage {
+                    request: id,
+                    view,
+                    revision,
+                    pass: MapPass::Full,
+                    rgba,
+                }),
+                camera.display(),
+                &mut renderer,
+            )?;
+            let ctx = Context::default();
+            let output = ctx.run(Default::default(), |ctx| {
+                let painter = ctx.layer_painter(LayerId::background());
+                camera
+                    .rasters
+                    .draw(&painter, camera.viewport.terrain(), &camera);
+            });
+            let top = |world| {
+                let point = camera.project(camera.viewport.terrain(), world);
+                output.shapes.iter().rev().find_map(|s| match &s.shape {
+                    Shape::Mesh(mesh) if mesh.calc_bounds().contains(point) => {
+                        Some(mesh.texture_id)
+                    }
+                    _ => None,
+                })
+            };
+            assert_eq!(
+                top(DVec2::ZERO),
+                Some(egui::TextureId::User(winner.0.into()))
+            );
+            assert_eq!(
+                colors[usize::from(winner == OVERVIEW)],
+                u8::from(revision == 2)
+            );
+            assert_eq!(
+                top(DVec2::new(-200., 0.)),
+                Some(egui::TextureId::User(TextureId::MAP.0.into()))
+            );
+        }
+        Ok(())
     }
 
     fn image(request: u64, view: MapView, pass: MapPass) -> MapImage {
@@ -396,8 +530,8 @@ mod tests {
     #[test]
     fn delayed_detail_keeps_the_larger_footprint_until_handoff() -> Result<()> {
         let mut renderer = Renderer::new(Recorder::default());
-        let initial = Map::raster(DVec2::ZERO, 4.);
-        let destination = Map::raster(DVec2::new(1024., 0.), 4.);
+        let initial = Map::default().view();
+        let destination = Map::default().raster(DVec2::new(1024., 0.), 4.);
         let mut rasters = Rasters {
             detail: Some((initial, MapPass::Full)),
             ..Default::default()
@@ -405,7 +539,7 @@ mod tests {
         rasters.requested(1, destination);
         let first_overlap = Display {
             center: DVec2::X,
-            span: 1024.,
+            span: DVec2::splat(1024.),
         };
         rasters.poll(
             Some(image(1, destination, MapPass::Full)),
@@ -435,8 +569,8 @@ mod tests {
             ..Default::default()
         };
         map.interrupt();
-        let visible = Map::raster(origin + DVec2::X * 128., 160. / MAP_UNITS);
-        let offscreen = Map::raster(origin, 50. / MAP_UNITS);
+        let visible = map.raster(origin + DVec2::X * 128., 160. / MAP_UNITS);
+        let offscreen = map.raster(origin, 50. / MAP_UNITS);
         assert!(map.display().coverage(visible) > 0.);
         assert_eq!(map.display().coverage(offscreen), 0.);
         map.rasters.detail = Some((visible, MapPass::Full));
@@ -460,6 +594,7 @@ mod tests {
     fn early_full_recenter_result_survives_same_view_revision_refresh() -> Result<()> {
         let mut renderer = Renderer::new(Recorder::default());
         let mut map = Map::default();
+        map.resize([1280, 720], 1.);
         let initial = map.view();
         map.rasters.detail = Some((initial, MapPass::Full));
         let eye = Vec3::new(-4096., 80., -256.);
@@ -470,7 +605,7 @@ mod tests {
         };
         tick(&mut map, &f);
         f.begin();
-        let destination = Map::raster(map.target_center, map.target_zoom);
+        let destination = map.raster(map.target_center, map.target_zoom);
         let mut worker = Delayed::default();
         map.update(&mut worker, &mut renderer)?;
         assert_eq!(worker.active, Some(destination));
@@ -638,6 +773,7 @@ mod tests {
     fn recenter_promotes_early_overview_while_detail_is_pending() -> Result<()> {
         let mut renderer = Renderer::new(Recorder::default());
         let mut map = Map::default();
+        map.resize([1280, 720], 1.);
         let mut worker = Delayed::default();
         let initial = map.view();
         let old = map.rasters.next(initial, true);
@@ -655,7 +791,7 @@ mod tests {
                 assert_eq!(request.width, PREVIEW_SIZE);
                 worker.incoming = Some(image(worker.id, request, MapPass::Full));
             } else {
-                assert_eq!(request.width, SIZE);
+                assert_eq!(request.width, initial.width);
                 if frame == 1 {
                     assert_eq!(map.rasters.overview, Some(old));
                 }
@@ -674,6 +810,7 @@ mod tests {
             let mut map = Map::default();
             let eye = Vec3::new(-512., 80., -256.);
             map.open(eye);
+            map.resize([1280, 720], 1.);
             let initial = map.view();
             let mut worker = Delayed::default();
             map.update(&mut worker, &mut renderer)?;
@@ -697,9 +834,9 @@ mod tests {
             assert_eq!(map.rasters.detail, Some((initial, MapPass::Coarse)));
             assert!(dragged.coverage(initial) > 0.);
             let wide = worker.active.unwrap();
-            assert!(f64::from(span(wide)) >= 2. * dragged.span);
+            assert!(span(wide).cmpge(2. * dragged.span).all());
             worker.incoming = Some(image(2, wide, MapPass::Full));
-            f.push(InputEvent::Pointer(Vec2::new(1450., 360.)));
+            f.push(InputEvent::Pointer(Vec2::new(2050., 360.)));
             map.input(&f, &keys, eye, [1280, 720], 1. / hz as f32);
             let outside = map.view();
             map.update(&mut worker, &mut renderer)?;

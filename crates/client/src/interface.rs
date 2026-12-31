@@ -258,6 +258,8 @@ impl Interface {
         let before = self.menu.screen;
         let captured = self.capture();
         let mut consume = false;
+        let extent = renderer.extent();
+        let map_scale = scale_for(extent, settings.ui_scale * platform.display_scale());
         match before {
             Screen::Playing => {
                 let pause = pressed(Key::Pause);
@@ -279,10 +281,18 @@ impl Interface {
             }
             Screen::Map => {
                 let inventory = pressed(Key::Inventory);
+                self.map.resize(extent, map_scale);
                 if pressed(Key::ToggleMap)
                     || pressed(Key::UiBack)
                     || pressed(Key::Pause)
                     || inventory
+                    || self.map.input(
+                        frame,
+                        &self.menu.bindings,
+                        play.game.eye(),
+                        extent,
+                        dt as f32,
+                    )
                 {
                     self.menu.screen = if inventory || self.map_from_inventory {
                         self.bag = Backpack::default();
@@ -290,14 +300,6 @@ impl Interface {
                     } else {
                         Screen::Playing
                     };
-                } else {
-                    self.map.input(
-                        frame,
-                        &self.menu.bindings,
-                        play.game.eye(),
-                        renderer.extent(),
-                        dt as f32,
-                    );
                 }
             }
             Screen::Inventory => {
@@ -349,6 +351,7 @@ impl Interface {
         if before != self.menu.screen || consume || captured != self.capture() {
             play.game.release_input();
             if before != Screen::Map && self.menu.screen == Screen::Map {
+                self.map.resize(extent, map_scale);
                 // The opening edge is consumed, but the next poll's chord
                 // must start with the controls already held on entry.
                 self.map.seed_navigation(frame, &self.menu.bindings);
@@ -457,7 +460,6 @@ impl Interface {
                 )
             };
             let input = wants_input.then_some(platform);
-            let extent = renderer.extent();
             self.gui
                 .draw(renderer, input, &mut frame.ui, scale, elapsed, |ctx| {
                     let play = &*view.play;
@@ -487,7 +489,7 @@ impl Interface {
                         }
                         Screen::Map => {
                             self.map
-                                .draw(ctx, play.game.eye(), play.game.player.forward(), extent)
+                                .draw(ctx, play.game.eye(), play.game.player.forward())
                         }
                         _ => {
                             if let Some(page) = &page {
@@ -698,9 +700,18 @@ mod tests {
                 ui.input(&mut renderer, &mut platform, &mut play, &mut settings, 0.05)?;
                 assert_eq!(ui.map.view(), initial);
                 platform.input.begin();
-                platform.input.button(toggle, true);
-                platform.input.button(toggle, false);
+                if empty_poll {
+                    platform
+                        .input
+                        .push(InputEvent::Pointer(glam::Vec2::new(1230., 28.)));
+                    platform.input.button(ButtonId::Mouse(1), true);
+                    platform.input.button(ButtonId::Mouse(1), false);
+                } else {
+                    platform.input.button(toggle, true);
+                    platform.input.button(toggle, false);
+                }
                 ui.input(&mut renderer, &mut platform, &mut play, &mut settings, 0.05)?;
+                assert_eq!(ui.menu.screen, screen);
                 platform.input.begin();
             }
         }
