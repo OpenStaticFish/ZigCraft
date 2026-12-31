@@ -7,8 +7,9 @@ use serde::{Deserialize, Serialize};
 #[repr(u32)]
 pub enum OverworldRevision {
     V3 = 3,
-    #[default]
     V4 = 4,
+    #[default]
+    V5 = 5,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -65,7 +66,7 @@ impl GeneratorId {
 
     pub const fn version(self) -> u32 {
         match self {
-            Self::Overworld => OverworldRevision::V4 as u32,
+            Self::Overworld => OverworldRevision::V5 as u32,
             Self::OverworldV2 => 3,
             Self::Flat | Self::ShadowTest => 1,
         }

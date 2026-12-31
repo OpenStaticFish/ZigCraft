@@ -2,6 +2,8 @@
 //! consume a probability draw, including those clipped by a chunk edge.
 use zc_voxel::BlockId as B;
 
+pub(super) mod canopy;
+
 pub(super) struct Voxel(pub [i8; 3], pub B, pub f32);
 pub(super) const OAK_TREE: &[Voxel] = &[
     Voxel([0, 0, 0], B::WOOD, 1.),
