@@ -11,6 +11,12 @@ AtlasUV atlasUV(int id, vec2 coord) {
     return AtlasUV(vec2(id % 16, id / 16), fract(coord), dFdx(coord), dFdy(coord));
 }
 
+#include "leaf.glsl"
+
+AtlasUV cutoutUV(int id, vec2 coord) {
+    return atlasUV(leafTile(id) ? id & 255 : id, coord);
+}
+
 vec4 atlasPoint(sampler2D image, AtlasUV uv) {
     ivec2 size = textureSize(image, 0);
     // Preserve normalized addressing even for public uploads that don't
@@ -19,6 +25,29 @@ vec4 atlasPoint(sampler2D image, AtlasUV uv) {
     vec2 last = ceil((uv.tile + 1.0) * tileSize) - 1.0;
     ivec2 p = ivec2(min((uv.tile + uv.local) * tileSize, last));
     return texelFetch(image, clamp(p, ivec2(0), size - 1), 0);
+}
+
+// Cutout coverage is binary and independent of the color tap budget. Use
+// the same nearest mip texels for camera depth, color and shadow casters.
+// Stop at 8x8: the final few mips would seal the holes in a dense leaf tile.
+vec4 atlasCutout(sampler2D image, AtlasUV uv, int id) {
+    int last = textureQueryLevels(image) - 1;
+    float span = max(length(uv.dx), length(uv.dy));
+    float footprint = span * float(textureSize(image, 0).x / 16);
+    // Sparse custom cutouts must not disappear at a fixed mip threshold.
+    if (!leafTile(id) || last <= 3 || footprint <= 1.0 ||
+        texelFetch(image, ivec2(uv.tile), last).a < 0.55) {
+        vec4 point = atlasPoint(image, uv);
+        if (point.a < 0.1) discard;
+        return point;
+    }
+    float lod = min(log2(footprint), float(last - 3));
+    int lower = min(int(lod), last - 4);
+    int size = (textureSize(image, 0).x / 16) >> lower;
+    ivec2 p = ivec2(uv.tile) * size + min(ivec2(uv.local * float(size)), ivec2(size - 1));
+    vec4 mask = mix(texelFetch(image, p, lower), texelFetch(image, p / 2, lower + 1), lod - float(lower));
+    if (mask.a < mix(0.1, 0.55, min(lod, 1.0))) discard;
+    return vec4(mask.rgb / mask.a, 1.0);
 }
 
 // Repeat the bilinear footprint, not just its center. Interior samples can

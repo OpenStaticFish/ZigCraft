@@ -73,11 +73,22 @@ vec4 terrainClip(mat4 projection, vec4 worldPos) {
     return clip;
 }
 
-void terrainBasis(uint packedNormal, mat4 model, out vec3 normal, out vec3 tangent, out vec3 bitangent) {
+#include "leaf.glsl"
+
+void terrainBasis(uint packedNormal, int tile, mat4 model, out vec3 normal, out vec3 tangent, out vec3 bitangent) {
     vec3 decodedNormal = decodeNormal(packedNormal);
     normal = decodedNormal;
     vec3 absNormal = abs(decodedNormal);
-    if (absNormal.y > 0.9) {
+    if (leafTile(tile)) {
+        // Gradients of the folded projection in greedy.rs (scale cancels).
+        // Follow increasing U at constant V, including on mirrored faces.
+        // OpenGL normal-map green points up, opposite image V.
+        const vec3 du = vec3(13.0, -3.0, -11.0);
+        const vec3 dv = vec3(4.0, -13.0, 9.0);
+        vec3 alongU = normalize(cross(normal, dv));
+        tangent = alongU * sign(dot(alongU, du));
+        bitangent = cross(normal, alongU);
+    } else if (absNormal.y > 0.9) {
         tangent = vec3(1.0, 0.0, 0.0);
         bitangent = vec3(0.0, 0.0, decodedNormal.y > 0.0 ? 1.0 : -1.0);
     } else if (absNormal.x > 0.9) {

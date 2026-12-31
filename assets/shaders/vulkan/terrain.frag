@@ -82,7 +82,15 @@ layout(set = 0, binding = 11) uniform sampler3D uLPVGrid;       // LPV SH Red ch
 layout(set = 0, binding = 12) uniform sampler3D uLPVGridG;      // LPV SH Green channel
 layout(set = 0, binding = 13) uniform sampler3D uLPVGridB;      // LPV SH Blue channel
 
-vec3 sampleTileAverage(AtlasUV uv) {
+vec3 sampleTileAverage(AtlasUV uv, vec3 visible) {
+    // The final mip holds one alpha-weighted texel per tile. A very
+    // sparse mask can round down to zero; keep the visible sample then.
+    if (leafTile(vTileID)) {
+        int last = textureQueryLevels(uTexture) - 1;
+        if (last == 0) return visible;
+        vec4 mean = texelFetch(uTexture, ivec2(uv.tile), last);
+        return mean.a > 0.0 ? mean.rgb / mean.a : visible;
+    }
     vec3 sum = vec3(0.0);
     float weight = 0.0;
     for (int i = 0; i < 4; i++) {
@@ -94,7 +102,7 @@ vec3 sampleTileAverage(AtlasUV uv) {
     if (weight <= 0.001) {
         uv.local = vec2(0.5);
         vec4 center = atlasPoint(uTexture, uv);
-        return center.a > 0.0 ? center.rgb / center.a : vec3(0.0);
+        return center.a > 0.0 ? center.rgb / center.a : visible;
     }
     return sum / weight;
 }
@@ -506,7 +514,7 @@ void main() {
     float viewDistance = length(vFragPosWorld);
     float textureDetail = 1.0 - smoothstep(TEXTURE_FADE_START, TEXTURE_FADE_END, viewDistance);
 
-    AtlasUV uv = atlasUV(vTileID, vTexCoord);
+    AtlasUV uv = cutoutUV(vTileID, vTexCoord);
 
     bool isCloud = vCloud > 0.5;
     vec3 N = normalize(vNormal);
@@ -551,12 +559,14 @@ void main() {
     float roughness = 0.85;
     if (!isCloud && global.lighting.y > 0.5) {
         // Keep the same binary coverage as depth and shadow draws.
-        outputAlpha = atlasPoint(uTexture, uv).a;
-        if (outputAlpha < 0.1) discard;
-        texColor = atlasColor(uTexture, uv, global.render_flags.x);
+        vec4 mask = atlasCutout(uTexture, uv, vTileID);
+        outputAlpha = mask.a;
+        vec4 diffuse = atlasSample(uTexture, uv, global.render_flags.x);
+        vec3 visible = mask.rgb / mask.a;
+        texColor = diffuse.a > 0.0 ? diffuse.rgb / diffuse.a : visible;
         albedo = texColor * vColor;
         if (textureDetail < 1.0)
-            albedo = mix(sampleTileAverage(uv) * vColor, albedo, textureDetail);
+            albedo = mix(sampleTileAverage(uv, visible) * vColor, albedo, textureDetail);
         if (global.lighting.z > 0.5 && global.pbr_params.x > 0.5) {
             roughness = atlasSample(uRoughnessMap, uv, global.render_flags.x).r;
         }
@@ -609,7 +619,7 @@ void main() {
             } else if (vTileID == 0) {
                 color = vec3(1.0, 1.0, 1.0);
             } else {
-                float tid = float(vTileID);
+                float tid = float(vTileID & 255);
                 color = vec3(fract(tid * 0.618), fract(tid * 0.381), fract(tid * 0.236));
             }
         } else if (debugChannel < DEBUG_TEX_COLOR + 0.5) {

@@ -105,6 +105,17 @@ impl BlockId {
     pub const fn is_known(self) -> bool {
         (self.0 as usize) < Self::ALL.len()
     }
+    pub const fn is_leaves(self) -> bool {
+        matches!(
+            self,
+            Self::LEAVES
+                | Self::MANGROVE_LEAVES
+                | Self::JUNGLE_LEAVES
+                | Self::ACACIA_LEAVES
+                | Self::BIRCH_LEAVES
+                | Self::SPRUCE_LEAVES
+        )
+    }
     pub fn def(self) -> &'static BlockDef {
         &BLOCK_REGISTRY[self.0 as usize]
     }
@@ -272,22 +283,17 @@ const fn definition(id: BlockId, name: &'static str, default_color: [f32; 3]) ->
             | BlockId::SEAWEED
             | BlockId::CORAL_FAN
     );
-    let is_tintable = matches!(
-        id,
-        BlockId::LEAVES
-            | BlockId::MANGROVE_LEAVES
-            | BlockId::JUNGLE_LEAVES
-            | BlockId::ACACIA_LEAVES
-            | BlockId::BIRCH_LEAVES
-            | BlockId::SPRUCE_LEAVES
-            | BlockId::VINE
-            | BlockId::TALL_GRASS
-            | BlockId::SEAGRASS
-            | BlockId::TALL_SEAGRASS
-            | BlockId::KELP
-            | BlockId::SEAWEED
-            | BlockId::WATER
-    );
+    let is_tintable = id.is_leaves()
+        || matches!(
+            id,
+            BlockId::VINE
+                | BlockId::TALL_GRASS
+                | BlockId::SEAGRASS
+                | BlockId::TALL_SEAGRASS
+                | BlockId::KELP
+                | BlockId::SEAWEED
+                | BlockId::WATER
+        );
     let render_pass = match id {
         BlockId::WATER | BlockId::LAVA => RenderPass::Fluid,
         BlockId::GLASS | BlockId::ICE | BlockId::PACKED_ICE | BlockId::BLUE_ICE => {
