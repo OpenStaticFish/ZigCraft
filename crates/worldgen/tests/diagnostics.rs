@@ -1,11 +1,12 @@
 use zc_worldgen::{
+    OverworldRevision::V3,
     climate::{ClimateGrid, Field},
     report::{Area, TerrainReport},
 };
 
 #[test]
 fn default_climate_json_is_byte_compatible() {
-    let snapshot = ClimateGrid::default().capture().unwrap();
+    let snapshot = ClimateGrid::default().capture_revision(V3).unwrap();
     assert_eq!(snapshot.samples.len(), 128 * 128);
     let mut out = Vec::new();
     snapshot.write_json(&mut out).unwrap();
@@ -24,7 +25,7 @@ fn fractional_step_and_negative_origin_heatmap() {
         reduction: 2,
         ..Default::default()
     };
-    let snapshot = grid.capture().unwrap();
+    let snapshot = grid.capture_revision(V3).unwrap();
     let mut ppm = Vec::new();
     snapshot.write_ppm(&mut ppm, Field::RiverMask).unwrap();
     assert_eq!(crc32fast::hash(&ppm), 0x58f34191);
@@ -58,7 +59,7 @@ fn terrain_counts_and_role_profiles() {
         width: 129,
         depth: 4,
     };
-    let report = TerrainReport::sample(42, area).unwrap();
+    let report = TerrainReport::sample_revision(42, area, V3).unwrap();
     let stats = &report.statistics;
     assert_eq!(stats.biome_counts.iter().sum::<u32>(), 129 * 4);
     assert!(stats.min_height <= stats.max_height);
@@ -94,7 +95,7 @@ fn all_default_reports_are_byte_compatible() {
         if i > 0 {
             text.push(b'\n');
         }
-        TerrainReport::sample(seed, Area::default())
+        TerrainReport::sample_revision(seed, Area::default(), V3)
             .unwrap()
             .write(&mut text)
             .unwrap();
@@ -119,6 +120,7 @@ fn climate_cli_covers_every_original_heatmap_field() {
         ("height", 0x0167cff6),
     ] {
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_worldgen-climate-snapshot"))
+            .arg("--legacy")
             .args([
                 "--seed",
                 "18446744073709551615",
@@ -161,7 +163,7 @@ fn fractional_large_coordinates_and_reduced_octaves() {
             step: 842.0833,
             reduction,
         }
-        .capture()
+        .capture_revision(V3)
         .unwrap();
         let mut json = Vec::new();
         snapshot.write_json(&mut json).unwrap();
@@ -172,6 +174,7 @@ fn fractional_large_coordinates_and_reduced_octaves() {
 #[test]
 fn report_cli_rounds_half_up_like_the_original() {
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_worldgen-report"))
+        .arg("--legacy")
         .args([
             "--seed",
             "12345",

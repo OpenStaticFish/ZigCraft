@@ -237,6 +237,16 @@ fn catalog_import_preserves_extensions_and_uses_directory_identity() {
 }
 
 #[test]
+fn future_overworld_revision_is_not_reinterpreted_as_legacy() {
+    let dir = tempdir().unwrap();
+    let file = dir.path().join("level.dat");
+    let future = br#"{"seed":42,"generator_id":"zigcraft:overworld","overworld_revision":5}"#;
+    fs::write(&file, future).unwrap();
+    assert!(matches!(Level::read(dir.path()), Err(Error::Metadata(_))));
+    assert_eq!(fs::read(file).unwrap(), future);
+}
+
+#[test]
 fn mismatched_or_malformed_world_metadata_stays_untouched() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("level.dat");

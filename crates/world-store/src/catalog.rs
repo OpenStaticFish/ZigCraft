@@ -9,7 +9,7 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
-use zc_voxel::GeneratorId;
+use zc_voxel::{GeneratorId, OverworldRevision};
 
 pub const LIGHTING_VERSION: u32 = 1;
 // Legacy readers cap level.dat at 4096 bytes. Do not silently publish a file a
@@ -54,6 +54,7 @@ pub struct Level {
     pub name: String,
     pub seed: u64,
     pub generator: GeneratorId,
+    pub overworld_revision: OverworldRevision,
     pub created_timestamp: i64,
     pub last_played: i64,
     pub spawn_x: i32,
@@ -69,6 +70,8 @@ struct Metadata {
     generator_id: Option<String>,
     generator_name: Option<String>,
     generator_index: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    overworld_revision: Option<u32>,
     last_played: Option<i64>,
     last_played_timestamp: Option<i64>,
     created_timestamp: Option<i64>,
@@ -93,6 +96,7 @@ impl Level {
             name: name.into(),
             seed,
             generator,
+            overworld_revision: OverworldRevision::default(),
             created_timestamp: now,
             last_played: now,
             spawn_x: 8,
@@ -141,6 +145,11 @@ impl Level {
         if generators.iter().any(|&id| id != generator) {
             return Err(Error::Metadata("conflicting generator fields"));
         }
+        let overworld_revision = match (generator, meta.overworld_revision) {
+            (GeneratorId::Overworld, None | Some(3)) => OverworldRevision::V3,
+            (GeneratorId::Overworld, Some(4)) | (_, None) => OverworldRevision::V4,
+            _ => return Err(Error::Metadata("unsupported Overworld revision")),
+        };
         let name = meta.name.unwrap_or_else(|| {
             dir.file_name()
                 .unwrap_or_default()
@@ -155,6 +164,7 @@ impl Level {
             name,
             seed: meta.seed,
             generator,
+            overworld_revision,
             last_played,
             created_timestamp: meta.created_timestamp.unwrap_or(last_played),
             spawn_x: meta.spawn_x.unwrap_or(8),
@@ -174,6 +184,8 @@ impl Level {
             seed: self.seed,
             generator_id: Some(self.generator.as_str().to_owned()),
             generator_index: Some(self.generator.index()),
+            overworld_revision: (self.generator == GeneratorId::Overworld)
+                .then_some(self.overworld_revision as u32),
             generator_name: Some(self.generator.name().to_owned()),
             created_timestamp: Some(self.created_timestamp),
             last_played: Some(self.last_played),

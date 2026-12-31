@@ -1,5 +1,5 @@
 //! Raster diagnostics over the exact original overworld column sampler.
-use crate::{GeneratorOptions, Overworld, decimal, overworld::biome};
+use crate::{GeneratorOptions, Overworld, OverworldRevision, decimal, overworld::biome};
 use std::io::{self, Write};
 use zc_voxel::Biome;
 
@@ -75,6 +75,10 @@ pub struct Snapshot {
 
 impl ClimateGrid {
     pub fn capture(self) -> io::Result<Snapshot> {
+        self.capture_revision(OverworldRevision::default())
+    }
+
+    pub fn capture_revision(self, revision: OverworldRevision) -> io::Result<Snapshot> {
         let [far_x, far_z] = [(self.origin_x, self.width), (self.origin_z, self.depth)]
             .map(|(n, len)| n as f32 + len.saturating_sub(1) as f32 * self.step);
         if self.width == 0
@@ -97,7 +101,7 @@ impl ClimateGrid {
         samples
             .try_reserve_exact(count as usize)
             .map_err(io::Error::other)?;
-        let terrain = Overworld::new(self.seed, GeneratorOptions::default());
+        let terrain = Overworld::new(self.seed, GeneratorOptions::default(), revision);
         for z in 0..self.depth {
             for x in 0..self.width {
                 let world_x = self.origin_x as f32 + x as f32 * self.step;

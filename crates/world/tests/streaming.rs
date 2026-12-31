@@ -3,10 +3,79 @@ use tempfile::tempdir;
 use zc_voxel::{BlockId as B, BlockPos, ChunkPos, GeneratorId, PackedLight};
 use zc_world::{MapView, World, WorldConfig, lighting};
 use zc_world_store::{Catalog, Reader, region};
-use zc_worldgen::Generator;
+use zc_worldgen::{Generator, OverworldRevision};
 
 const CENTER: ChunkPos = ChunkPos::new(0, 0);
 const EAST: ChunkPos = ChunkPos::new(1, 0);
+
+#[test]
+fn overworld_reopens_edits_and_extends_the_saved_revision() {
+    let west = ChunkPos::new(-1, 0);
+    for revision in [OverworldRevision::V3, OverworldRevision::V4] {
+        let root = tempdir().unwrap();
+        if revision == OverworldRevision::V3 {
+            fs::write(
+                root.path().join("level.dat"),
+                br#"{"generator_index":0,"seed":42}"#,
+            )
+            .unwrap();
+        }
+        let config = WorldConfig {
+            seed: 42,
+            save_dir: Some(root.path().to_owned()),
+            workers: 1,
+            ..Default::default()
+        };
+        {
+            let mut world = World::new(config.clone()).unwrap();
+            world.load_square(CENTER, 0).unwrap();
+            assert!(world.set_block(0, 200, 0, B::COBBLESTONE).unwrap());
+            world.prepare_close().unwrap();
+        }
+        assert!(Reader::new(root.path()).load(west).unwrap().is_none());
+        let mut world = World::new(config).unwrap();
+        assert_eq!(world.level().unwrap().overworld_revision, revision);
+        world.load_square(CENTER, 1).unwrap();
+        assert_eq!(world.block(0, 200, 0), B::COBBLESTONE);
+        let expected =
+            Generator::with_revision(GeneratorId::Overworld, 42, Default::default(), revision)
+                .generate(west);
+        let actual = world.chunk(west).unwrap();
+        assert_eq!(actual.heightmap, expected.heightmap);
+        assert_eq!(actual.blocks, expected.blocks);
+        assert_eq!(actual.biomes, expected.biomes);
+    }
+}
+
+#[test]
+fn overworld_workers_agree_across_negative_borders_and_arrival_orders() {
+    let generate = |workers, first| {
+        let mut world = World::new(WorldConfig {
+            workers,
+            seed: 1337,
+            ..Default::default()
+        })
+        .unwrap();
+        world.load_square(first, 0).unwrap();
+        world.load_square(ChunkPos::new(-1, -1), 1).unwrap();
+        let mut chunks: Vec<_> = world
+            .chunks()
+            .map(|c| {
+                (
+                    (c.pos.x, c.pos.z),
+                    *c.heightmap,
+                    *c.biomes,
+                    c.blocks.clone(),
+                )
+            })
+            .collect();
+        chunks.sort_by_key(|c| c.0);
+        assert_eq!(chunks.len(), 9);
+        chunks
+    };
+    assert!(generate(1, CENTER) == generate(4, ChunkPos::new(-2, -2)));
+}
+
 fn flat() -> WorldConfig {
     WorldConfig {
         generator: GeneratorId::Flat,
@@ -46,7 +115,9 @@ fn legacy_lighting_hashes_match_zig_016() {
         let id = GeneratorId::from_index(fields[0].parse().unwrap()).unwrap();
         let seed = fields[1].parse().unwrap();
         let pos = ChunkPos::new(fields[2].parse().unwrap(), fields[3].parse().unwrap());
-        let mut chunk = Generator::new(id, seed).generate(pos);
+        let mut chunk =
+            Generator::with_revision(id, seed, Default::default(), OverworldRevision::V3)
+                .generate(pos);
         lighting::seed_generation(&mut chunk, id);
         let mut bytes = vec![0; chunk.light.len() * 2];
         for (pair, value) in bytes

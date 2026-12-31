@@ -4,7 +4,7 @@ use super::{
     region::{Focus, Role},
     surface::{ModifierGrid, slope},
 };
-use crate::{GeneratorOptions, decimal};
+use crate::{GeneratorOptions, OverworldRevision, decimal};
 use std::io::{self, Write};
 use zc_voxel::Biome;
 
@@ -68,6 +68,10 @@ pub struct TerrainReport {
 
 impl TerrainReport {
     pub fn sample(seed: u64, area: Area) -> io::Result<Self> {
+        Self::sample_revision(seed, area, OverworldRevision::default())
+    }
+
+    pub fn sample_revision(seed: u64, area: Area, revision: OverworldRevision) -> io::Result<Self> {
         if area.width == 0
             || area.depth == 0
             || area.width.checked_mul(area.depth).is_none()
@@ -79,7 +83,7 @@ impl TerrainReport {
                 "invalid terrain report area",
             ));
         }
-        let terrain = Overworld::new(seed, GeneratorOptions::default());
+        let terrain = Overworld::new(seed, GeneratorOptions::default(), revision);
         let statistics = area.measure(&terrain, None);
         let role_profiles = [
             ("transit", Role::Transit, Focus::None),
@@ -230,7 +234,8 @@ fn tile(
     depth: usize,
     controls: Option<Controls>,
 ) -> Vec<Sample> {
-    let modifiers = ModifierGrid::new(terrain, ox, oz, width, depth);
+    let modifiers = (terrain.revision == OverworldRevision::V3)
+        .then(|| ModifierGrid::new(terrain, ox, oz, width, depth));
     let mut columns = Vec::with_capacity(width * depth);
     for z in 0..depth {
         for x in 0..width {
@@ -242,7 +247,7 @@ fn tile(
                 wz as f32,
                 0,
                 control,
-                Some(modifiers.blend(x, z)),
+                modifiers.as_ref().map(|grid| grid.blend(x, z)),
             ));
         }
     }

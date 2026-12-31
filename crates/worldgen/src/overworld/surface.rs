@@ -1,6 +1,7 @@
 //! Materialize terrain in two passes. The first selects biomes from the
 //! unmodified height field. The second shapes relief and paints the surface.
 use super::{Controls, OFFSETS, Overworld, Sample, TerrainModifier, biome_definition};
+use crate::OverworldRevision;
 use zc_voxel::{Biome, BlockId as B, CHUNK_AREA, CHUNK_SIZE_X as SIDE, Chunk};
 
 /// Reuse the nine neighbouring biome samples shared by adjacent columns.
@@ -235,7 +236,15 @@ impl Overworld {
 
     pub(super) fn fill(&self, chunk: &mut Chunk, blend_edges: bool) {
         let (ox, oz) = chunk.pos.origin();
-        let controls = Controls::grid(self.region_seed(), ox, oz);
+        let legacy = self.revision == OverworldRevision::V3;
+        let grid = Controls::grid(self.region_seed(), ox, oz);
+        let controls = |x, z| {
+            if legacy {
+                grid(x, z)
+            } else {
+                Controls::blended(self.region_seed(), x, z)
+            }
+        };
         let coords = |i: usize| {
             (
                 ox.saturating_add((i % SIDE) as i32),
@@ -253,14 +262,16 @@ impl Overworld {
         if blend_edges {
             self.paint_edges(chunk, &mut depths);
         }
-        let modifiers = ModifierGrid::new(self, ox, oz, SIDE, SIDE);
-        for (i, sample) in columns.iter_mut().enumerate() {
-            let (x, z) = coords(i);
-            let m = modifiers.blend(i % SIDE, i / SIDE);
-            *sample = self.terrain(x as f32, z as f32, 0, controls(x, z), Some(m));
-            chunk.heightmap[i] = sample.height as i16;
+        if legacy {
+            let modifiers = ModifierGrid::new(self, ox, oz, SIDE, SIDE);
+            for (i, sample) in columns.iter_mut().enumerate() {
+                let (x, z) = coords(i);
+                let m = modifiers.blend(i % SIDE, i / SIDE);
+                *sample = self.terrain(x as f32, z as f32, 0, controls(x, z), Some(m));
+            }
         }
         for (i, &s) in columns.iter().enumerate() {
+            chunk.heightmap[i] = s.height as i16;
             let (x, z) = coords(i);
             let surface = Surface {
                 height: s.height,
