@@ -309,7 +309,15 @@ impl<B: Backend> Renderer<B> {
         passes.extend(graph::schedule(frame, visible));
         debug_assert!(graph::validate(passes).is_ok());
         let sky = frame.sky;
-        let scene = globals(frame, &view, prev, sun, size);
+        let mut scene = globals(frame, &view, prev, sun, size);
+        // A retained target isn't evidence of a current reflection. The
+        // reference pass draws an unmirrored view, unsuitable for this lookup.
+        if passes.contains(&Pass::Reflection)
+            && !reflected.is_empty()
+            && s.projection_mode == ProjectionMode::Standard
+        {
+            scene.water_projection[3] = (c.position.y - s.water_level).max(0.);
+        }
         let cmd = Commands {
             frame,
             passes,

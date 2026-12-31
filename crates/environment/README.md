@@ -90,9 +90,12 @@ The stream fade blends in this same background, including sun, moon and
 stars, so nearby ridges occlude the discs and fully faded ones do not.
 Water fades its opacity instead, exposing the already composited sky,
 terrain and rear clouds without painting over them a second time.
-The planar reflection pass captures opaque geometry only. For reflected
-sky, evaluate the same `solarBody` with a normalized reflected world ray,
-the original sun direction, attenuated radiance and angular pixel width.
+The [water shader](../../assets/shaders/vulkan/water_reflection.glsl)
+reflects the unjittered camera ray around the surface normal. It evaluates
+`atmosphere` and `solarBody` once with the current sky and weather. The
+planar pass supplies opaque hits over that background, not a second sun.
+It clips submerged terrain and clears alpha to zero for misses. Low skips
+the planar pass. See [reflection comparisons and timing](../../docs/shaders/water-reflection.md).
 
 ## Extension and verification
 

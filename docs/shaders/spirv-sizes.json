@@ -40,7 +40,7 @@
     "assets/shaders/vulkan/ssao_blur.frag": 1760,
     "assets/shaders/vulkan/taa.frag": 7688,
     "assets/shaders/vulkan/taa.vert": 1160,
-    "assets/shaders/vulkan/terrain.frag": 100204,
+    "assets/shaders/vulkan/terrain.frag": 101416,
     "assets/shaders/vulkan/terrain.vert": 11332,
     "assets/shaders/vulkan/terrain_debug.frag": 1280,
     "assets/shaders/vulkan/ui.frag": 744,
@@ -50,7 +50,7 @@
     "assets/shaders/vulkan/ui_rml_tex.frag": 664,
     "assets/shaders/vulkan/ui_tex.frag": 1408,
     "assets/shaders/vulkan/ui_tex.vert": 1344,
-    "assets/shaders/vulkan/water.frag": 29624,
+    "assets/shaders/vulkan/water.frag": 37720,
     "assets/shaders/vulkan/water.vert": 7588,
     "assets/shaders/vulkan/water_depth.frag": 180,
     "assets/shaders/vulkan/water_depth.vert": 3516

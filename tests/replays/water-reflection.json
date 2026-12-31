@@ -1,0 +1,28 @@
+{
+  "steps": [
+    {
+      "feet": [288, 66, -160], "angles": [90, -70], "time": 0.5, "ticks": 0,
+      "weather": { "wind": [0, 0], "coverage": 0.42 }, "capture": "noon.png"
+    },
+    { "angles": [178, -8], "ticks": 0, "capture": "horizon.png" },
+    { "time": 0.73, "ticks": 0, "capture": "sunset.png" },
+    { "angles": [128, -4], "ticks": 0, "capture": "edge.png" },
+    { "angles": [178, -8], "weather": { "coverage": 0.82 }, "ticks": 0, "capture": "overcast.png" },
+    { "weather": { "coverage": 0.42 }, "time": 0, "ticks": 0, "capture": "night.png" },
+    { "angles": [90, -70], "ticks": 0, "capture": "moon.png" },
+    { "feet": [288, 63.52, -160], "angles": [178, 0], "time": 0.73, "ticks": 0, "capture": "line.png" },
+    { "feet": [288, 62, -160], "angles": [178, 12], "ticks": 0, "capture": "below.png" },
+    { "feet": [105, 65, -118], "angles": [178, -6], "time": 0.5, "ticks": 0, "capture": "shore.png" },
+    { "time": 0.73, "ticks": 0, "capture": "bank.png" },
+    { "feet": [288, 65, -160], "angles": [178, -7], "ticks": 0 },
+    {
+      "live": true, "ticks": 48, "input": { "controls": { "movement": [1, 1] } },
+      "capture_ticks": true, "capture": "motion.png"
+    },
+    { "feet": [105, 67, -118], "angles": [178, -4], "ticks": 0 },
+    {
+      "live": true, "ticks": 36, "input": { "controls": { "movement": [0, 1], "crouch": true } },
+      "capture_ticks": true, "capture": "crossing.png"
+    }
+  ]
+}

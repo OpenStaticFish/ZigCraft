@@ -704,6 +704,10 @@ mod tests {
         for name in presets.names() {
             presets.apply(&mut s, name).unwrap();
             assert_eq!(s.atlas_mipmaps, !name.eq_ignore_ascii_case("low"));
+            assert_eq!(
+                s.render(false).reflections,
+                !name.eq_ignore_ascii_case("low")
+            );
         }
         s.set_lpv_quality(2);
         presets.apply(&mut s, "low").unwrap();
