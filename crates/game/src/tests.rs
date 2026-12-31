@@ -293,7 +293,9 @@ fn edits_on_chunk_boundary_use_face_and_updated_target() {
     };
     game.advance(&mut terrain, TICK * 4., input).unwrap();
     assert_eq!(terrain.block(edit), Some(BlockId::DIRT));
+    assert_eq!(game.pending_edits(), 2);
     assert_eq!(game.drain_events().count(), 2);
+    assert_eq!(game.pending_edits(), 0);
     assert_eq!(game.target.unwrap().pos, edit);
     assert!(!game.player.can_place(&terrain, BlockPos::new(16, 66, 8)));
     game.player.teleport(Vec3::new(16.5, 70., 8.5));

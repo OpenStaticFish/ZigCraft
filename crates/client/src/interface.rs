@@ -184,6 +184,14 @@ impl Interface {
         self.overlays.interactive
     }
 
+    /// A minimized window can skip input routing until after focus returns.
+    pub fn interrupt_if_needed(&mut self, events: &InputFrame) {
+        if events.interrupted() {
+            self.map.interrupt();
+            self.bag = Backpack::default();
+        }
+    }
+
     fn toggle(&mut self, frame: &InputFrame, settings: &mut Settings) {
         use Key::*;
         let pressed = |action| self.menu.bindings.pressed(frame, action);
@@ -317,6 +325,7 @@ impl Interface {
                         renderer.extent(),
                         settings.ui_scale * platform.display_scale(),
                     ),
+                    &self.menu.bindings,
                 ) {
                     play.game.environment.clock.set(time);
                 }
@@ -435,6 +444,17 @@ impl Interface {
         }
         let failures = self.save_alert.count(&view.play.world);
         let feedback = self.menu.feedback(view.dt);
+        if readouts {
+            frame.settings.shadow_map_preview = self.overlays.preview;
+        }
+        // Passive diagnostics sit behind inventory controls and warnings.
+        // The interactive inspector retains its own foreground and input.
+        #[cfg(feature = "imgui")]
+        let mut view = view;
+        #[cfg(feature = "imgui")]
+        if readouts && !self.overlays.interactive {
+            self.draw_inspector(renderer, frame, &mut view, scale)?;
+        }
         if gameplay_hud
             || page.is_some()
             || feedback.is_some()
@@ -442,8 +462,8 @@ impl Interface {
             || self.warning.is_some()
             || matches!(self.menu.screen, Screen::Inventory | Screen::Map)
         {
-            let wants_input =
-                !gameplay_hud || (cfg!(not(feature = "imgui")) && self.overlays.interactive);
+            let wants_input = self.menu.screen != Screen::Playing
+                || (cfg!(not(feature = "imgui")) && self.overlays.interactive);
             #[cfg(not(feature = "imgui"))]
             let (timestamps, wireframe, vsync) = {
                 if readouts
@@ -465,7 +485,7 @@ impl Interface {
                     let play = &*view.play;
                     match self.menu.screen {
                         Screen::Playing if gameplay_hud => {
-                            hud::hotbar(ctx, materials, &play.game.inventory);
+                            hud::hotbar(ctx, materials, &play.game.inventory, &self.menu.bindings);
                             hud::status(
                                 ctx,
                                 &play.game.player,
@@ -477,7 +497,12 @@ impl Interface {
                             }
                         }
                         Screen::Inventory => {
-                            self.bag.draw(ctx, &play.game.inventory, materials);
+                            self.bag.draw(
+                                ctx,
+                                &play.game.inventory,
+                                materials,
+                                &self.menu.bindings,
+                            );
                             if !hide_hud {
                                 hud::status(
                                     ctx,
@@ -524,28 +549,11 @@ impl Interface {
                         );
                     }
                     if failures > 0 || self.warning.is_some() {
-                        egui::Area::new("alert".into())
-                            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0., 12.))
-                            .order(egui::Order::Foreground)
-                            .show(ctx, |ui| {
-                                egui::Frame::popup(ui.style()).show(ui, |ui| {
-                                    ui.set_max_width(600.);
-                                    if failures > 0 {
-                                        let message = if failures == 1 {
-                                            "One chunk failed to save.".to_string()
-                                        } else {
-                                            format!("{failures} chunk saves failed.")
-                                        };
-                                        ui.colored_label(
-                                            egui::Color32::LIGHT_RED,
-                                            format!("{message} Check disk space and the game log."),
-                                        );
-                                    }
-                                    if let Some((warning, _)) = &self.warning {
-                                        ui.colored_label(egui::Color32::LIGHT_RED, warning);
-                                    }
-                                });
-                            });
+                        hud::alert(
+                            ctx,
+                            failures,
+                            self.warning.as_ref().map(|(text, _)| text.as_str()),
+                        );
                     }
                 })?;
             self.wants_text |= self.gui.wants_text;
@@ -557,10 +565,9 @@ impl Interface {
                 return Err(err.into());
             }
         }
-        if readouts {
-            frame.settings.shadow_map_preview = self.overlays.preview;
-            #[cfg(feature = "imgui")]
-            self.draw_inspector(renderer, frame, view, scale)?;
+        #[cfg(feature = "imgui")]
+        if readouts && self.overlays.interactive {
+            self.draw_inspector(renderer, frame, &mut view, scale)?;
         }
         Ok(actions)
     }
@@ -570,7 +577,7 @@ impl Interface {
         &mut self,
         renderer: &mut Renderer<B>,
         frame: &mut Frame,
-        view: Presentation<'_>,
+        view: &mut Presentation<'_>,
         scale: f32,
     ) -> Result<()> {
         let Presentation {
@@ -602,7 +609,7 @@ impl Interface {
                 &mut frame.ui,
                 crate::inspector::Inspection {
                     input: &platform.input,
-                    seconds: dt,
+                    seconds: *dt,
                     stats,
                     tiles: &materials.tiles,
                     play,
@@ -636,6 +643,48 @@ impl Interface {
 mod tests {
     use super::*;
     use zc_renderer::recording::Recorder;
+
+    #[test]
+    fn minimized_poll_cancels_inventory_before_input_routing() -> Result<()> {
+        use crate::{Paths, Presets, bindings::Bindings};
+        use zc_platform::{ButtonId, InputEvent};
+
+        let root = tempfile::tempdir()?;
+        let assets =
+            Assets::new(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets"));
+        let menu = Menu::new(
+            &assets,
+            &Paths::discover(Some(root.path())),
+            &Presets::load(assets.path())?,
+            &Settings::default(),
+            Bindings::default(),
+            true,
+        );
+        let mut ui = Interface::new(menu, &assets, false)?;
+        ui.menu.screen = Screen::Inventory;
+        let mut inv = zc_game::Inventory::default();
+        let before = *inv.slots();
+        let mut frame = InputFrame::default();
+        let click =
+            |ui: &mut Interface, frame: &mut InputFrame, inv: &mut zc_game::Inventory, x| {
+                frame.begin();
+                frame.push(InputEvent::Pointer(glam::Vec2::new(x, 473.)));
+                frame.button(ButtonId::Mouse(1), true);
+                frame.button(ButtonId::Mouse(1), false);
+                ui.bag.input(frame, inv, [1280, 720], 1., &ui.menu.bindings);
+            };
+        click(&mut ui, &mut frame, &mut inv, 467.);
+        assert_eq!(inv.selected(), 1);
+        // This poll exits before normal input. The next poll only sees restore.
+        frame.begin();
+        frame.minimized = true;
+        ui.interrupt_if_needed(&frame);
+        frame.minimized = false;
+        click(&mut ui, &mut frame, &mut inv, 524.);
+        assert_eq!(inv.selected(), 2);
+        assert_eq!(*inv.slots(), before);
+        Ok(())
+    }
 
     #[test]
     fn map_input_never_reaches_gameplay_on_close_or_focus_loss() -> Result<()> {
