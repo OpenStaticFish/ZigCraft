@@ -13,6 +13,7 @@ layout(location = 7) in vec3 vFragPosWorld;
 layout(location = 8) in float vViewDepth;
 layout(location = 9) in vec4 vClipPos;
 layout(location = 10) flat in uint vLava;
+layout(location = 11) flat in int vSample;
 
 layout(location = 0) out vec4 FragColor;
 
@@ -78,6 +79,9 @@ void main() {
     bool exiting = dot(vNormal, V) < 0.0;
     float eye_distance = length(vFragPosWorld);
     bool lava = vLava != 0u;
+    // Each entering sample blends against its own destination. The underside
+    // and lava have no exit lookup and need only the first instance.
+    gl_SampleMask[0] = vSample == 0 ? -1 : 0;
     float bank_distance = 0.0;
     float water_depth = lava ? lavaDepth()
         : waterThickness(exiting, eye_distance, receiverSlope, bank_distance);

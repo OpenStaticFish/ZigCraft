@@ -1,6 +1,7 @@
 #version 450
 
 layout(location = 0) out vec3 vWorldDir;
+layout(location = 1) flat out int vSample;
 
 layout(push_constant) uniform SkyPC {
     vec4 cam_forward;
@@ -14,6 +15,7 @@ layout(push_constant) uniform SkyPC {
 } pc;
 
 void main() {
+    vSample = gl_InstanceIndex;
     vec2 pos;
     if (gl_VertexIndex == 0) {
         pos = vec2(-1.0, -1.0);

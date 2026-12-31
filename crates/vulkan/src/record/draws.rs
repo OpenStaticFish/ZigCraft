@@ -303,9 +303,14 @@ impl Recording<'_> {
         self.bind_scene(Program::Sky)?;
         let p = self.pipeline(Program::Sky);
         p.push(self.cmd, &self.commands.sky);
+        let instances = if self.commands.frame.settings.fog {
+            self.water_samples(true)
+        } else {
+            1
+        };
         // SAFETY: The sky shader uses gl_VertexIndex for a fullscreen triangle.
         unsafe {
-            self.gpu.raw.cmd_draw(self.cmd, 3, 1, 0, 0);
+            self.gpu.raw.cmd_draw(self.cmd, 3, instances, 0, 0);
         }
         self.stats.draw_calls += 1;
         Ok(())
@@ -330,11 +335,40 @@ impl Recording<'_> {
         self.draw(Program::Hand, Layer::Hand, None)
     }
 
+    // Only entering surfaces need the exit grid when the near plane is dry.
+    fn water_samples(&self, near_only: bool) -> u32 {
+        let scene = &self.commands.scene;
+        if self.commands.passes.contains(&Pass::WaterExit)
+            && (!near_only || scene.water_top != scene.water_bottom)
+        {
+            self.resources.targets.key.samples.as_raw()
+        } else {
+            1
+        }
+    }
+
     pub(super) fn draw(
         &mut self,
         program: Program,
         layer: Layer,
         cascade: Option<usize>,
+    ) -> Result<()> {
+        self.draw_masked(program, layer, cascade, false)?;
+        // One additional draw covers the complementary samples of mixed
+        // terrain fragments, independent of the order of opaque occluders.
+        if matches!(program, Program::Terrain | Program::Wireframe) && self.water_samples(true) > 1
+        {
+            self.draw_masked(program, layer, cascade, true)?;
+        }
+        Ok(())
+    }
+
+    fn draw_masked(
+        &mut self,
+        program: Program,
+        layer: Layer,
+        cascade: Option<usize>,
+        dry_samples: bool,
     ) -> Result<()> {
         let commands = self.commands;
         let indices = if let Some(i) = cascade {
@@ -346,10 +380,12 @@ impl Recording<'_> {
         };
         self.bind_scene(program)?;
         let p = self.pipeline(program);
-        // Without sample-rate shading, dry clouds use one masked instance
-        // per depth sample. Cloud models are direct draws, not SSBO indices.
+        // Clouds and water use direct draws, leaving the instance index
+        // available for selecting a sample without sample-rate shading.
         let instances = if program == Program::CloudDry && !self.gpu.sample_shading {
             self.resources.targets.key.samples.as_raw()
+        } else if program == Program::Water {
+            self.water_samples(false)
         } else {
             1
         };
@@ -359,7 +395,7 @@ impl Recording<'_> {
             .iter()
             .find(|b| b.matches(program, layer, cascade));
         let (mut calls, mut vertices) = if let Some(batch) = batch {
-            self.indirect(batch, p)
+            self.indirect(batch, p, dry_samples)
         } else {
             (0, 0)
         };
@@ -386,9 +422,10 @@ impl Recording<'_> {
                     && commands.frame.settings.projection_mode == ProjectionMode::Standard;
                 draw.tint.extend(if local { 2. } else { 1. }).to_array()
             };
-            let mut push = [0f32; 20];
+            let mut push = [0f32; 21];
             push[..16].copy_from_slice(&model.to_cols_array());
             push[16..20].copy_from_slice(&color);
+            push[20] = f32::from(dry_samples);
             p.push(self.cmd, &push);
             // SAFETY: Every slice is exclusively allocated inside this page,
             // retained to frame retirement and encoded with the checked ABI.

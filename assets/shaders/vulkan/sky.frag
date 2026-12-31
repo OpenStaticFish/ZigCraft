@@ -2,6 +2,7 @@
 #extension GL_GOOGLE_include_directive : require
 
 layout(location = 0) in vec3 vWorldDir;
+layout(location = 1) flat in int vSample;
 layout(location = 0) out vec4 FragColor;
 
 layout(push_constant) uniform SkyPC {
@@ -43,7 +44,19 @@ layout(set = 0, binding = 0) uniform GlobalUniforms {
 
 void main() {
     vec3 dir = normalize(vWorldDir);
+    float footprint = skyFootprint(dir);
+    bool split = global.params.z > 0.5 && global.water_top != global.water_bottom
+              && abs(global.horizon_color.w) > 1.0;
+    int mask = split ? 1 << vSample : -1;
+    if (split) {
+        vec4 exits = waterExitDepths(uWaterExit, vSample, int(abs(global.horizon_color.w)));
+        if (exits == vec4(0.0)) {
+            if (vSample % 4 != 0) discard;
+            mask = 15 << vSample;
+        }
+    }
+    gl_SampleMask[0] = mask;
     FragColor = vec4(skyBackground(dir, pc.horizon_color.rgb, pc.sky_color,
         pc.time.z, normalize(pc.sun_dir.xyz), global.sun_color.rgb * pc.params.z,
-        pc.params.w, skyFootprint(dir)), 1.0);
+        pc.params.w, footprint, mask), 1.0);
 }

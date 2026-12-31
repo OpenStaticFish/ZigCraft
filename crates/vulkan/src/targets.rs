@@ -271,6 +271,11 @@ impl Targets {
             }
             OptionalTarget::WaterExit => {
                 if self.water_exit.is_none() {
+                    // The compiled shaders expose one 32-bit sample mask.
+                    // Keep 64x scene MSAA, but use local water shading.
+                    if self.key.samples == Samples::TYPE_64 {
+                        return Err(RenderError::Unsupported("water exit sample mask"));
+                    }
                     let mut size = self.key.size;
                     let format = if self.key.samples == Samples::TYPE_1 {
                         DEPTH

@@ -1327,7 +1327,9 @@ fn water_exits_through_leaf_holes_on_both_sides() -> Result<()> {
 #[ignore = "requires Vulkan and validation layers"]
 fn water_msaa_sloped_receiver_matches_a_geometrically_clipped_exit() -> Result<()> {
     let (mut r, mut f) = fixture()?;
-    if !r.backend().standard_sample_locations() {
+    let supported = r.backend().sampled_depth_counts() & (2 | 4 | 8 | 16);
+    if !r.backend().standard_sample_locations() || supported == 0 {
+        eprintln!("Skipping sloped receiver: no standard sampled MSAA depth layout");
         return Ok(());
     }
     f.settings.reflections = false;
@@ -1355,7 +1357,7 @@ fn water_msaa_sloped_receiver_matches_a_geometrically_clipped_exit() -> Result<(
             [[0.; 2]; 4]
         };
         for samples in [2, 4, 8, 16] {
-            if r.capabilities().msaa_samples & samples == 0 {
+            if supported & samples == 0 {
                 continue;
             }
             f.settings.msaa_samples = samples;
@@ -1373,21 +1375,90 @@ fn water_msaa_sloped_receiver_matches_a_geometrically_clipped_exit() -> Result<(
                 f.draws = vec![receiver, Draw::new(side, Vec3::NEG_Z * 4., Layer::Water)];
                 let full = center(&mut r, &f)?;
                 assert_eq!(r.backend().effective_samples(), Some(samples.into()));
-                if r.backend().water_exit_fallback() {
-                    break;
-                }
+                assert!(
+                    !r.backend().water_exit_fallback(),
+                    "{samples}x exit unavailable"
+                );
                 let shift = if terrain { Vec3::X } else { Vec3::NEG_X };
                 f.draws[1] = Draw::new(side, origin + shift, Layer::Water);
                 let clipped = center(&mut r, &f)?;
                 assert_eq!(full, clipped, "{samples}x {layer:?} at {offset}");
                 colors.push(full);
             }
+            assert_eq!(colors.len(), offsets.len());
             assert!(
                 colors.windows(2).all(|w| w[0] != w[1]),
                 "{samples}x {layer:?}: {colors:?}"
             );
         }
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn water_msaa_hidden_exits_do_not_tint_visible_samples() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    if r.backend().sampled_depth_counts() & 4 == 0 {
+        eprintln!("Skipping hidden exits: no 4x sampled depth");
+        return Ok(());
+    }
+    f.settings.msaa_samples = 4;
+    f.settings.reflections = false;
+    f.settings.clouds = false;
+    f.settings.geometry_prepass = false;
+    let id = r.upload_mesh(&quad())?;
+    let mut side = quad();
+    for v in &mut side {
+        v.normal = 0x7fff7fff;
+    }
+    let pitch = (f.camera.fov_y * 0.5).tan() / 90.;
+    // The bank and the more distant exit cover exactly the left samples.
+    // The wall spans the full pixel. Only its right samples survive.
+    let left = |z: f32| Vec3::new(-1. + pitch * z * 0.5, 0., -z);
+    let exit = Draw::new(r.upload_mesh(&side)?, left(4.), Layer::Water);
+    let mut wall = Draw::new(id, Vec3::NEG_Z * 8., Layer::Opaque);
+    wall.tint = Vec3::new(1., 0.1, 0.05);
+    let mut bank = Draw::new(id, left(2.), Layer::Opaque);
+    bank.tint = Vec3::new(0.1, 1., 0.3);
+    for receiver in [Layer::Opaque, Layer::Water] {
+        f.camera_water = if receiver == Layer::Opaque {
+            [[-1., 1.]; 4]
+        } else {
+            [[0.; 2]; 4]
+        };
+        for mut draws in [vec![wall, bank], vec![bank, wall]] {
+            if receiver == Layer::Water {
+                draws.push(Draw::new(id, Vec3::NEG_Z * 3., Layer::Water));
+            }
+            f.draws = draws;
+            let reference = center(&mut r, &f)?;
+            f.draws.push(exit);
+            let hidden = center(&mut r, &f)?;
+            assert_eq!(r.backend().effective_samples(), Some(4));
+            assert!(!r.backend().water_exit_fallback());
+            assert_eq!(hidden, reference, "{receiver:?} with hidden exit");
+            f.draws.last_mut().unwrap().model.w_axis.x += 2.;
+            assert_ne!(
+                center(&mut r, &f)?,
+                reference,
+                "{receiver:?} with exposed exit"
+            );
+        }
+    }
+    // The same occlusion applies to the submerged sky behind the bank.
+    f.settings.sky = true;
+    f.settings.fog = true;
+    f.sky.fog_end = 32.;
+    f.sky.fog_density = 0.;
+    f.sky.horizon_color = Vec3::new(0.9, 0.3, 0.05);
+    f.camera_water = [[-1., 1.]; 4];
+    f.draws = vec![bank];
+    let reference = center(&mut r, &f)?;
+    f.draws.push(exit);
+    assert_eq!(center(&mut r, &f)?, reference, "sky with hidden exit");
+    f.draws[1].model.w_axis.x += 2.;
+    assert_ne!(center(&mut r, &f)?, reference, "sky with exposed exit");
     Ok(())
 }
 

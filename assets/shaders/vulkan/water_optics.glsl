@@ -56,11 +56,6 @@ vec4 waterExitDepths(sampler2D image, int first, int samples) {
     return texelFetch(image, pixel, 0);
 }
 
-bool waterSampleCovered(int index, int samples) {
-    // Backend-only 64x exceeds the single mask word available here.
-    return samples > 32 || (uint(gl_SampleMaskIn[0]) & (1u << (index & 31))) != 0u;
-}
-
 // Only use local columns for entry within two near-plane distances.
 // A connected step can carry the ray above the first column's top;
 // the actual exit, not the opaque endpoint, determines where water ends.

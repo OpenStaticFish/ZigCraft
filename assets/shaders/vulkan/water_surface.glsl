@@ -17,6 +17,8 @@ vec3 waterMaterial(vec2 p) {
     // footprints independently; neither restarts at a greedy quad edge.
     AtlasUV a = atlasUV(vTileID, mat2(167, -47, 53, 103) * p / 1024.0);
     AtlasUV b = atlasUV(vTileID, mat2(97, 251, -173, 139) * p / 1024.0);
+    // Redundant instances still supply derivatives for neighboring pixels.
+    if (gl_SampleMask[0] == 0) return vec3(0.0);
     float taps = min(global.render_flags.x, 2.0);
     vec3 color = mix(atlasSample(uTexture, a, taps).rgb, atlasSample(uTexture, b, taps).rgb, 0.43);
     // Without mipmaps, fade unresolved detail to a stable estimate of the

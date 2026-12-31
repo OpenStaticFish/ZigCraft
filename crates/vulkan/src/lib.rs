@@ -136,6 +136,9 @@ impl Vulkan {
     pub fn standard_sample_locations(&self) -> bool {
         self.gpu.limits.standard_sample_locations != 0
     }
+    pub fn sampled_depth_counts(&self) -> u8 {
+        self.gpu.sampled_depth_counts.as_raw() as u8
+    }
     pub fn dry_cloud_sample_mask(&self) -> u8 {
         self.gpu.cloud_samples
     }

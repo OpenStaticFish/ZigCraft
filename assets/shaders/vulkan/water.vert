@@ -18,6 +18,7 @@ layout(location = 7) out vec3 vFragPosWorld;
 layout(location = 8) out float vViewDepth;
 layout(location = 9) out vec4 vClipPos;
 layout(location = 10) flat out uint vLava;
+layout(location = 11) flat out int vSample;
 
 layout(set = 0, binding = 0) uniform GlobalUniforms {
     mat4 view_proj;
@@ -114,6 +115,11 @@ void main() {
     vTexCoord = aTexCoord;
     vTileID = int(tile_id_u16);
     vLava = (aBlockLight >> 24u) & 1u; // Vertex::LAVA_FLAG
+    vSample = gl_InstanceIndex;
+    // Like water_exit.vert, use the constant facing of a planar voxel face.
+    // Only entering water can require more than one sample's optical path.
+    if (vSample > 0 && (vLava != 0u || dot(decodedNormal, worldPos.xyz) > 0.0))
+        gl_Position = vec4(0.0, 0.0, -1.0, 1.0);
     vDistance = length(worldPos.xyz);
     vSkyLight = skylight;
     vBlockLight = blocklight;

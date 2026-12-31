@@ -8,34 +8,39 @@ layout(set = 0, binding = 14) uniform sampler2D uWaterExit;
 
 // The nearest outward crossing ends the connected water span, even beyond
 // the near-plane columns. Internal steps have no face along a submerged ray.
-struct WaterPath {
-    float entry;
-    float coverage;
-};
-
-WaterPath waterPath(vec3 ray, float view_z, vec2 slope, bool horizon) {
-    WaterPath path = WaterPath(waterEntryWeight(ray, view_z, false), 1.0);
-    if (path.entry == 0.0 || global.horizon_color.w == 0.0) return path;
+int waterDrySamples(float view_z, vec2 slope) {
     int samples = int(abs(global.horizon_color.w));
+    int dry = 0;
+    for (int first = 0; first < samples; first += 4) {
+        vec4 depths = waterExitDepths(uWaterExit, first, samples);
+        for (int i = 0; i < min(samples, 4); ++i) {
+            if (depths[i] == 0.0) continue;
+            float exit_z = waterViewDepth(depths[i]);
+            if (exit_z < waterReceiverDepth(view_z, slope, first + i) * 0.99999)
+                dry |= 1 << (first + i);
+        }
+    }
+    return dry;
+}
+
+// Fill behind the distant underside before its alpha starts to fade.
+float horizonWater(vec3 ray, float view_z, int mask) {
+    float entry = waterEntryWeight(ray, view_z, false);
+    int samples = int(abs(global.horizon_color.w));
+    if (entry == 0.0 || samples == 0) return entry;
     float covered = 0.0;
     float dry = 0.0;
     for (int first = 0; first < samples; first += 4) {
         vec4 depths = waterExitDepths(uWaterExit, first, samples);
         for (int i = 0; i < min(samples, 4); ++i) {
-            if (!waterSampleCovered(first + i, samples)) continue;
+            if ((mask & (1 << (first + i))) == 0) continue;
             covered += 1.0;
             if (depths[i] == 0.0) continue;
             float exit_z = waterViewDepth(depths[i]);
-            if (horizon) {
-                // Fill behind the distant underside before its alpha starts to fade.
-                dry += 1.0 - streamEdge(ray.xz * (exit_z / view_z), STREAM_FADE_START * global.fog_color.w);
-            } else if (exit_z < waterReceiverDepth(view_z, slope, first + i) * 0.99999) {
-                dry += 1.0;
-            }
+            dry += 1.0 - streamEdge(ray.xz * (exit_z / view_z), STREAM_FADE_START * global.fog_color.w);
         }
     }
-    path.coverage = 1.0 - dry / max(covered, 1.0);
-    return path;
+    return entry * (1.0 - dry / max(covered, 1.0));
 }
 
 vec2 skyHash22(vec2 p) {
@@ -76,7 +81,7 @@ float skyFootprint(vec3 dir) {
 }
 
 vec3 skyBackground(vec3 dir, vec3 horizon, vec4 sky, float height, vec3 sun,
-                   vec3 radiance, float moonIntensity, float pixelAngle) {
+                   vec3 radiance, float moonIntensity, float pixelAngle, int mask) {
     float clear = sky.w;
     vec3 finalColor = atmosphere(dir, horizon, sky, height, sun, radiance);
     if (moonIntensity < 0.0) return skyVolume(finalColor, dir);
@@ -99,9 +104,9 @@ vec3 skyBackground(vec3 dir, vec3 horizon, vec4 sky, float height, vec3 sun,
     if (global.water_top != global.water_bottom && global.params.z > 0.5 && global.fog_color.w > 0.0) {
         vec3 ray = dir * (global.fog_color.w / max(length(dir.xz), 0.001));
         float view_z = (global.view_proj * vec4(ray, 0.0)).w;
-        WaterPath path = waterPath(ray, view_z, vec2(0.0), true);
+        float weight = horizonWater(ray, view_z, mask);
         float light_level = clamp(global.lighting.x + global.params.w * 0.25, 0.1, 1.0);
-        finalColor = mix(finalColor, waterTint(0.0) * light_level, path.entry * path.coverage);
+        finalColor = mix(finalColor, waterTint(0.0) * light_level, weight);
     }
 
     // Static sub-code-value dither in approximately display space.

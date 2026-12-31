@@ -13,6 +13,8 @@ vec3 waterReflection(vec3 N, vec3 V, vec3 sun) {
     vec3 incident = normalize(vFragPosWorld * gl_FragCoord.w + global.sky_ray_offset.xyz);
     vec3 ray = reflect(incident, N);
     float footprint = max(length(dFdx(ray)), length(dFdy(ray)));
+    // All wave, texture and reflection derivatives have now been evaluated.
+    if (gl_SampleMask[0] == 0) discard;
     vec3 sunlight = global.sun_color.rgb * global.params.w;
     vec3 sky = atmosphere(ray, global.horizon_color.rgb, global.sky_color,
                           global.cam_pos.y, sun, sunlight);

@@ -97,14 +97,20 @@ its screen derivatives give the depth at Vulkan's standard 2×, 4×, 8×
 and 16× locations. Device-specific layouts and counts above 16× use
 pixel-center receiver depth. The opaque prepass remains single-sample.
 
-Terrain computes absorption over the full path for wet samples, then blends
-wet and dry colors in linear space. For example, if
-three of four rays exit before a distant wall, only a quarter of the pixel
-gets the submerged tint. The sky uses the same coverage for its handoff.
-The surface averages transmission over the covered paths and suppresses
-uncertain foam. The primitive mask covers up to 32 samples, including
-every game setting. The backend-only 64× mode averages all sample paths
-without filtering them by primitive.
+Near water, terrain draws mixed pixels with complementary sample masks.
+The first draw shades wet samples and all uniform pixels. A second draw
+shades only the dry samples of mixed pixels. Both use the same classification
+regardless of the order of opaque draws. For example, a foreground bank
+can hide the two dry samples of a four-sample wall. The two surviving
+samples then have the full submerged color. Only the final scene resolve
+combines their color with the bank.
+
+The sky and entering surfaces use masked instances so hidden exits cannot
+affect the visible samples' tint or foam. A group of up to four samples
+without exits shares one result. The underside and lava need only the first
+instance. This works without sample-rate shading. One 32-bit output mask
+covers every game setting. The backend-only 64× mode retains scene MSAA
+but falls back to local water shading.
 
 When only water requests sampled scene depth, an unsupported or failed
 allocation falls back to attachment-only depth at the same MSAA count.
@@ -129,11 +135,14 @@ the boundary before (`3f11e645`, left) and after the fix (right).
 
 ![Underwater sunset at the streaming limit, before and after](water-horizon.webp)
 
-The two bounds add 32 bytes to the scene uniform. Each mesh group publishes
-its water masks only after all uploads succeed. Dry chunks require no mask
-allocation. Wet chunks use one bit per voxel (8 KiB), including while edits
-or light changes await a replacement. The scene does not retain old block
-and light arrays.
+The two bounds add 32 bytes to the scene uniform. Mesh workers build the
+water mask from the same immutable block snapshot as the mesh. Lighting
+and neighbor changes reuse it while the local content revision matches.
+The resident memory budget counts one bit per voxel (8 KiB) in wet chunks;
+dry chunks need no mask allocation. The scene shares the mask and replaces
+it only after the whole upload group succeeds. While edits await upload,
+the scene can retain an earlier mask without retaining old block or light
+arrays.
 
 ## Cost
 
@@ -154,10 +163,14 @@ planar reflection pass. Times are in milliseconds.
 
 | View | Whole frame | Water | WaterExit | Peak local MiB |
 | --- | ---: | ---: | ---: | ---: |
-| Above, Default | 9.470 → 9.601 | 0.338 → 0.383 | off → 0.055 | 368.04 → 400.07 |
-| Above, Low | 2.823 → 2.867 | 0.277 → 0.300 | off → 0.008 | 110.40 → 119.03 |
-| Immersed, Default | 13.849 → 14.592 | 0.184 → 0.226 | 0.017 → 0.129 | 541.59 → 565.00 |
-| Immersed, Low | 2.027 → 2.120 | 0.192 → 0.230 | 0.008 → 0.008 | 119.03 |
+| Above, Default | 9.470 → 10.261 | 0.338 → 0.941 | off → 0.054 | 368.04 → 400.07 |
+| Above, Low | 2.823 → 2.914 | 0.277 → 0.301 | off → 0.007 | 110.40 → 119.03 |
+| Immersed, Default | 13.849 → 15.926 | 0.184 → 0.232 | 0.017 → 0.128 | 541.59 → 565.00 |
+| Immersed, Low | 2.027 → 2.143 | 0.192 → 0.232 | 0.008 → 0.008 | 119.03 |
+
+The Default frame includes the cost of masked water instances. When
+immersed it also includes a second terrain draw and masked sky instances,
+which are charged to the opaque and sky passes. Low needs neither at 1×.
 
 The exit target stays with the scene targets. At 1080p the Default
 per-sample depth copy adds 32.03 MiB on first use, including 23.41 MiB
