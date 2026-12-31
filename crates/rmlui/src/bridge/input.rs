@@ -3,7 +3,7 @@
 //! pixels. Mouse-button events also carry the target position in replays.
 
 use super::{Frame, ffi};
-use crate::{Action, Page};
+use crate::{Action, HOME, Page};
 use anyhow::Result;
 use sdl3::sys::{events::*, keycode::*};
 use std::{ffi::CString, ptr::null_mut};
@@ -55,7 +55,12 @@ impl Frame<'_> {
         });
     }
 
-    pub fn input(&mut self, page: &Page, input: &InputFrame) -> Result<Vec<Action>> {
+    pub fn input(
+        &mut self,
+        page: &Page,
+        input: &InputFrame,
+        home_focus: &mut usize,
+    ) -> Result<Vec<Action>> {
         let modifiers = [
             (input.ctrl(), SDL_KMOD_CTRL),
             (input.shift(), SDL_KMOD_SHIFT),
@@ -69,6 +74,38 @@ impl Frame<'_> {
         );
         let mut actions = Vec::new();
         for event in &input.events {
+            // The generic Enter shortcut activates the page default. Home
+            // instead activates the same item as Tab and the directional pad.
+            if matches!(page, Page::Home)
+                && let InputEvent::Button {
+                    button,
+                    down,
+                    repeat,
+                    ..
+                } = event
+            {
+                let delta = match button {
+                    ButtonId::Key(9) if input.shift() => Some(HOME.len() - 1),
+                    ButtonId::Key(0x4000_0052) | ButtonId::Pad(PadButton::Up) => {
+                        Some(HOME.len() - 1)
+                    }
+                    ButtonId::Key(9 | 0x4000_0051) | ButtonId::Pad(PadButton::Down) => Some(1),
+                    ButtonId::Key(13 | 32 | 0x4000_0058) | ButtonId::Pad(PadButton::South) => {
+                        Some(0)
+                    }
+                    _ => None,
+                };
+                if let Some(delta) = delta {
+                    if *down && !repeat {
+                        *home_focus = (*home_focus + delta) % HOME.len();
+                        self.focus(HOME[*home_focus].0)?;
+                        if delta == 0 {
+                            actions.push(HOME[*home_focus].2.clone());
+                        }
+                    }
+                    continue;
+                }
+            }
             match event {
                 InputEvent::Button {
                     button: ButtonId::Key(code),

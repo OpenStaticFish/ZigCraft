@@ -61,11 +61,28 @@ fn all_documents_and_native_input_survive_session_restart() {
         actions
     };
     assert!(render(&Page::Home, &input).is_empty());
-    // Hit the primary World Library button using framebuffer coordinates.
-    input.pointer = [960., 286.].into();
+    // Hit Play using framebuffer coordinates.
+    input.pointer = [210., 286.].into();
     input.button(ButtonId::Mouse(1), true);
     input.button(ButtonId::Mouse(1), false);
     assert_eq!(render(&Page::Home, &input), [Action::Play]);
+    input.begin();
+    for key in [9, 13] {
+        input.button(ButtonId::Key(key), true);
+        input.button(ButtonId::Key(key), false);
+    }
+    assert_eq!(render(&Page::Home, &input), [Action::Settings]);
+    input.begin();
+    render(
+        &Page::Settings {
+            tab: 0,
+            rows: vec![],
+        },
+        &input,
+    );
+    input.button(ButtonId::Key(13), true);
+    input.button(ButtonId::Key(13), false);
+    assert_eq!(render(&Page::Home, &input), [Action::Settings]);
     input.begin();
     assert!(render(&create(0, ""), &input).is_empty());
     input.push(InputEvent::Text("Brick".into()));
@@ -296,7 +313,7 @@ fn scrollable_documents_retain_hit_targets_after_resize() {
     assert_eq!(click([640, 480], &controls, [164., 132.]), [Action::Tab(1)]);
     assert_eq!(click([640, 480], &Page::Home, [166., 178.]), [Action::Play]);
     assert_eq!(
-        click([320, 180], &Page::Home, [49., 119.]),
+        click([320, 180], &Page::Home, [49., 55.]),
         [Action::Settings]
     );
     runtime.shutdown(&mut renderer);
@@ -318,7 +335,7 @@ fn native_scale_changes_keep_hit_testing_in_physical_pixels() {
         runtime
             .render(&Page::Home, &input, None, &mut renderer, &mut ui)
             .unwrap();
-        input.pointer = [880. * scale, 285. * scale].into();
+        input.pointer = [210. * scale, 285. * scale].into();
         input.button(ButtonId::Mouse(1), true);
         input.button(ButtonId::Mouse(1), false);
         let actions = runtime

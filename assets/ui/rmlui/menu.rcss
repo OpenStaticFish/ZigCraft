@@ -7,7 +7,7 @@ body {
   height: 100%;
   box-sizing: border-box;
   margin: 0;
-  color: #F4F8FC;
+  color: #F5F8F4;
   font-family: Inter Variable;
   background-color: #000000BF;
   overflow: hidden;
@@ -33,7 +33,7 @@ body {
   max-height: 720dp;
   box-sizing: border-box;
   padding: 28dp;
-  background-color: #07141FE8;
+  background-color: #17222A;
   border: 1dp #BDE5F061;
   border-top: 1dp #ECFBFF99;
   border-radius: 10dp;
@@ -61,22 +61,22 @@ button {
   min-height: 46dp;
   box-sizing: border-box;
   padding: 11dp 16dp;
-  color: #F3F7FA;
-  background-color: #99E7FF0A;
-  border: 1dp #A8DDEB3D;
-  border-radius: 7dp;
+  color: #F5F8F4;
+  background-color: #243139;
+  border: 2dp transparent;
+  border-radius: 5dp;
   font-family: Inter Variable;
   font-size: 13dp;
   font-weight: 600;
   letter-spacing: 1dp;
   cursor: pointer;
 }
-button:hover, button:focus { background-color: #99E7FF24; border: 1dp #A8E7F57A; border-left: 3dp #74D3EE; }
-button.primary { color: #FFFFFF; background-color: #087F99D4; border: 1dp #CFF8FFB8; border-left: 3dp #E8FDFF; }
-button.primary:hover, button.primary:focus { background-color: #0A9AB6E8; border: 1dp #F0FDFFE8; border-left: 3dp #FFFFFF; }
-button.danger { color: #FFDDE2; background-color: #EF7D9317; border-color: #D47C8766; }
-button.danger:hover, button.danger:focus { background-color: #EF7D9333; border-left-color: #E58C98; }
-button:disabled, button.disabled { color: #667680; background-color: #00000020; border-color: #71838D26; cursor: default; }
+button.quiet { color: #AFC2C7; background-color: transparent; }
+button:hover, button.quiet:hover { background-color: #384955; }
+button.primary { color: #111B22; background-color: #A2E9AE; }
+button.primary:hover { background-color: #BFFCC3; }
+button.danger { color: #FFAE96; background-color: #3F2E2E; }
+button.danger:hover { background-color: #593636; }
 
 .split { display: flex; width: 100%; height: 100%; min-height: 0; }
 .pane { display: block; box-sizing: border-box; min-width: 0; background-color: #03101A70; border: 1dp #9CDDEF2B; }
@@ -102,7 +102,8 @@ button:disabled, button.disabled { color: #667680; background-color: #00000020; 
   border-radius: 0dp;
   text-align: left;
 }
-.row:hover, .row:focus, .row.selected { background-color: #99E7FF1C; border: 0dp transparent; border-left: 2dp #74D3EE; border-bottom: 1dp #9CDDEF42; }
+.row:hover { background-color: #384955; }
+.row.selected, .tabs button.active { background-color: #2D5349; border-left: 4dp #A2E9AE; }
 .row strong { display: block; color: #F5F9FC; font-size: 14dp; letter-spacing: 0dp; pointer-events: none; }
 .row span { display: block; margin-top: 5dp; color: #A9BBC6; font-size: 12dp; font-weight: normal; letter-spacing: 0dp; pointer-events: none; }
 .row em { position: absolute; right: 16dp; top: 24dp; color: #83D9EF; font-size: 11dp; font-style: normal; pointer-events: none; }
@@ -141,7 +142,8 @@ input, select {
   font-family: Inter Variable;
   font-size: 14dp;
 }
-input:focus, select:focus { border: 2dp #67C9EA; }
+input:hover, select:hover { border-color: #A2E9AE; }
+input.error, #modal-title.error { color: #FFAE96; border-bottom: 3dp #FFAE96; }
 .input-row { display: flex; align-items: flex-end; }
 .input-grow { flex: 1; min-width: 0; }
 .input-row button { margin-left: 10dp; }
@@ -158,7 +160,17 @@ input:focus, select:focus { border: 2dp #67C9EA; }
 .tabs { display: flex; flex: 0 0 auto; margin-top: 18dp; }
 .tabs button { flex: 1; min-width: 0; margin-right: 8dp; padding-left: 4dp; padding-right: 4dp; text-align: center; }
 .tabs button:last-child { margin-right: 0; }
-.tabs button.active { color: #FFFFFF; background-color: #087F996E; border-color: #67C9EA; }
+button:focus, .row:focus, .tabs button:focus, input:focus, select:focus { border: 2dp #F5F8F4; }
+button.primary:focus { border-color: #FFFFFF; border-left: 6dp #FFFFFF; }
+button:active, button.primary:active, button.danger:active, .row:active {
+  border-top: 4dp #111B22;
+  opacity: 0.8;
+}
+button:disabled, button.disabled, input:disabled, select:disabled {
+  opacity: 0.55;
+  text-decoration: line-through;
+  cursor: default;
+}
 .settings-list { display: block; max-width: 820dp; margin: 0 auto; }
 .setting-row { display: flex; align-items: center; min-height: 50dp; padding: 10dp 0; border-bottom: 1dp #9CDDEF24; }
 .setting-copy { display: block; flex: 1; min-width: 0; padding-right: 18dp; }

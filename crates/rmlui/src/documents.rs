@@ -158,7 +158,7 @@ impl Layout {
                 "This permanently deletes all worlds in this library.",
                 "DELETE ALL",
             ),
-            Modal::Error(message) => ("World library", message.as_str(), "CLOSE"),
+            Modal::Error(message) => ("Error: World unavailable", message.as_str(), "CLOSE"),
         };
         let body = match modal {
             Modal::Rename(_) => r#"<label for="rename-input">NEW NAME</label><input id="rename-input" type="text" maxlength="32" />"#.into(),
@@ -167,6 +167,7 @@ impl Layout {
         };
         self.updates.extend([
             Inner("modal-title", title.into()),
+            Class("modal-title", "error", matches!(modal, Modal::Error(_))),
             Inner("modal-copy", escaped(text)),
             Inner("modal-body", body),
             Inner("modal-confirm", submit.into()),
@@ -268,7 +269,11 @@ impl Page {
     pub(super) fn layout(&self) -> Layout {
         let mut view = Layout::default();
         match self {
-            Self::Home | Self::Paused => {}
+            Self::Home => view.updates.push(Inner(
+                "version",
+                format!("Version {}", env!("CARGO_PKG_VERSION")),
+            )),
+            Self::Paused => {}
             Self::Library {
                 worlds,
                 selected,
@@ -320,14 +325,12 @@ impl Page {
                 .filter(|&i| i < len)
         };
         Some(match self {
-            Self::Home => match id {
-                "play" => Play,
-                "resource-packs" => ResourcePacks,
-                "environment" => Environment,
-                "settings" => Settings,
-                "exit" => Exit,
-                _ => return None,
-            },
+            Self::Home => {
+                return crate::HOME
+                    .into_iter()
+                    .find(|item| item.0 == id)
+                    .map(|item| item.2);
+            }
             Self::Paused => match id {
                 "resume" => Resume,
                 "quit-to-title" => QuitToTitle,

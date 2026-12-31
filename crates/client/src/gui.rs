@@ -10,6 +10,24 @@ use zc_assets::Assets;
 use zc_platform::{ButtonId, InputEvent, InputFrame, Keycode, PadButton, Platform};
 use zc_renderer::{Backend, Renderer, TextureId, Ui, UiVertex};
 
+/// Logical points and opaque surface roles shared by player-facing widgets.
+pub(crate) mod theme {
+    use egui::Color32 as Color;
+    pub const INK: Color = Color::from_rgb(17, 27, 34);
+    pub const PANEL: Color = Color::from_rgb(23, 34, 42);
+    pub const ROW: Color = Color::from_rgb(36, 49, 57);
+    pub const MINT: Color = Color::from_rgb(162, 233, 174);
+    pub const MUTED: Color = Color::from_rgb(175, 194, 199);
+    pub const TEXT: Color = Color::from_rgb(245, 248, 244);
+    pub const WARN: Color = Color::from_rgb(255, 174, 150);
+    pub const SELECT: Color = Color::from_rgb(45, 83, 73);
+    pub const DETAIL: f32 = 14.;
+    pub const BODY: f32 = 16.;
+    pub const ICON: f32 = 20.;
+    pub const GAP: f32 = 10.;
+    pub const TARGET: f32 = 40.;
+}
+
 pub struct Gui {
     context: egui::Context,
     textures: HashMap<EguiId, Pixels>,
@@ -219,16 +237,18 @@ impl Gui {
             .insert(0, "Inter".into());
         context.set_fonts(fonts);
         context.style_mut(|style| {
-            style.spacing.item_spacing = vec2(10., 10.);
+            use theme::*;
+            style.spacing.item_spacing = egui::Vec2::splat(GAP);
             style.spacing.button_padding = vec2(16., 10.);
             style.spacing.interact_size.y = 34.;
             style.visuals = egui::Visuals::dark();
-            style.visuals.extreme_bg_color = Color32::from_rgb(15, 23, 30);
-            style.visuals.selection.bg_fill = Color32::from_rgb(45, 109, 88);
-            style.visuals.selection.stroke.color = Color32::from_rgb(157, 237, 191);
-            style.visuals.widgets.active.bg_stroke.color = style.visuals.selection.stroke.color;
-            style.visuals.widgets.hovered.bg_stroke.color = style.visuals.selection.stroke.color;
-            style.visuals.override_text_color = Some(Color32::from_rgb(239, 244, 243));
+            style.visuals.extreme_bg_color = INK;
+            style.visuals.error_fg_color = WARN;
+            style.visuals.selection.bg_fill = SELECT;
+            style.visuals.selection.stroke = egui::Stroke::new(2_f32, MINT);
+            style.visuals.widgets.active.bg_stroke = egui::Stroke::new(2_f32, TEXT);
+            style.visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1_f32, MINT);
+            style.visuals.override_text_color = Some(TEXT);
             style.animation_time = 0.1;
         });
         Ok(Self {

@@ -67,7 +67,25 @@ pub enum Page {
     },
 }
 
+/// Document id, accessible label and activation in keyboard traversal order.
+pub const HOME: [(&str, &str, Action); 5] = [
+    ("play", "Play", Action::Play),
+    ("settings", "Settings", Action::Settings),
+    ("resource-packs", "Resource packs", Action::ResourcePacks),
+    ("environment", "Sky & lighting", Action::Environment),
+    ("exit", "Quit game", Action::Exit),
+];
+
 impl Page {
+    pub fn home_origin(&self) -> usize {
+        match self {
+            Self::Settings { .. } => 1,
+            Self::ResourcePacks { .. } => 2,
+            Self::Environment { .. } => 3,
+            _ => 0,
+        }
+    }
+
     /// Shared keyboard and controller actions. Destructive dialogs always
     /// require an explicit choice, never the default confirm shortcut.
     pub fn escape(&self) -> Option<Action> {

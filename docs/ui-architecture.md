@@ -29,6 +29,51 @@ capture and text input. UI libraries emit geometry, texture changes and clip
 rectangles through the renderer. UI draws use the display resolution even
 when the 3D scene is scaled.
 
+## Player styles and home navigation
+
+Use `crate::gui::theme` for egui and the matching roles in
+[menu.rcss](../assets/ui/rmlui/menu.rcss) for retained controls. The home
+document loads those defaults before its local layout. Sizes are logical
+points (`dp`), not framebuffer pixels. Use 14 for details, 16 for body
+copy, 18 for navigation, 20 for the primary action and icons, 27 for
+panel headings and 40 for the home title. Leave 10 between controls;
+aim for at least 40 high (48 on home, 56 for Play). Compact retained
+layouts reduce these dimensions when the physical viewport requires it.
+
+| Role | Value | Usage |
+| --- | --- | --- |
+| Panel / row | `#17222A` / `#243139` | Opaque backing over variable terrain |
+| Text / muted | `#F5F8F4` / `#AFC2C7` | Labels / supporting text |
+| Mint / ink | `#A2E9AE` / `#111B22` | Primary surface / its label |
+| Selected | `#2D5349` | Add a leading rail to mark the current row |
+| Warning | `#FFAE96` | Name the destructive action or prefix the error |
+
+Use `indicator` with custom egui targets, including fields and list rows.
+Hover lifts the surface, press insets the top edge, keyboard focus outlines
+the target, and disabled controls are struck through. Keep the focus ring
+visible on a selected item. Set the disabled state on the control itself;
+styling alone does not prevent activation.
+
+HUD readouts can pair `TEXT` and `MUTED` with `PANEL` behind glyphs and
+use `ICON` for slot symbols. Map controls can reuse the same `ROW`, `TARGET`
+and focus treatment, and mark a selected layer with a rail. Keep these in
+screen space: neither camera zoom nor render resolution scales UI points.
+Passive HUD elements must not request focus.
+
+`zc_rmlui::HOME` orders the Rust actions for both frontends. Tab moves
+from Play to Settings, Resource packs, Sky & lighting and Quit game;
+Shift+Tab reverses it. On return, `Page::home_origin` identifies the opener.
+The [keyboard replay](../tests/replays/keyboard.json) reopens Settings
+with Enter, then reverses to Play. For a native-size 1080p comparison
+alongside the UI and DPI suites, run the following for `immediate` and
+`rmlui` in the graphics shell:
+
+```sh
+timeout 360s cargo run --locked --features rmlui -- --skip-present \
+  --width 1920 --height 1080 --ui-scale 1 --ui immediate \
+  --ui-replay tests/replays/keyboard.json --replay-output screenshots/immediate-1080
+```
+
 ## World controls
 
 The passive HUD accepts no keyboard, pointer or clipboard events. It
