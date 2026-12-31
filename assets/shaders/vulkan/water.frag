@@ -35,7 +35,7 @@ layout(set = 0, binding = 0) uniform GlobalUniforms {
     vec4 sky_color;
     vec4 sky_ray_offset;
 } global;
-#include "edge_fog.glsl"
+#include "stream_edge.glsl"
 
 layout(set = 0, binding = 1) uniform sampler2D uTexture;
 layout(set = 0, binding = 9) uniform sampler2D uEnvMap;
@@ -203,13 +203,15 @@ void main() {
     if (global.params.z > 0.5) {
         float rawFog = clamp(1.0 - exp(-vDistance * global.params.y), 0.0, 1.0);
         float fogBlend = max(rawFog * rawFog * 0.65, water_mass * 0.28);
-        waterColor = edgeFog(waterColor, vFragPosWorld, fogBlend);
+        waterColor = mix(waterColor, global.fog_color.rgb, fogBlend);
     }
 
     float alpha = mix(0.66, 0.94, water_mass);
     alpha = mix(alpha, 0.90, fresnel * 0.20);
     alpha = mix(alpha, 0.56, edge_depth * 0.18);
     alpha = clamp(alpha, 0.56, 0.96);
+    // The destination already contains sky, faded terrain and rear clouds.
+    if (global.params.z > 0.5) alpha *= 1.0 - streamEdge(vFragPosWorld.xz, global.fog_color.w);
 
     FragColor = vec4(waterColor, alpha);
 }

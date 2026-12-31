@@ -2,7 +2,9 @@
 #extension GL_GOOGLE_include_directive : require
 #include "cloud_layer.glsl"
 layout(set = 0, binding = 1) uniform sampler2D waterDepth;
+layout(set = 0, binding = 2) uniform sampler2D sceneDepth;
 
 void main() {
-    accumulateCloud(texelFetch(waterDepth, ivec2(gl_FragCoord.xy), 0).r);
+    ivec2 pixel = ivec2(gl_FragCoord.xy);
+    accumulateCloud(texelFetch(waterDepth, pixel, 0).r, texelFetch(sceneDepth, pixel, 0).r);
 }

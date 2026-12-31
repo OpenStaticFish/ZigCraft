@@ -42,17 +42,23 @@ The fade ends inside the nearest possible field edge even just before a
 cell crossing. Atmospheric effects and the renderer can read the snapshot
 concurrently without advancing it.
 
-Cloud fragments test the retained terrain and entity depth before blending.
+Cloud fragments sample the retained terrain and entity depth before blending.
+For a cloud behind a surface, reverse-Z depth locates the occluder on
+the cloud ray. Its horizontal stream fade scales cloud opacity before
+conversion to optical thickness. Nearby surfaces still block rear clouds.
 The nearest water depth at each coverage sample separates two optical-thickness
 accumulators, composited before and after water. Both retain scene MSAA
 coverage and use thickness-weighted color within each layer. Without sample
 shading, enabling clouds and water together selects one scene sample so
-both depths are evaluated at the same position. Dry views need only one
+both depths are evaluated at the same position. With water disabled,
+masked instances address each dry depth sample on these devices. The
+sampled attachment limits apply only with clouds enabled; otherwise
+the scene uses attachment-only MSAA limits. Dry views need only one
 accumulator. Water depth and the rear accumulator are allocated on first
 joint use and retained while clouds are enabled. Switching clouds off
 retires both frame slots before releasing cached framebuffers and cloud
-images. If optional images
-do not fit, the backend retries after retiring an overlapping generation
+images. If optional images do not fit, the backend retries after
+retiring an overlapping generation
 when present, then skips only the failed configuration until the next
 target generation. Dry views can still allocate or reuse the front layer
 after a water split fails. Both user settings are preserved.
@@ -61,7 +67,7 @@ blocks of the eye, so the far boundary remains visible during flight
 through a cloud. Flat clouds are two-sided. The opaque shadow maps
 exclude clouds because they cannot represent partial coverage.
 
-The sky, distant terrain and water share the directional gradient and
+The sky and distant terrain share the directional gradient and
 forward scattering in `atmosphere.glsl` and the same jittered volumetric
 integration in `sky_volume.glsl`. Under TAA, the surface determines the
 fade weight, but the atmosphere uses the unjittered sky ray and terrain
@@ -73,6 +79,8 @@ The clear-sky fraction travels in the zenith's fourth component. In
 there when drawing a sphere separately. Its surrounding glow is atmospheric.
 The stream fade blends in this same background, including sun, moon and
 stars, so nearby ridges occlude the discs and fully faded ones do not.
+Water fades its opacity instead, exposing the already composited sky,
+terrain and rear clouds without painting over them a second time.
 
 ## Extension and verification
 

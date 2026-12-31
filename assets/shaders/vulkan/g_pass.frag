@@ -59,5 +59,5 @@ void main() {
     // Divide by 2 to get UV-space velocity [-1, 1]
     outVelocity = (ndcCurrent - ndcPrev) * 0.5;
     // Fully faded terrain uses the same stationary history sample as sky.
-    if (global.params.z > 0.5) outVelocity *= 1.0 - streamEdge(vHorizontal);
+    if (global.params.z > 0.5) outVelocity *= 1.0 - streamEdge(vHorizontal, global.fog_color.w);
 }

@@ -1102,6 +1102,7 @@ fn sky_no_sample_shading_uses_one_depth_at_a_sloping_water_crossing() -> Result<
         None,
         VulkanOptions {
             disable_sample_shading: true,
+            force_legacy: true,
             ..options()
         },
     )?);
@@ -1175,30 +1176,43 @@ fn sky_no_sample_shading_uses_one_depth_at_a_sloping_water_crossing() -> Result<
 #[test]
 #[ignore = "requires Vulkan and validation layers"]
 fn sky_disabling_clouds_reclaims_wet_images_without_resizing() -> Result<()> {
-    let (mut r, mut f) = fixture()?;
-    f.settings.msaa_samples = 1;
-    f.settings.water = true;
-    f.settings.clouds = false;
-    let id = r.upload_mesh(&quad())?;
-    f.draws.push(Draw::new(id, Vec3::NEG_Z * 6., Layer::Water));
-    f.draws.push(Draw::new(id, Vec3::NEG_Z * 4., Layer::Cloud));
-    let base = r.render(&f)?;
-    f.settings.clouds = true;
-    // Submit without readback so disabling must handle in-flight attachments.
-    f.capture = false;
-    let wet = r.render(&f)?;
-    assert_eq!(wet.stats.texture_count, base.stats.texture_count + 3);
-    assert!(wet.stats.texture_bytes > base.stats.texture_bytes);
-    f.settings.clouds = false;
-    f.capture = true;
-    let disabled = r.render(&f)?;
-    assert_eq!(r.backend().effective_samples(), Some(1));
-    assert_eq!(disabled.stats.texture_bytes, base.stats.texture_bytes);
-    assert_eq!(disabled.stats.texture_count, base.stats.texture_count);
-    let water = base.capture.unwrap();
-    assert_eq!(changed_pixels(&water, &disabled.capture.unwrap()), 0);
-    f.settings.clouds = true;
-    assert_ne!(changed_pixels(&water, &capture(&mut r, &f)?), 0);
+    for force_legacy in [false, true] {
+        let mut r = Renderer::new(Vulkan::new(
+            None,
+            VulkanOptions {
+                force_legacy,
+                ..options()
+            },
+        )?);
+        let mut f = Frame {
+            capture: true,
+            ..Default::default()
+        };
+        f.settings.shadows = false;
+        f.settings.msaa_samples = 1;
+        f.settings.water = true;
+        f.settings.clouds = false;
+        let id = r.upload_mesh(&quad())?;
+        f.draws.push(Draw::new(id, Vec3::NEG_Z * 6., Layer::Water));
+        f.draws.push(Draw::new(id, Vec3::NEG_Z * 4., Layer::Cloud));
+        let base = r.render(&f)?;
+        f.settings.clouds = true;
+        // Submit without readback so disabling must handle in-flight attachments.
+        f.capture = false;
+        let wet = r.render(&f)?;
+        assert_eq!(wet.stats.texture_count, base.stats.texture_count + 3);
+        assert!(wet.stats.texture_bytes > base.stats.texture_bytes);
+        f.settings.clouds = false;
+        f.capture = true;
+        let disabled = r.render(&f)?;
+        assert_eq!(r.backend().effective_samples(), Some(1));
+        assert_eq!(disabled.stats.texture_bytes, base.stats.texture_bytes);
+        assert_eq!(disabled.stats.texture_count, base.stats.texture_count);
+        let water = base.capture.unwrap();
+        assert_eq!(changed_pixels(&water, &disabled.capture.unwrap()), 0);
+        f.settings.clouds = true;
+        assert_ne!(changed_pixels(&water, &capture(&mut r, &f)?), 0);
+    }
     Ok(())
 }
 
@@ -1302,6 +1316,50 @@ fn sky_failed_water_split_keeps_existing_dry_clouds() -> Result<()> {
     assert_eq!(changed_pixels(&wet, &capture(&mut r, &f)?), 0);
     f.draws.pop();
     assert_eq!(changed_pixels(&dry, &capture(&mut r, &f)?), 0);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn sky_surface_fade_reveals_clouds_behind_terrain_and_water() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.clouds = true;
+    f.settings.sky = true;
+    f.settings.fog = true;
+    f.settings.water = true;
+    f.settings.reflections = false;
+    f.sky.fog_end = 5.;
+    f.sky.sun_intensity = 0.;
+    f.sky.horizon_color = Vec3::splat(0.18);
+    f.sky.fog_color = f.sky.horizon_color;
+    let mesh = r.upload_mesh(&quad())?;
+    let mut cloud = Draw::new(mesh, Vec3::NEG_Z * 8., Layer::Cloud);
+    cloud.tint.z = 5.;
+    for samples in [1, 4] {
+        f.settings.msaa_samples = samples;
+        f.draws = vec![cloud];
+        let background = center(&mut r, &f)?;
+        for layer in [Layer::Opaque, Layer::Water] {
+            let mut differences = Vec::new();
+            for distance in [2., 3.95, 6.] {
+                f.draws = vec![Draw::new(mesh, Vec3::NEG_Z * distance, layer)];
+                let clear = center(&mut r, &f)?;
+                f.draws.push(cloud);
+                let cloudy = center(&mut r, &f)?;
+                differences.push(clear[0].abs_diff(cloudy[0]));
+                if distance == 6. {
+                    assert_eq!(cloudy, background, "{layer:?} {samples}x");
+                }
+            }
+            if layer == Layer::Opaque {
+                assert_eq!(differences[0], 0);
+            }
+            assert!(
+                differences[0] < differences[1] && differences[1] < differences[2],
+                "{layer:?} {samples}x: {differences:?}"
+            );
+        }
+    }
     Ok(())
 }
 

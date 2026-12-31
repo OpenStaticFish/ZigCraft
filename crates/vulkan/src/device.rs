@@ -266,6 +266,7 @@ pub struct Device {
     pub memory_budget: bool,
     pub anisotropy: bool,
     pub sample_shading: bool,
+    pub cloud_samples: u8,
     pub robust: bool,
     pub diagnostics: diagnostics::Diagnostics,
     pub buffer_count: Cell<u32>,
@@ -281,6 +282,7 @@ impl Device {
         validation: bool,
         profiling: bool,
         allow_sample_shading: bool,
+        force_legacy: bool,
     ) -> Result<Gpu> {
         let host = Host::new(window, validation)?;
         let (physical, family, timestamp_bits) = host.select()?;
@@ -316,7 +318,9 @@ impl Device {
                 host.instance
                     .get_physical_device_features2(physical, &mut query);
             }
-            let modern = supported.dynamic_rendering != 0 && supported.synchronization2 != 0;
+            let modern = !force_legacy
+                && supported.dynamic_rendering != 0
+                && supported.synchronization2 != 0;
             let limits = props.limits;
             let memory = host
                 .instance
@@ -376,9 +380,11 @@ impl Device {
                     .map_err(|_| RenderError::Unsupported("HDR color and D32 depth attachments"))
             };
             let sample_shading = allow_sample_shading && features.sample_rate_shading != 0;
-            // The fallback cloud resolve writes one 32-bit sample mask.
-            let mut samples = limits.framebuffer_color_sample_counts
+            let samples = limits.framebuffer_color_sample_counts
                 & limits.framebuffer_depth_sample_counts
+                & supported_samples(HDR, vk::ImageUsageFlags::COLOR_ATTACHMENT)?
+                & supported_samples(DEPTH, vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT)?;
+            let mut cloud_samples = samples
                 & supported_samples(
                     HDR,
                     vk::ImageUsageFlags::COLOR_ATTACHMENT
@@ -392,7 +398,8 @@ impl Device {
                         | vk::ImageUsageFlags::TRANSFER_DST,
                 )?;
             if !sample_shading {
-                samples &= !vk::SampleCountFlags::TYPE_64;
+                // The fallback cloud resolve writes one 32-bit sample mask.
+                cloud_samples &= !vk::SampleCountFlags::TYPE_64;
             }
             let caps = Capabilities {
                 device: CStr::from_ptr(props.device_name.as_ptr())
@@ -469,6 +476,7 @@ impl Device {
                 memory_budget,
                 anisotropy,
                 sample_shading,
+                cloud_samples: cloud_samples.as_raw() as u8,
                 robust,
                 diagnostics,
                 buffer_count: Cell::new(0),

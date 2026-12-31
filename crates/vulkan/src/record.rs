@@ -342,7 +342,7 @@ impl Recording<'_> {
                 vk::RenderingAttachmentInfo::default()
                     .image_view(view)
                     .image_layout(Layout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
-                    .load_op(if preserve_scene && (load || accumulating) {
+                    .load_op(if preserve_scene && load {
                         vk::AttachmentLoadOp::LOAD
                     } else {
                         vk::AttachmentLoadOp::CLEAR

@@ -53,8 +53,9 @@ impl Program {
             Sky => &[(0, UBO), (2, UBO), (3, TEX)],
             CloudComposite => &[(0, TEX)],
             Geometry => &[(0, UBO), (1, TEX), (5, SSBO), (6, TEX)],
-            Outline | WaterDepth | CloudDry => &[(0, UBO), (5, SSBO)],
-            Cloud => &[(0, UBO), (1, TEX), (5, SSBO)],
+            Outline | WaterDepth => &[(0, UBO), (5, SSBO)],
+            CloudDry => &[(0, UBO), (2, TEX), (5, SSBO)],
+            Cloud => &[(0, UBO), (1, TEX), (2, TEX), (5, SSBO)],
             Terrain | Reflection | Hand | Wireframe => &[
                 (0, UBO),
                 (1, TEX),
@@ -74,8 +75,6 @@ impl Program {
             Water => &[
                 (0, UBO),
                 (1, TEX),
-                (2, UBO),
-                (3, TEX),
                 (5, SSBO),
                 (9, TEX),
                 (14, TEX),
@@ -128,6 +127,12 @@ impl Program {
             Cloud if samples != vk::SampleCountFlags::TYPE_1 => {
                 debug_assert!(gpu.sample_shading);
                 (shader!("cloud.vert"), shader!("cloud_sample.frag"))
+            }
+            CloudDry if samples != vk::SampleCountFlags::TYPE_1 && gpu.sample_shading => {
+                (shader!("cloud.vert"), shader!("cloud_dry_sample.frag"))
+            }
+            CloudDry if samples != vk::SampleCountFlags::TYPE_1 => {
+                (shader!("cloud.vert"), shader!("cloud_dry_ms.frag"))
             }
             CloudDry => (shader!("cloud.vert"), shader!("cloud_dry.frag")),
             Cloud => (shader!("cloud.vert"), shader!("cloud.frag")),
@@ -197,8 +202,6 @@ impl Program {
                 | Geometry
                 | Reflection
                 | Sky
-                | Cloud
-                | CloudDry
                 | WaterDepth
                 | CloudComposite
                 | Terrain

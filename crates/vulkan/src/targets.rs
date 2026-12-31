@@ -9,6 +9,7 @@ pub struct Key {
     pub output: [u32; 2],
     pub size: [u32; 2],
     pub samples: Samples,
+    pub clouds: bool,
     pub shadows: u32,
     pub grid: u32,
     pub ssao: bool,
@@ -17,6 +18,25 @@ pub struct Key {
     pub reflections: bool,
     pub fxaa: bool,
     pub bloom: bool,
+}
+
+fn scene_samples(requested: u8, scene: u8, clouds: Option<u8>) -> Samples {
+    let mask = clouds.unwrap_or(scene);
+    let count = [64, 32, 16, 8, 4, 2, 1]
+        .into_iter()
+        .find(|&n| n <= requested && mask & n != 0)
+        .unwrap_or(1);
+    Samples::from_raw(count.into())
+}
+
+#[test]
+fn sampled_attachment_limits_only_apply_with_clouds() {
+    let scene = 1 | 4 | 8 | 64;
+    let clouds = 1 | 4;
+    assert_eq!(scene_samples(8, scene, None), Samples::TYPE_8);
+    assert_eq!(scene_samples(64, scene, None), Samples::TYPE_64);
+    assert_eq!(scene_samples(8, scene, Some(clouds)), Samples::TYPE_4);
+    assert_eq!(scene_samples(2, scene, Some(clouds)), Samples::TYPE_1);
 }
 
 impl Key {
@@ -38,10 +58,6 @@ impl Key {
         } else {
             s.msaa_samples
         };
-        let sample_count = [64, 32, 16, 8, 4, 2, 1]
-            .into_iter()
-            .find(|&n| n <= requested && gpu.caps.msaa_samples & n != 0)
-            .unwrap_or(1);
         let shadows = if cmd.passes.contains(&Pass::Shadow(0)) {
             s.shadow_resolution
         } else {
@@ -62,7 +78,12 @@ impl Key {
         Ok(Key {
             output,
             size: cmd.render_extent,
-            samples: Samples::from_raw(sample_count as u32),
+            samples: scene_samples(
+                requested,
+                gpu.caps.msaa_samples,
+                s.clouds.then_some(gpu.cloud_samples),
+            ),
+            clouds: s.clouds,
             shadows,
             grid: if s.lpv { s.lpv_grid_size } else { 1 },
             ssao: s.ssao_active(),
@@ -278,7 +299,11 @@ impl Targets {
                 gpu,
                 ImageInfo {
                     samples: key.samples,
-                    ..ImageInfo::disposable(size, DEPTH)
+                    ..if key.clouds {
+                        ImageInfo::target(size, DEPTH)
+                    } else {
+                        ImageInfo::disposable(size, DEPTH)
+                    }
                 },
             )?,
             msaa,

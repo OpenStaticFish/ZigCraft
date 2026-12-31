@@ -12,11 +12,13 @@ layout(location = 2) flat out vec3 material;
 layout(location = 3) flat out vec3 color;
 layout(location = 4) flat out vec3 horizon;
 layout(location = 5) flat out vec2 weather;
+layout(location = 6) flat out vec4 occlusion;
 
 void main() {
     vec4 world = terrainModel() * vec4(aPos, 1.0);
     gl_Position = terrainClip(global.view_proj, world);
     position = world.xyz;
+    occlusion = vec4(global.reserved0.xy, global.params.z * global.fog_color.w, float(gl_InstanceIndex));
     vec3 normal = decodeNormal(aNormal);
     material = decodeColor(aBlockLight);
     vec3 tint = terrainTint(aColor);

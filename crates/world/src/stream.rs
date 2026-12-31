@@ -101,7 +101,7 @@ impl World {
         let mut closest = (edge - offset.abs().max_element()).max(0.).powi(2);
         match plan {
             Plan::Square(_) => {}
-            Plan::Disk(_) => {
+            Plan::Disk(_) | Plan::Arrival(0..=1, _) => {
                 // Reflect into one quadrant. Only the first excluded Z
                 // for each included X can be the nearest missing chunk.
                 for x in 0..=radius {
@@ -643,6 +643,19 @@ mod tests {
     use super::*;
     use crate::WorldConfig;
     use zc_voxel::{BlockId, GeneratorId};
+
+    #[test]
+    fn arrival_one_excludes_diagonal_chunks() -> Result<()> {
+        let mut world = World::new(WorldConfig {
+            generator: GeneratorId::Flat,
+            workers: 1,
+            render_distance: 1,
+            ..Default::default()
+        })?;
+        world.load_arrival(ChunkPos::new(0, 0), Vec2::X)?;
+        assert_eq!(world.stream_edge_distance(Vec2::splat(8.)), 128_f32.sqrt());
+        Ok(())
+    }
 
     #[test]
     fn stream_edge_tracks_the_retained_disk_during_flight() -> Result<()> {
