@@ -9,8 +9,8 @@ use std::collections::{BTreeMap, HashMap};
 use zc_environment::clouds::{CloudField, CloudSettings};
 use zc_meshing::{Mesh, Vertex};
 use zc_renderer::{Backend, Camera, Draw, Frame, Layer, Light, MeshId, RenderError, Renderer, Sky};
-use zc_voxel::{BlockId, BlockPos, CHUNK_AREA, CHUNK_VOLUME, Chunk, ChunkPos, Face};
-use zc_world::{LpvGrid, World};
+use zc_voxel::{BlockId, BlockPos, ChunkPos, Face};
+use zc_world::{LpvGrid, WaterMask, World};
 
 // Sample the half-block neighbourhood of the eye. Even when the eye is
 // dry, the 3 cm near plane can enter a pool across a voxel edge or corner.
@@ -39,36 +39,6 @@ fn camera_water(eye: Vec3, wet: impl Fn(BlockPos) -> bool) -> [[f32; 2]; 4] {
         }
         [bottom.y as f32, (pos.y + 1) as f32]
     })
-}
-
-// One bit per voxel in wet chunks, no heap allocation for dry chunks.
-// Scan downward so only plants connected to water above them count.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct WaterMask(Box<[u64]>);
-
-impl WaterMask {
-    fn from_chunk(chunk: &Chunk) -> Self {
-        if !chunk.blocks.contains(&BlockId::WATER) {
-            return Self(Box::default());
-        }
-        let mut bits = vec![0u64; CHUNK_VOLUME / 64];
-        let mut above = [false; CHUNK_AREA];
-        for (index, &id) in chunk.blocks.iter().enumerate().rev() {
-            let wet = &mut above[index % CHUNK_AREA];
-            *wet = id.contains_water(*wet);
-            if *wet {
-                bits[index / 64] |= 1 << (index % 64);
-            }
-        }
-        Self(bits.into_boxed_slice())
-    }
-
-    fn contains(&self, pos: BlockPos) -> bool {
-        pos.local().is_some_and(|local| {
-            let i = local.index();
-            !self.0.is_empty() && self.0[i / 64] & (1 << (i % 64)) != 0
-        })
-    }
 }
 
 // Occupancy changes only when the whole seam group has uploaded successfully.
@@ -253,9 +223,7 @@ impl Scene {
                 match upload_chunk(renderer, mesh) {
                     Ok(parts) => {
                         uploaded += mesh.bytes();
-                        // mesh_is_current verified the resident revision above.
-                        let water =
-                            WaterMask::from_chunk(world.chunk(change.pos).expect("current mesh"));
+                        let water = change.water.clone();
                         staged.push((change.pos, PublishedChunk { parts, water }));
                     }
                     Err(err) => {
@@ -471,7 +439,7 @@ impl Scene {
 mod tests {
     use super::*;
     use zc_renderer::recording::Recorder;
-    use zc_voxel::GeneratorId;
+    use zc_voxel::{CHUNK_VOLUME, Chunk, GeneratorId};
     use zc_world::WorldConfig;
 
     const CENTER: ChunkPos = ChunkPos::new(0, 0);
@@ -647,11 +615,7 @@ mod tests {
         }
         world.settle(CENTER)?;
         scene.sync(&mut renderer, &mut world, 0)?;
-        let retained: usize = scene
-            .chunks
-            .values()
-            .map(|c| size_of_val(&*c.water.0))
-            .sum();
+        let retained: usize = scene.chunks.values().map(|c| c.water.bytes()).sum();
         assert_eq!(retained, columns.len() * CHUNK_VOLUME / 8);
         for x in columns {
             assert_eq!(
@@ -660,7 +624,7 @@ mod tests {
             );
         }
         scene.sync(&mut renderer, &mut world, usize::MAX)?;
-        assert!(scene.chunks.values().all(|c| c.water.0.is_empty()));
+        assert!(scene.chunks.values().all(|c| c.water.bytes() == 0));
         Ok(())
     }
 
