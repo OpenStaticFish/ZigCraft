@@ -125,7 +125,9 @@ One-sentence explanation of the verdict.
 ## Machine Readable Verdict
 
 If you could not review the entire diff, explain what is missing and omit both
-the completion line and JSON. Otherwise, after the review prose, write this
+the completion line and JSON. Otherwise, include all eight `##` sections
+from Summary through Final Assessment in order, with the exact headings
+and nonempty content. After the review prose, write this
 exact line and then one final fenced JSON block with no trailing commentary:
 
 Review complete: $HEAD_SHA

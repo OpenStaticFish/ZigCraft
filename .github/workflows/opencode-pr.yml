@@ -34,6 +34,7 @@ jobs:
     outputs:
       eligible: ${{ steps.bind.outputs.eligible }}
       number: ${{ steps.bind.outputs.number }}
+      candidate: ${{ steps.bind.outputs.candidate }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -66,6 +67,7 @@ jobs:
     with:
       task: review
       bound-pr: ${{ needs.bind.outputs.number }}
+      candidate: ${{ needs.bind.outputs.candidate }}
 
   # Keep write access to contents away from inference. The required gate
   # stays pending through cleanup and the head-conditional auto-merge request.
@@ -86,6 +88,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REVIEW_RESULT: ${{ needs.review.outputs.review-result }}
           BOUND_PR: ${{ needs.bind.outputs.number }}
+          CANDIDATE: ${{ needs.bind.outputs.candidate }}
 
   failed:
     if: failure() && needs.bind.outputs.eligible == 'true'
@@ -103,3 +106,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           BOUND_PR: ${{ needs.bind.outputs.number }}
+          CANDIDATE: ${{ needs.bind.outputs.candidate }}

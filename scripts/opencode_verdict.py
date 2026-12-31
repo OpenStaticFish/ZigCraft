@@ -1,6 +1,8 @@
 """Validate one complete verdict without rounding numbers or losing duplicate keys."""
 
 import json
+from pathlib import Path
+import re
 import sys
 
 
@@ -31,5 +33,23 @@ def decision(text, head):
     return "success"
 
 
+def validate_prose(text, head):
+    marker = f"Review complete: {head}"
+    lines = text.rstrip().splitlines()
+    if not lines or lines[-1] != marker or text.count("Review complete:") != 1:
+        raise ValueError("missing or misplaced completion marker")
+    sections = re.split(r"^## ", "\n".join(lines[:-1]), flags=re.MULTILINE)[1:]
+    required = ("Summary", "Review Metadata", "Critical Issues", "High Priority Issues",
+                "Medium Priority Issues", "Low Priority Suggestions", "SOLID Principles Score",
+                "Final Assessment")
+    for title in required:
+        if not sections:
+            raise ValueError("missing review section")
+        heading, _, body = sections.pop(0).partition("\n")
+        if title not in heading or not body.strip():
+            raise ValueError("incomplete review section")
+
+
 if __name__ == "__main__":
+    validate_prose(Path(sys.argv[2]).read_text(), sys.argv[1])
     print(decision(sys.stdin.read(), sys.argv[1]))

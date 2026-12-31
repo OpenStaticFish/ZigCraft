@@ -10,6 +10,7 @@ import unittest
 from opencode_verdict import decision
 
 HEAD, BASE = "a" * 40, "b" * 40
+CANDIDATE = "d" * 40
 REPO = "OpenStaticFish/Craftination"
 VERDICT = dict(reviewed_sha=HEAD, critical_issues=0, high_priority_issues=0,
                medium_priority_issues=5, overall_confidence_score=1,
@@ -44,6 +45,8 @@ case "$*" in
   *collaborators*) echo '{"permission":"write"}' ;;
   *'pulls?'*) jq -s . "$FIX/pr" ;;
   *pulls/7) cat "$FIX/pr" ;;
+  *git/ref/pull/7/merge*) echo "${MERGE_REF:-$CANDIDATE}" ;;
+  *git/commits/*) jq '{parents:[.base,.head]} | .parents[0].sha = (env.PARENT // .parents[0].sha)' "$FIX/pr" ;;
   *compare/*) echo 'diff --git a/a b/a' ;;
   *per_page*) echo '[]' ;;
   *issues/7/comments*) cp "${4#body=@}" "$FIX/comment" ;;
@@ -76,7 +79,11 @@ class Review(unittest.TestCase):
             path = self.root / name
             path.write_text(text)
             path.chmod(0o755)
-        self.result = f"Review prose\nReview complete: {HEAD}\n```json\n{json.dumps(VERDICT)}\n```\n"
+        headings = ("Summary", "Review Metadata", "Critical Issues", "High Priority Issues",
+                    "Medium Priority Issues", "Low Priority Suggestions", "SOLID Principles Score",
+                    "Final Assessment")
+        prose = "".join(f"## {title}\nReview prose\n" for title in headings)
+        self.result = f"{prose}Review complete: {HEAD}\n```json\n{json.dumps(VERDICT)}\n```\n"
 
     def invoke(self, *args, ok=True, **env):
         self.log.write_text("")
@@ -87,7 +94,7 @@ class Review(unittest.TestCase):
                         GITHUB_EVENT_PATH=str(self.root / "event"), GITHUB_EVENT_NAME="workflow_run",
                         GITHUB_REPOSITORY=REPO, GITHUB_ACTOR="dev", GITHUB_TRIGGERING_ACTOR="dev",
                         GITHUB_SERVER_URL="https://github.com", GITHUB_RUN_ID="1", GITHUB_RUN_ATTEMPT="1",
-                        GITHUB_REF="refs/heads/dev", GITHUB_SHA=BASE, BOUND_PR="7",
+                        GITHUB_REF="refs/heads/dev", GITHUB_SHA=BASE, BOUND_PR="7", CANDIDATE=CANDIDATE,
                         GITHUB_OUTPUT=str(self.root / "output"))
         run = subprocess.run(["bash", "scripts/opencode_review.sh", *args],
                              env={**defaults, **env}, capture_output=True, text=True)
@@ -104,13 +111,16 @@ class Review(unittest.TestCase):
         for field in ("expectedHeadOid: $head", f"head={HEAD}", "mergeMethod: SQUASH", "id=PR_7"):
             self.assertIn(field, log)
         self.assertLess(log.index("enablePullRequestAutoMerge"), log.index("state=success"))
-        self.assertNotIn("/merge", log)
+        self.assertNotIn("pulls/7/merge", log)
         self.pr["auto_merge"] = dict(merge_method="squash")
         self.assertNotIn("graphql", self.invoke("publish", REVIEW_RESULT="success"))
 
     def test_incomplete_and_blocking(self):
         original = self.result
-        for self.result in ("", original.replace("Review complete", "Partial"), original + "extra"):
+        for self.result in ("", original.replace("Review complete", "Partial"), original + "extra",
+                            original.replace("## Summary", "Placeholder"),
+                            original.replace("```json", "Extra\n```json"),
+                            original.replace("```json", f"Review complete: {HEAD}\n```json")):
             self.assertNotIn("state=success", self.invoke(ok=False))
         self.result = original.replace('"critical_issues": 0', '"critical_issues": 1')
         self.assertIn("context=ai-merge-gate -f state=failure", self.invoke(ok=False))
@@ -134,6 +144,22 @@ class Review(unittest.TestCase):
         for race in ("push", "reject"):
             log = self.invoke("publish", ok=False, REVIEW_RESULT="success", RACE=race)
             self.assertNotIn("state=success", log)
+
+    def test_base_advances_while_ci_pending(self):
+        pending = self.invoke("pending")
+        self.assertIn(f"statuses/{HEAD} -f context=ai-merge-gate -f state=pending", pending)
+        log = self.invoke("publish", REVIEW_RESULT="success")
+        successes = [line for line in log.splitlines() if "state=success" in line]
+        self.assertEqual(len(successes), 1)
+        self.assertIn(f"statuses/{CANDIDATE} ", successes[0])
+        # A regenerated test merge has neither the old candidate's success
+        # nor a successful head status to fall back to.
+        new_merge = "e" * 40
+        self.assertNotIn(f"statuses/{new_merge}", log)
+        stale = self.invoke("publish", REVIEW_RESULT="success", MERGE_REF=new_merge, ok=False)
+        self.assertNotIn("graphql", stale)
+        wrong_parent = self.invoke("publish", REVIEW_RESULT="success", PARENT="f" * 40, ok=False)
+        self.assertNotIn("graphql", wrong_parent)
 
 
 if __name__ == "__main__":

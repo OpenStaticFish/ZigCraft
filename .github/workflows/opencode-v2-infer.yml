@@ -3,6 +3,9 @@ name: OpenCode via private proxy
 on:
   workflow_call:
     inputs:
+      candidate:
+        type: string
+        required: false
       bound-pr:
         type: string
         required: false
@@ -89,6 +92,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PROXY_JOINED: ${{ steps.join.outcome }}
           BOUND_PR: ${{ inputs.bound-pr }}
+          CANDIDATE: ${{ inputs.candidate }}
         run: |
           if [[ "$PROXY_JOINED" != success ]] ||
             ! sudo -n tailscale set --accept-routes=false ||

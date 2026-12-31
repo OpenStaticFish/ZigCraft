@@ -32,16 +32,17 @@ esac
 [[ $number =~ ^[1-9][0-9]{0,9}$ && $head =~ ^[a-f0-9]{40}$ && $base =~ ^[a-f0-9]{40}$ ]]
 run="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
 status() {
-    gh api "$repo/statuses/$head" -f context="$1" -f state="$2" -f description="$3" -f target_url="$run" --silent
+    gh api "$repo/statuses/${4:-$head}" -f context="$1" -f state="$2" -f description="$3" -f target_url="$run" --silent
 }
 
 if [[ ${1:-} == failed ]]; then
-    # bind verified the immutable event head. Preserve a completed, negative verdict.
-    state=$(gh api "$repo/commits/$head/status" | jq -r --arg run "$run" \
+    # Preserve a completed negative verdict on the candidate bound by this run.
+    [[ $CANDIDATE =~ ^[a-f0-9]{40}$ ]]
+    state=$(gh api "$repo/commits/$CANDIDATE/status" | jq -r --arg run "$run" \
         '.statuses[] | select(.context == "ai-merge-gate" and .target_url == $run) | .state')
     if [[ $state != failure ]]; then
         status ai-review failure 'Pinned diff review failed'
-        status ai-merge-gate failure 'Pinned diff review could not be validated'
+        status ai-merge-gate failure 'Pinned diff review could not be validated' "$CANDIDATE"
     fi
     exit 0
 fi
@@ -72,8 +73,24 @@ check_target() {
 }
 
 check_base() { jq -e --arg base "$base" '.base.sha == $base' "$tmp/pr" >/dev/null; }
+check_candidate() {
+    local sha
+    sha=$(gh api "$repo/git/ref/pull/$number/merge" --jq .object.sha)
+    if [[ ${1:-} == bind ]]; then CANDIDATE=$sha; fi
+    [[ $sha =~ ^[a-f0-9]{40}$ && $sha == "$CANDIDATE" ]]
+    gh api "$repo/git/commits/$sha" |
+        jq -e --arg base "$base" --arg head "$head" '[.parents[].sha] == [$base, $head]' >/dev/null
+}
 check_target
 check_base
+if [[ ${1:-} == pending ]]; then
+    # Clear any legacy passing head status. GitHub prefers a test-merge
+    # status and falls back to the head if the merge ref is regenerated.
+    status ai-merge-gate pending 'Review required on current test merge'
+    check_candidate bind
+else
+    check_candidate
+fi
 if [[ ${1:-} == publish ]]; then
     [[ ${REVIEW_RESULT:-} == success ]]
     if jq -e '.auto_merge == null' "$tmp/pr" >/dev/null; then
@@ -90,12 +107,13 @@ if [[ ${1:-} == publish ]]; then
     fi
     check_target
     check_base
-    status ai-merge-gate success 'No critical or high priority issues'
+    check_candidate
+    status ai-merge-gate success 'No critical or high priority issues' "$CANDIDATE"
     exit 0
 fi
-status ai-merge-gate pending 'Awaiting pinned diff review'
+status ai-merge-gate pending 'Awaiting pinned diff review' "$CANDIDATE"
 if [[ ${1:-} == pending ]]; then
-    printf 'eligible=true\nnumber=%s\n' "$number" >> "$GITHUB_OUTPUT"
+    printf 'eligible=true\nnumber=%s\ncandidate=%s\n' "$number" "$CANDIDATE" >> "$GITHUB_OUTPUT"
     exit 0
 fi
 max_diff=$((4 * 1024 * 1024))
@@ -150,9 +168,7 @@ awk -v verdict="$tmp/verdict" -v prose="$tmp/prose" '
     stage == 1 { print > verdict }
     END { if (stage != 2) exit 1 }
 ' "$tmp/result"
-grep -Fxq "Review complete: $head" "$tmp/prose"
-grep -Fvx "Review complete: $head" "$tmp/prose" | grep '[^[:space:]]' >/dev/null
-decision=$(python3 scripts/opencode_verdict.py "$head" < "$tmp/verdict")
+decision=$(python3 scripts/opencode_verdict.py "$head" "$tmp/prose" < "$tmp/verdict")
 
 {
     printf '%s\n<!-- zigcraft-static-review -->\n### AI merge gate · %s\n\nBase %s.\n\n' "$marker" "$head" "$base"
@@ -174,7 +190,7 @@ check_target
 check_base
 status ai-review success 'Pinned diff review complete'
 if [[ $decision == failure ]]; then
-    status ai-merge-gate failure 'Critical or high priority issues remain'
+    status ai-merge-gate failure 'Critical or high priority issues remain' "$CANDIDATE"
     exit 1
 fi
 echo 'review-result=success' >> "$GITHUB_OUTPUT"
