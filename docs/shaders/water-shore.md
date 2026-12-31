@@ -15,6 +15,13 @@ seen through the underside.
 
 ![Paired fly-through of the river surface](water-crossing.webp)
 
+With [reflections](water-reflection.md) and [surface motion](water-surface.md)
+integrated, Default is on the left and Low on the right. Rows show the
+bank, beach, ocean, descent tick 14, underwater trees and submerged sunset.
+The last row uses `below.png` from the reflection replay with seed 12345.
+
+![Combined water views on Default and Low](water-shore-combined.webp)
+
 ## Reproduce
 
 Use the graphics devenv shell. Run from the repository root with a fresh
@@ -50,14 +57,26 @@ Four water columns around the nearest grid corner cover top and side
 entries at the normal 0.03-block near plane. The intervals include aquatic
 plants under water. Reflections and the hand use dry uniforms.
 
-When the camera is near water and water geometry is visible, `WaterExit`
-draws outward crossings into a single-sample depth target before the sky
-and terrain. The nearest exit ends the submerged path, even if it lies
-outside those four columns. A wall behind an exit stays dry as the camera
-moves along a narrow channel. A wall inside a stepped pool stays submerged
-when the ray passes under the step. This tracks the first connected span,
-not multiple disjoint pools. It works with clouds and the opaque prepass
-disabled.
+Whenever water geometry is visible, `WaterExit` draws outward crossings into
+a single-sample depth target before the sky and terrain. From above a raised
+pool, a ray can enter the top and leave through the side before reaching a
+wall. Absorption stops at the nearer of the wall and the exit. Only a wall
+reached before the exit can produce foam. The exit face takes over shading
+as the entry clips, so it does not count the same span twice. Waves use the
+vertical component of the span; transmission uses its full length.
+
+The nearest exit also ends the submerged path beyond the four local columns.
+A wall behind an exit stays dry as the camera moves along a narrow channel.
+A wall inside a stepped pool stays submerged when the ray passes under the
+step. This tracks the first connected span, not multiple disjoint pools.
+Exit depth works with clouds and the opaque prepass disabled.
+
+The backend allocates the image on first use. On allocation failure due to
+memory pressure it reclaims a retired generation if available and retries.
+If the image still cannot be allocated, the backend skips the pass, binds a
+dummy texture and disables exit sampling until the scene targets change.
+Local near-plane shading and opaque depth still work, but a visible exit
+can no longer shorten the path to a distant wall.
 
 At the streaming limit, submerged rays can miss both the bed and the
 underside. The fading bed and the background use the same deep-water
@@ -86,23 +105,23 @@ application-local allocation, unchanged in each pair.
 | Default, distance 15, 4× MSAA | 9.941 → 10.094 | 0.776 → 0.789 | 368.04 |
 | Low, distance 6, 1× | 3.290 → 3.348 | 0.654 → 0.659 | 117.42 |
 
-With the reflection changes (`f817de4f`) and exit depth,
-the same run measured 9.952 ms Default and 3.222 ms Low, including
-0.813 and 0.673 ms for water. Peak local allocation was 368.04 and
-110.40 MiB respectively. Low now skips the planar pass.
+The second comparison includes reflections and surface motion on both
+sides. At `f5db3d79` only the immersed route ran `WaterExit`. The revised
+shader also caps entry rays at exposed sides above water. Low skips the
+planar reflection pass. Times are in milliseconds.
 
-The above-water route never schedules `WaterExit`. To measure immersion,
-use the same run with feet `[26, 61.2, -26]` and angles `[-174, 22]`.
-Compared with `68f1d633` (local columns only), the single-sample depth
-target added 8.63 MiB on both presets. It is allocated on first use and
-retained with the scene targets. The frame times include the extra depth
-lookup in sky and terrain. The benchmark groups exit and surface times
-under `water`; the replay reports them separately.
+| View | Whole frame | Water | WaterExit | Peak local MiB |
+| --- | ---: | ---: | ---: | ---: |
+| Above, Default | 9.470 → 9.485 | 0.338 → 0.347 | off → 0.010 | 368.04 → 376.67 |
+| Above, Low | 2.823 → 2.841 | 0.277 → 0.285 | off → 0.007 | 110.40 → 119.03 |
+| Immersed, Default | 13.849 → 13.887 | 0.184 → 0.221 | 0.017 → 0.017 | 541.59 |
+| Immersed, Low | 2.027 → 2.064 | 0.192 → 0.226 | 0.008 → 0.008 | 119.03 |
 
-| Underwater | Whole frame (ms) | Exit pass (ms) | Peak local MiB |
-| --- | ---: | ---: | ---: |
-| Default | 13.897 → 14.193 | 0.017 | 532.96 → 541.59 |
-| Low | 2.248 → 2.328 | 0.009 | 110.40 → 119.03 |
+The exit target adds 8.63 MiB on first use at 1080p and stays with the
+scene targets. Both immersed runs already included that allocation.
+The benchmark groups exit and surface times under `water`; the replay
+reports them separately. For the immersed route, override the timing
+step's feet with `[26, 61.2, -26]` and angles with `[-174, 22]`.
 
 For timing, keep just the first step, remove `capture`, set pitch to −48°
 and append 304 copies of `{"live": true}`. Run as above at 1920×1080

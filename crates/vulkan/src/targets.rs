@@ -192,9 +192,10 @@ pub struct Targets {
     pub normals: Image,
     pub velocity: Image,
     pub geometry_depth: Image,
-    // Allocate on the first immersed frame, retaining the view with this
-    // generation's framebuffers without resetting history at the waterline.
+    // Allocate when water becomes visible and retain the view with the
+    // generation's framebuffers without resetting temporal history.
     pub water_exit: Option<Image>,
+    pub water_exit_failed: bool,
     // Lazy and retained with this extent's framebuffer cache. Visibility
     // changes must not replace the scene targets or reset temporal history.
     pub clouds: Option<CloudTargets>,
@@ -219,8 +220,46 @@ pub struct CloudWater {
     pub water_depth: Image,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum OptionalTarget {
+    Clouds { water: bool },
+    WaterExit,
+}
+
 impl Targets {
-    pub fn ensure_clouds(&mut self, gpu: &Gpu, water: bool, budget: u64) -> Result<()> {
+    pub fn allocation_failed(&mut self, target: OptionalTarget) -> &mut bool {
+        match target {
+            OptionalTarget::Clouds { water } => {
+                &mut self.cloud_allocation_failed[usize::from(water)]
+            }
+            OptionalTarget::WaterExit => &mut self.water_exit_failed,
+        }
+    }
+
+    pub fn ensure_optional(
+        &mut self,
+        gpu: &Gpu,
+        target: OptionalTarget,
+        options: &VulkanOptions,
+    ) -> Result<()> {
+        match target {
+            OptionalTarget::Clouds { water } => {
+                self.ensure_clouds(gpu, water, options.cloud_budget)
+            }
+            OptionalTarget::WaterExit => {
+                if self.water_exit.is_none() {
+                    self.water_exit = Some(Image::new_with_limit(
+                        gpu,
+                        ImageInfo::target(self.key.size, DEPTH),
+                        options.water_exit_budget,
+                    )?);
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn ensure_clouds(&mut self, gpu: &Gpu, water: bool, budget: u64) -> Result<()> {
         let layer = |format, limit| {
             Image::new_with_limit(
                 gpu,
@@ -316,6 +355,7 @@ impl Targets {
             velocity: geometry_output(VELOCITY, key.taa)?,
             geometry_depth: target(geometry, DEPTH)?,
             water_exit: None,
+            water_exit_failed: false,
             clouds: None,
             cloud_allocation_failed: [false; 2],
             ao: target(single(key.ssao), AO)?,

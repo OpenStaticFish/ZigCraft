@@ -42,7 +42,10 @@ pub fn requirements(pass: Pass) -> Requirements {
             &[Indirect, Shadows, Radiance, Occlusion, WaterExitDepth],
             &[Scene],
         ),
-        Pass::Water => (&[Geometry, Reflection, Scene, Shadows], &[Scene]),
+        Pass::Water => (
+            &[Geometry, Reflection, WaterExitDepth, Scene, Shadows],
+            &[Scene],
+        ),
         Pass::Outline | Pass::Hand => (&[Scene], &[Scene]),
         Pass::Taa => (&[Scene, Geometry, History], &[Temporal]),
         Pass::Bloom => (&[Scene, Temporal], &[Bloom]),
@@ -119,7 +122,8 @@ pub fn schedule(frame: &Frame, visible: &[usize]) -> impl Iterator<Item = Pass> 
         geometry.then_some(Pass::Geometry),
         s.ssao_active().then_some(Pass::Ssao),
         (water && s.reflections).then_some(Pass::Reflection),
-        (water && frame.camera_water.iter().any(|[lo, hi]| lo < hi)).then_some(Pass::WaterExit),
+        // A dry eye can still see both the top and exposed side of a pool.
+        water.then_some(Pass::WaterExit),
         s.sky.then_some(Pass::Sky),
         // Also establishes a clear for a frame with only UI.
         Some(Pass::Opaque),
@@ -163,6 +167,7 @@ mod tests {
         }
         let water_only = build(&frame, &[0]);
         assert!(water_only.contains(&Pass::Water));
+        assert!(water_only.contains(&Pass::WaterExit));
         assert_eq!(build(&frame, &[0, 1]), water_only);
         frame.settings.clouds = true;
         assert!(build(&frame, &[0, 1]).contains(&Pass::CloudBehindWater));
@@ -180,6 +185,7 @@ mod tests {
             [Pass::Opaque, Pass::Culling],
             [Pass::Opaque, Pass::WaterExit],
             [Pass::Sky, Pass::WaterExit],
+            [Pass::Water, Pass::WaterExit],
             [Pass::Compose, Pass::Bloom],
             [Pass::Ui, Pass::Compose],
             [Pass::Taa, Pass::Compose],

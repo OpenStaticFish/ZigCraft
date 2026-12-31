@@ -121,6 +121,7 @@ impl Recording<'_> {
                 } else {
                     self.sampled(&t.geometry_depth, Sampler::Nearest)
                 },
+                water_exit(),
             ]),
             _ => {
                 let [r, g, b] = t.fixed.radiance[self.lpv]

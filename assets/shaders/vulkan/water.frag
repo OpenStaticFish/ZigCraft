@@ -43,6 +43,7 @@ layout(set = 0, binding = 0) uniform GlobalUniforms {
 layout(set = 0, binding = 1) uniform sampler2D uTexture;
 layout(set = 0, binding = 14) uniform sampler2D uReflection;
 layout(set = 0, binding = 15) uniform sampler2D uSceneDepth;
+layout(set = 0, binding = 16) uniform sampler2D uWaterExit;
 #include "water_reflection.glsl"
 
 #include "water_surface.glsl"
@@ -62,7 +63,8 @@ void main() {
     vec3 V = normalize(-vFragPosWorld);
     bool exiting = dot(vNormal, V) < 0.0;
     float eye_distance = length(vFragPosWorld);
-    float water_depth = waterThickness(exiting, eye_distance);
+    float bank_distance;
+    float water_depth = waterThickness(exiting, eye_distance, bank_distance);
 
     // Use vertical depth for waves, but full ray distance for transmission.
     vec3 water_tex;
@@ -74,7 +76,7 @@ void main() {
     float fresnel = waterFresnel(N, V);
 
     float transmission = waterTransmission(water_depth);
-    float foam = shoreFoam(water_depth, eye_distance, exiting);
+    float foam = shoreFoam(bank_distance, eye_distance);
 
     vec3 depth_color = waterTint(transmission);
     vec3 tint = mix(vec3(1.0), clamp(vColor * 1.35, 0.0, 1.0), 0.25);
@@ -102,7 +104,10 @@ void main() {
     float alpha = min(0.97, 1.0 - 0.82 * transmission * (1.0 - 0.35 * fresnel));
     alpha = mix(alpha, 0.78, foam);
     if (exiting) {
-        alpha *= smoothstep(0.0, 0.45, eye_distance);
+        // A visible entry already absorbs the full span to this exit. Only
+        // take over as that entry clips, or when the ray starts submerged.
+        alpha *= waterEntryWeight(vFragPosWorld, -vViewDepth, false)
+               * smoothstep(0.0, 0.45, eye_distance);
     } else if (-vViewDepth < 2.0 * global.water_projection.x) {
         alpha *= 1.0 - waterEntryWeight(vFragPosWorld, -vViewDepth, true);
     }

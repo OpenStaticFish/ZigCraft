@@ -12,7 +12,7 @@ mod record;
 mod robustness;
 mod sync;
 mod targets;
-use targets::{Key, Targets};
+use targets::{Key, OptionalTarget, Targets};
 mod swapchain;
 use swapchain::Swapchain;
 mod frame;
@@ -36,6 +36,8 @@ pub struct VulkanOptions {
     pub force_legacy: bool,
     /// Maximum image allocation bytes for clouds in one target generation.
     pub cloud_budget: u64,
+    /// Maximum image allocation bytes for water exits in one target generation.
+    pub water_exit_budget: u64,
     pub mesh_budget: u64,
 }
 impl Default for VulkanOptions {
@@ -49,6 +51,7 @@ impl Default for VulkanOptions {
             disable_sample_shading: false,
             force_legacy: false,
             cloud_budget: u64::MAX,
+            water_exit_budget: u64::MAX,
             mesh_budget: 512 << 20,
         }
     }
@@ -260,15 +263,15 @@ impl Vulkan {
         Ok(())
     }
 
-    fn prepare_clouds(&mut self, water: bool, other: usize) -> Result<f64> {
-        if self.targets.as_ref().unwrap().cloud_allocation_failed[usize::from(water)] {
+    fn prepare_optional(&mut self, target: OptionalTarget, other: usize) -> Result<f64> {
+        if *self.targets.as_mut().unwrap().allocation_failed(target) {
             return Ok(0.);
         }
         let allocate = |backend: &mut Self| {
-            backend.targets.as_mut().unwrap().ensure_clouds(
+            backend.targets.as_mut().unwrap().ensure_optional(
                 &backend.gpu,
-                water,
-                backend.options.cloud_budget,
+                target,
+                &backend.options,
             )
         };
         let mut wait = 0.;
@@ -280,8 +283,8 @@ impl Vulkan {
         }
         match result {
             Err(error @ (RenderError::OutOfMemory | RenderError::Unsupported(_))) => {
-                tracing::warn!(%error, water, "omitting clouds for this configuration until scene targets change");
-                self.targets.as_mut().unwrap().cloud_allocation_failed[usize::from(water)] = true;
+                tracing::warn!(%error, ?target, "omitting optional target until scene targets change");
+                *self.targets.as_mut().unwrap().allocation_failed(target) = true;
             }
             result => result?,
         }
@@ -366,23 +369,28 @@ impl Vulkan {
         let clouds = commands.passes.contains(&Pass::CloudLayer);
         let water = commands.passes.contains(&Pass::Water);
         if clouds {
-            fence_wait_ms += self.prepare_clouds(water, 1 - index)?;
+            fence_wait_ms += self.prepare_optional(OptionalTarget::Clouds { water }, 1 - index)?;
+        }
+        let exits = commands.passes.contains(&Pass::WaterExit);
+        if exits {
+            fence_wait_ms += self.prepare_optional(OptionalTarget::WaterExit, 1 - index)?;
         }
         let t = self.targets.as_mut().unwrap();
-        if commands.passes.contains(&Pass::WaterExit) && t.water_exit.is_none() {
-            t.water_exit = Some(Image::new(&self.gpu, ImageInfo::target(key.size, DEPTH))?);
-        }
+        let skip_clouds = clouds && t.cloud_allocation_failed[usize::from(water)];
+        let skip_exits = exits && t.water_exit_failed;
         // Only change the backend's execution plan, after validating the
         // caller's full schedule. Keep water, UI, readback and preferences.
         let fallback;
         let mut passes = [Pass::Opaque; 24];
-        let commands = if clouds && t.cloud_allocation_failed[usize::from(water)] {
+        let commands = if skip_clouds || skip_exits {
             let mut len = 0;
             for &pass in commands.passes {
-                if !matches!(
-                    pass,
-                    Pass::CloudLayer | Pass::CloudBehindWater | Pass::Cloud
-                ) {
+                let omit = match pass {
+                    Pass::CloudLayer | Pass::CloudBehindWater | Pass::Cloud => skip_clouds,
+                    Pass::WaterExit => skip_exits,
+                    _ => false,
+                };
+                if !omit {
                     passes[len] = pass;
                     len += 1;
                 }
