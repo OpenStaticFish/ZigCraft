@@ -377,6 +377,44 @@ fn actor_motion_follows_the_clear_side_of_a_solid_corner() {
 }
 
 #[test]
+fn rapid_edits_reach_contact_during_the_burst() -> anyhow::Result<()> {
+    let mut game = session();
+    let mut terrain = Ground::default();
+    game.player.pitch = -65_f32.to_radians();
+    for i in 0..8 {
+        let breaking = i % 2 == 1;
+        let command = if breaking {
+            Command::Break
+        } else {
+            Command::Place
+        };
+        let input = Input {
+            commands: vec![command],
+            ..Default::default()
+        };
+        game.advance(&mut terrain, TICK, input)?;
+        let events: Vec<_> = game.drain_events().collect();
+        assert!(
+            matches!(events.as_slice(), [Event::Edited { after, .. }] if (*after == BlockId::AIR) == breaking)
+        );
+        game.advance(&mut terrain, 2. * TICK, Input::default())?;
+        // First input winds up normally. Each interruption must reach the
+        // correct strike before the next input, not just after the burst.
+        if i > 0 {
+            let pose = game.hand_pose();
+            assert!(pose.y > 0.1 && pose.z > 0.1, "edit {i}: {pose:?}");
+            assert_eq!(pose.w > 0., breaking);
+        }
+    }
+    for _ in 0..2 {
+        game.advance(&mut terrain, 8. * TICK, Input::default())?;
+    }
+    assert_eq!(game.hand_pose(), glam::Vec4::ZERO);
+    assert_eq!(game.drain_events().count(), 0);
+    Ok(())
+}
+
+#[test]
 fn presentation_replays_at_30_60_and_144_hz() -> anyhow::Result<()> {
     let run = |fps: u32| -> anyhow::Result<_> {
         let mut game = session();

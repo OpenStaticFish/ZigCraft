@@ -24,6 +24,7 @@ pub(super) struct Hand {
 struct Gesture {
     start: Vec4,
     action: Option<Action>,
+    retrigger: bool,
     tick: u8,
 }
 
@@ -51,10 +52,16 @@ impl Gesture {
             )
         };
         let peak = strike * if action.contact { 1. } else { 0.64 };
-        match self.tick {
-            1..=3 => self.start.lerp(windup, ease(t / 3.)),
-            4..=6 => windup.lerp(peak, ease((t - 3.) / 3.)),
-            _ => peak * (1. - ease(((t - 6.) / 10.).min(1.))),
+        let contact = if self.retrigger { 2. } else { 6. };
+        if t > contact {
+            return peak * (1. - ease(((t - contact) / 10.).min(1.)));
+        }
+        if self.retrigger {
+            self.start.lerp(peak, ease(t / contact))
+        } else if self.tick <= 3 {
+            self.start.lerp(windup, ease(t / 3.))
+        } else {
+            windup.lerp(peak, ease((t - 3.) / 3.))
         }
     }
 }
@@ -82,10 +89,17 @@ impl Hand {
                 self.gesture = EQUIP_START;
                 self.previous = self.gesture + self.drift;
             }
-            // Retrigger from the interrupted pose, never queue visual edits.
+            // A new swing during windup or early recovery goes directly
+            // from the interrupted pose to contact instead of winding up again.
+            let retrigger = !equip
+                && self
+                    .animation
+                    .as_ref()
+                    .is_some_and(|old| old.action.is_some() && old.tick < 9);
             self.animation = Some(Gesture {
                 start: self.gesture,
                 action,
+                retrigger,
                 tick: 0,
             });
         }
