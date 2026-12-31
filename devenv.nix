@@ -1,4 +1,4 @@
-{ pkgs, lib, ... }:
+{ pkgs, lib, config, ... }:
 
 let
   rmlui = pkgs.llvmPackages.libcxxStdenv.mkDerivation rec {
@@ -85,6 +85,16 @@ let
     ln -s ${pkgs.libdecor}/lib/libdecor/plugins-1/libdecor-cairo.so $out/
   '';
 
+  # Host Mesa can require a newer glibc than the game's. Expose matching
+  # hardware ICDs through XDG discovery without adding a CPU fallback.
+  mesaHardware = pkgs.runCommand "craftination-mesa-hardware" { } ''
+    mkdir -p "$out/share/vulkan/icd.d"
+    for manifest in ${pkgs.mesa}/share/vulkan/icd.d/*.json; do
+      case "$manifest" in */lvp_icd*.json) continue ;; esac
+      ln -s "$manifest" "$out/share/vulkan/icd.d/"
+    done
+  '';
+
   graphics = {
     packages = lib.optionals pkgs.stdenv.isLinux [
       pkgs.mesa
@@ -122,7 +132,9 @@ in
     pkgs.freetype
     rmluiBridge
     rmlui
-  ] ++ lib.optionals pkgs.stdenv.isLinux [ pkgs.patchelf pkgs.sccache ];
+  ] ++ lib.optionals pkgs.stdenv.isLinux [ pkgs.patchelf pkgs.sccache ]
+    # The graphics profile already exposes the full Mesa package.
+    ++ lib.optional (pkgs.stdenv.isLinux && !(config.env ? ZIGCRAFT_LAVAPIPE_ICD)) mesaHardware;
 
   env = lib.optionalAttrs pkgs.stdenv.isLinux {
     # Vulkan opens its loader at runtime, including for offscreen tests.
