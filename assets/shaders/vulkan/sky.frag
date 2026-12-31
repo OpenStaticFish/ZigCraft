@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "atmosphere.glsl"
 
 layout(location = 0) in vec3 vWorldDir;
 layout(location = 0) out vec4 FragColor;
@@ -130,18 +132,32 @@ vec2 hash22(vec2 p) {
     return vec2(n, hash21(p + n));
 }
 
+float starCell(vec2 grid, vec2 cell, float scale, float footprint) {
+    float seed = hash21(cell);
+    if (seed <= 0.91) return 0.0;
+    vec2 center = 0.22 + 0.56 * hash22(cell + 17.0);
+    float radius = scale * mix(0.0011, 0.0026, seed);
+    float width = max(radius, footprint);
+    float point = 1.0 - smoothstep(0.0, width, length(grid - cell - center));
+    return point * smoothstep(0.91, 1.0, seed) * radius / width;
+}
+
 float stars(vec3 dir, float pixelAngle) {
     // Stereographic from below: no longitude seam or pinch at the zenith.
     float scale = 55.0 / (1.0 + dir.y);
     vec2 grid = dir.xz * scale;
-    vec2 cell = floor(grid);
-    float seed = hash21(cell);
-    // Keep the entire filtered footprint inside its cell.
-    vec2 center = 0.22 + 0.56 * hash22(cell + 17.0);
-    float radius = scale * mix(0.0011, 0.0026, seed);
-    float width = min(0.21, max(radius, pixelAngle * scale * 1.25));
-    float point = 1.0 - smoothstep(0.0, width, length(fract(grid) - center));
-    return point * smoothstep(0.91, 1.0, seed) * radius / width;
+    float footprint = pixelAngle * scale * 1.25;
+    if (footprint <= 0.22) return starCell(grid, floor(grid), scale, footprint);
+    // Include every cell whose inset center could touch the filter. Fade
+    // unresolved detail to a constant before the search exceeds 7x7.
+    float width = min(footprint, 3.0);
+    vec2 lo = floor(grid - width + 0.22);
+    vec2 hi = floor(grid + width - 0.22);
+    float sum = 0.0;
+    for (float y = lo.y; y <= hi.y; y++)
+        for (float x = lo.x; x <= hi.x; x++)
+            sum += starCell(grid, vec2(x, y), scale, width);
+    return mix(sum, 0.0003 * scale, smoothstep(2.0, 3.0, footprint));
 }
 
 // Sole solar body contribution. Replace this return with zero for an
@@ -154,26 +170,18 @@ void main() {
     vec3 dir = normalize(vWorldDir);
 
     float clear = pc.sky_color.w;
-    float altitude = smoothstep(96.0, 640.0, pc.time.z);
-    float elevation = max(dir.y, 0.0);
-    float depth = mix(2.4, 4.2, clear) + altitude;
-    float gradient = (1.0 - exp(-depth * elevation)) / (1.0 - exp(-depth));
-    vec3 zenith = pc.sky_color.rgb * (1.0 - 0.24 * altitude * clear);
-    vec3 finalColor = mix(pc.horizon_color.rgb, zenith, gradient);
-
-    float sunDot = clamp(dot(dir, normalize(pc.sun_dir.xyz)), -1.0, 1.0);
-    float twilight = 1.0 - smoothstep(0.0, 0.32, abs(pc.sun_dir.y));
+    vec3 sun = normalize(pc.sun_dir.xyz);
+    vec3 finalColor = atmosphere(dir, pc.horizon_color.rgb, pc.sky_color,
+        pc.time.z, sun, global.sun_color.rgb * pc.params.z);
+    float sunDot = clamp(dot(dir, sun), -1.0, 1.0);
     vec3 sunlight = global.sun_color.rgb * pc.params.z * clear;
-    float forward = max(sunDot, 0.0);
-    float haze = smoothstep(0.0, 0.08, elevation);
-    float glow = 0.15 * pow(forward, 12.0) + 0.32 * pow(forward, 96.0);
-    finalColor += haze * sunlight * (glow + twilight * forward * forward * (1.0 - gradient));
+    float haze = smoothstep(0.0, 0.08, dir.y);
     finalColor += solarBody(sunDot, sunlight);
 
     float moonDisc = smoothstep(0.99924, 0.99948, -sunDot);
     float moonGlow = pow(max(-sunDot, 0.0), 42.0) * 0.12;
     finalColor += vec3(0.76, 0.84, 1.0) * pc.params.w * (moonGlow + 2.8 * moonDisc);
-    float pixelAngle = length(dFdy(dir));
+    float pixelAngle = max(length(dFdx(dir)), length(dFdy(dir)));
     float night = 1.0 - smoothstep(-0.28, -0.04, pc.sun_dir.y);
     float visibility = night * smoothstep(0.02, 0.24, dir.y) * clear;
     if (visibility > 0.0) {

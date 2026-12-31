@@ -1,4 +1,5 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 
 layout(location = 0) in vec3 vColor;
 layout(location = 1) flat in vec3 vNormal;
@@ -35,7 +36,9 @@ layout(set = 0, binding = 0) uniform GlobalUniforms {
     vec4 viewport_size; // xy = width/height, z = terrain debug active, w = terrain debug channel
     vec4 lpv_params; // x = enabled, y = intensity, z = cell_size, w = grid_size
     vec4 lpv_origin; // xyz = world origin
+    vec4 sky_color;
 } global;
+#include "edge_fog.glsl"
 
 // Constants
 const float PI = 3.14159265359;
@@ -568,11 +571,7 @@ void main() {
     if (global.params.z > 0.5) {
         float rawFog = clamp(1.0 - exp(-viewDistance * global.params.y), 0.0, 1.0);
         float fogFactor = rawFog * rawFog * 0.72 * atmosphericVisibility;
-        if (!isCloud && global.fog_color.w > 0.0) {
-            float edge = length(vFragPosWorld.xz) / global.fog_color.w;
-            fogFactor = mix(fogFactor, 1.0, smoothstep(0.58, 1.0, edge));
-        }
-        color = mix(color, global.fog_color.rgb, fogFactor);
+        color = edgeFog(color, vFragPosWorld, fogFactor);
     }
 
     float debugChannel = global.viewport_size.w;

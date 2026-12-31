@@ -183,19 +183,19 @@ pub struct CloudTargets {
 impl Targets {
     pub fn ensure_clouds(&mut self, gpu: &Gpu) -> Result<()> {
         if self.clouds.is_none() {
-            let layer = || {
+            let layer = |format| {
                 Image::new(
                     gpu,
                     ImageInfo {
                         samples: self.key.samples,
-                        ..ImageInfo::target(self.key.size, HDR)
+                        ..ImageInfo::target(self.key.size, format)
                     },
                 )
             };
             self.clouds = Some(CloudTargets {
-                front: layer()?,
-                behind: layer()?,
-                water_depth: Image::new(gpu, ImageInfo::target(self.key.size, DEPTH))?,
+                front: layer(HDR)?,
+                behind: layer(HDR)?,
+                water_depth: layer(DEPTH)?,
             });
         }
         Ok(())

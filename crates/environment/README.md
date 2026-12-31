@@ -43,7 +43,7 @@ cell crossing. Atmospheric effects and the renderer can read the snapshot
 concurrently without advancing it.
 
 Cloud fragments test the retained terrain and entity depth before blending.
-The nearest water depth at each pixel separates two optical-thickness
+The nearest water depth at each coverage sample separates two optical-thickness
 accumulators, composited before and after water. Both retain scene MSAA
 coverage and use thickness-weighted color within each layer. These targets
 are allocated on first use and retained with the scene generation.
@@ -52,7 +52,10 @@ blocks of the eye, so the far boundary remains visible during flight
 through a cloud. Flat clouds are two-sided. The opaque shadow maps
 exclude clouds because they cannot represent partial coverage.
 
-The sky and distant terrain converge on the snapshot's linear horizon RGB.
+The sky, distant terrain and water share the directional gradient and
+forward scattering in `atmosphere.glsl`. At and below the horizon they
+converge on the snapshot's linear horizon RGB. The star filter expands
+to neighboring cells when the projected footprint crosses cell margins.
 The clear-sky fraction travels in the zenith's fourth component. In
 `sky.frag`, `solarBody` is the only solid sun contribution; return zero
 there when drawing a sphere separately. Its surrounding glow is atmospheric.

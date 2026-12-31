@@ -512,6 +512,120 @@ fn ssao_tracks_world_normals_while_turning_the_camera() -> Result<()> {
 
 #[test]
 #[ignore = "requires Vulkan and validation layers"]
+fn sky_matches_elevated_terrain_and_water_at_the_stream_edge() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.sky = true;
+    f.settings.fog = true;
+    f.settings.water = true;
+    f.settings.reflections = false;
+    f.sky.fog_end = 4.;
+    f.sky.sun_dir = Vec3::new(0.35, 0.16, -1.).normalize();
+    f.sky.sky_color = Vec3::new(0.05, 0.08, 0.35);
+    f.sky.horizon_color = Vec3::new(0.8, 0.28, 0.09);
+    f.sky.fog_color = f.sky.horizon_color;
+    f.camera.position.y = 340.;
+    let sky = capture(&mut r, &f)?;
+    let mesh = r.upload_mesh(&quad())?;
+    for layer in [Layer::Opaque, Layer::Water] {
+        let mut ridge = Draw::new(mesh, Vec3::new(0., 341.5, -4.), layer);
+        f.draws = vec![ridge];
+        let faded = capture(&mut r, &f)?;
+        ridge.model = Mat4::from_translation(Vec3::new(0., 340.75, -2.));
+        f.draws[0] = ridge;
+        let visible = capture(&mut r, &f)?;
+        for y in [30, 45, 60] {
+            let reference = pixel(&sky, 160, y);
+            let edge = pixel(&faded, 160, y);
+            assert_ne!(pixel(&visible, 160, y), reference);
+            for i in 0..3 {
+                assert!(
+                    edge[i].abs_diff(reference[i]) <= 2,
+                    "{layer:?} y={y}: {edge:?} vs {reference:?}"
+                );
+            }
+        }
+        f.draws.clear();
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn sky_stars_remain_visible_during_a_quarter_scale_pan() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.sky = true;
+    f.settings.resolution_scale = 0.25;
+    f.sky.sun_dir = Vec3::NEG_Y;
+    f.sky.sun_intensity = 0.;
+    f.sky.moon_intensity = 0.;
+    f.sky.sky_color = Vec3::ZERO;
+    f.sky.horizon_color = Vec3::ZERO;
+    let mut previous = None::<Capture>;
+    for i in 0..17 {
+        f.camera.forward = Vec3::new(i as f32 * 0.002, 0.65, -1.).normalize();
+        let view = capture(&mut r, &f)?;
+        let stars = view.rgba.iter().step_by(4);
+        assert!(stars.clone().filter(|&&v| v > 24).count() > 100);
+        if let Some(old) = &previous {
+            let largest_step = old
+                .rgba
+                .iter()
+                .step_by(4)
+                .zip(stars)
+                .map(|(&a, &b)| a.abs_diff(b))
+                .max()
+                .unwrap();
+            assert!(largest_step < 25, "star blink at frame {i}: {largest_step}");
+        }
+        previous = Some(view);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn sky_msaa_shoreline_tints_only_covered_cloud_samples() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    if r.capabilities().msaa_samples & 4 == 0 {
+        return Ok(());
+    }
+    f.settings.msaa_samples = 4;
+    f.settings.clouds = true;
+    f.settings.water = true;
+    f.settings.reflections = false;
+    let mut water = quad();
+    for v in &mut water {
+        v.normal = 0x7fff0000;
+    }
+    let mut cloud = quad();
+    for v in &mut cloud {
+        v.blocklight = 0xff00_0000;
+    }
+    f.draws.push(Draw::new(
+        r.upload_mesh(&cloud)?,
+        Vec3::NEG_Z * 5.,
+        Layer::Cloud,
+    ));
+    let dry = center(&mut r, &f)?;
+    f.draws.push(Draw::new(
+        r.upload_mesh(&water)?,
+        Vec3::NEG_Z * 3.,
+        Layer::Water,
+    ));
+    let wet = center(&mut r, &f)?;
+    // The right edge covers the leftmost 4x sample but misses pixel center.
+    let dx = 0.25 * 3. * (f.camera.fov_y * 0.5).tan() / 90.;
+    f.draws[1].model = Mat4::from_translation(Vec3::new(dx - 1., 0., -3.));
+    let shore = center(&mut r, &f)?;
+    assert!(
+        (0..3).any(|i| shore[i] > dry[i].min(wet[i]) && shore[i] < dry[i].max(wet[i])),
+        "expected partial water coverage: {dry:?} {shore:?} {wet:?}"
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
 fn sky_cloud_overlap_is_order_independent_and_splits_water_by_depth() -> Result<()> {
     let (mut r, mut f) = fixture()?;
     f.settings.clouds = true;

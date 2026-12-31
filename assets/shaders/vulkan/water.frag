@@ -1,4 +1,5 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 
 layout(location = 0) in vec3 vColor;
 layout(location = 1) flat in vec3 vNormal;
@@ -30,7 +31,9 @@ layout(set = 0, binding = 0) uniform GlobalUniforms {
     vec4 viewport_size;
     vec4 lpv_params;
     vec4 lpv_origin;
+    vec4 sky_color;
 } global;
+#include "edge_fog.glsl"
 
 layout(set = 0, binding = 1) uniform sampler2D uTexture;
 layout(set = 0, binding = 9) uniform sampler2D uEnvMap;
@@ -203,11 +206,7 @@ void main() {
     if (global.params.z > 0.5) {
         float rawFog = clamp(1.0 - exp(-vDistance * global.params.y), 0.0, 1.0);
         float fogBlend = max(rawFog * rawFog * 0.65, water_mass * 0.28);
-        if (global.fog_color.w > 0.0) {
-            float edge = length(vFragPosWorld.xz) / global.fog_color.w;
-            fogBlend = mix(fogBlend, 1.0, smoothstep(0.58, 1.0, edge));
-        }
-        waterColor = mix(waterColor, global.fog_color.rgb, fogBlend);
+        waterColor = edgeFog(waterColor, vFragPosWorld, fogBlend);
     }
 
     float alpha = mix(0.66, 0.94, water_mass);

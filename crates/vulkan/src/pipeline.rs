@@ -122,6 +122,12 @@ impl Program {
     fn code(self, gpu: &Gpu, samples: vk::SampleCountFlags) -> (&'static [u8], &'static [u8]) {
         use Program::*;
         match self {
+            Cloud if samples != vk::SampleCountFlags::TYPE_1 && gpu.sample_shading => {
+                (shader!("cloud.vert"), shader!("cloud_sample.frag"))
+            }
+            Cloud if samples != vk::SampleCountFlags::TYPE_1 => {
+                (shader!("cloud.vert"), shader!("cloud_ms.frag"))
+            }
             Cloud => (shader!("cloud.vert"), shader!("cloud.frag")),
             Terrain | Wireframe | Hand | Reflection => {
                 (shader!("terrain.vert"), shader!("terrain.frag"))
@@ -204,7 +210,14 @@ impl Program {
         use Program::*;
         if matches!(
             self,
-            Sky | Cloud | CloudComposite | Terrain | Wireframe | Water | Outline | Hand
+            Sky | Cloud
+                | CloudComposite
+                | Terrain
+                | Wireframe
+                | Water
+                | WaterDepth
+                | Outline
+                | Hand
         ) {
             samples
         } else {

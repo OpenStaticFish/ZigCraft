@@ -436,5 +436,6 @@ fn globals(
         ],
         lpv_params: [flag(s.lpv), s.lpv_intensity, cell, grid],
         lpv_origin: lpv_origin.extend(0.).to_array(),
+        sky_color: sky.sky_color.extend(1. - sky.overcast).to_array(),
     }
 }

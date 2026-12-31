@@ -380,7 +380,12 @@ impl Device {
                         | vk::ImageUsageFlags::SAMPLED
                         | vk::ImageUsageFlags::TRANSFER_DST,
                 )?
-                & supported_samples(DEPTH, vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT)?;
+                & supported_samples(
+                    DEPTH,
+                    vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT
+                        | vk::ImageUsageFlags::SAMPLED
+                        | vk::ImageUsageFlags::TRANSFER_DST,
+                )?;
             if !sample_shading {
                 samples &= !vk::SampleCountFlags::TYPE_64;
             }

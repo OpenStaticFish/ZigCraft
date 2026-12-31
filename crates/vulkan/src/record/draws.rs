@@ -260,6 +260,13 @@ impl Recording<'_> {
         };
         self.bind_scene(program)?;
         let p = self.pipeline(program);
+        // Without sample-rate shading the cloud fragment shader selects
+        // one water-depth sample and masks its output to that same sample.
+        let repetitions = if program == Program::Cloud && !self.gpu.sample_shading {
+            self.resources.targets.key.samples.as_raw()
+        } else {
+            1
+        };
         let mut page = None;
         let batch = self
             .batches
@@ -293,10 +300,9 @@ impl Recording<'_> {
                     && commands.frame.settings.projection_mode == ProjectionMode::Standard;
                 draw.tint.extend(if local { 2. } else { 1. }).to_array()
             };
-            let mut push = [0f32; 20];
+            let mut push = [0f32; 21];
             push[..16].copy_from_slice(&model.to_cols_array());
             push[16..20].copy_from_slice(&color);
-            p.push(self.cmd, &push);
             // SAFETY: Every slice is exclusively allocated inside this page,
             // retained to frame retirement and encoded with the checked ABI.
             unsafe {
@@ -309,12 +315,16 @@ impl Recording<'_> {
                     );
                     page = Some(slice.page);
                 }
-                self.gpu
-                    .raw
-                    .cmd_draw(self.cmd, slice.count, 1, slice.first, 0);
+                for sample in 0..repetitions {
+                    push[20] = f32::from_bits(sample);
+                    p.push(self.cmd, &push);
+                    self.gpu
+                        .raw
+                        .cmd_draw(self.cmd, slice.count, 1, slice.first, 0);
+                }
             }
-            vertices += u64::from(slice.count);
-            calls += 1;
+            vertices += u64::from(slice.count) * u64::from(repetitions);
+            calls += repetitions;
         }
         self.stats.draw_calls += calls;
         self.stats.vertices += vertices;
