@@ -64,6 +64,45 @@ fn cancelled_settings_click_replaces_keyboard_focus_on_quit() {
 }
 
 #[test]
+fn library_selection_change_drops_previous_row_focus() {
+    let _lock = GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let mut renderer = Renderer::new(Recorder {
+        size: [1280, 720],
+        ..Default::default()
+    });
+    let mut runtime = RmlUi::new(&assets).unwrap();
+    let mut input = InputFrame::default();
+    let mut render = |selected, input: &InputFrame| {
+        let page = Page::Library {
+            worlds: vec![
+                world(),
+                WorldRow {
+                    name: "Second".into(),
+                    ..world()
+                },
+            ],
+            selected: Some(selected),
+            modal: None,
+        };
+        runtime
+            .render(&page, input, None, &mut renderer, &mut Ui::default())
+            .unwrap()
+    };
+    render(0, &input);
+    input.pointer = [240., 295.].into();
+    input.button(ButtonId::Mouse(1), true);
+    input.button(ButtonId::Mouse(1), false);
+    assert_eq!(render(0, &input), [Action::Select(0)]);
+    // The client consumes Down and passes the updated selection to RmlUi.
+    input.begin();
+    render(1, &input);
+    input.button(ButtonId::Key(13), true);
+    assert_eq!(render(1, &input), [Action::PlayWorld]);
+    runtime.shutdown(&mut renderer);
+}
+
+#[test]
 fn tab_stays_in_dialog_and_adjustment_survives_refresh() {
     let _lock = GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
     let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");

@@ -75,10 +75,14 @@ fn settings(rows: &[Setting]) -> String {
             escaped(&item.title), escaped(&item.detail)).unwrap();
         let value = escaped(&item.value);
         if item.toggle {
-            write!(html, r#"<button id="next-{i}">{value}</button>"#).unwrap();
+            write!(
+                html,
+                r#"<button class="retain-focus" id="next-{i}">{value}</button>"#
+            )
+            .unwrap();
         } else {
             write!(html,
-                r#"<button id="prev-{i}">-</button><span class="setting-value">{value}</span><button id="next-{i}">+</button>"#).unwrap();
+                r#"<button class="retain-focus" id="prev-{i}">-</button><span class="setting-value">{value}</span><button class="retain-focus" id="next-{i}">+</button>"#).unwrap();
         }
         html.push_str("</div></div>");
     }

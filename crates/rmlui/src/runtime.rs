@@ -42,6 +42,12 @@ impl RmlUi {
         self.scale = scale.clamp(0.5, 2.);
     }
 
+    /// Reopen the document on the next menu entry, even if its snapshot is
+    /// identical to the last one shown before gameplay resumed.
+    pub fn leave_menu(&mut self) {
+        self.page = None;
+    }
+
     /// Append geometry to the caller's existing UI stream. A changed model
     /// patches only changed document nodes, preserving native input focus,
     /// text selection and scroll state between frames.
