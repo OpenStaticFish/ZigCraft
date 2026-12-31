@@ -57,6 +57,7 @@ h2 { display: block; margin: 0 0 6dp; color: #F5F8FB; font-size: 22dp; }
 
 button {
   display: block;
+  tab-index: auto;
   min-width: 132dp;
   min-height: 46dp;
   box-sizing: border-box;
@@ -161,6 +162,7 @@ input.error, #modal-title.error { color: #FFAE96; border-bottom: 3dp #FFAE96; }
 .tabs button { flex: 1; min-width: 0; margin-right: 8dp; padding-left: 4dp; padding-right: 4dp; text-align: center; }
 .tabs button:last-child { margin-right: 0; }
 button:focus, .row:focus, .tabs button:focus, input:focus, select:focus { border: 2dp #F5F8F4; }
+.row.selected:focus, .tabs button.active:focus { border-left: 4dp #A2E9AE; }
 button.primary:focus { border-color: #FFFFFF; border-left: 6dp #FFFFFF; }
 button:active, button.primary:active, button.danger:active, .row:active {
   border-top: 4dp #111B22;

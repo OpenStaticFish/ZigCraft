@@ -61,17 +61,6 @@ impl Frame<'_> {
         input: &InputFrame,
         home_focus: &mut usize,
     ) -> Result<Vec<Action>> {
-        let modifiers = [
-            (input.ctrl(), SDL_KMOD_CTRL),
-            (input.shift(), SDL_KMOD_SHIFT),
-            (input.alt(), SDL_KMOD_ALT),
-            (input.cmd(), SDL_KMOD_GUI),
-        ]
-        .into_iter()
-        .fold(
-            0,
-            |bits, (active, flag)| if active { bits | flag.0 } else { bits },
-        );
         let mut actions = Vec::new();
         for event in &input.events {
             // The generic Enter shortcut activates the page default. Home
@@ -81,11 +70,12 @@ impl Frame<'_> {
                     button,
                     down,
                     repeat,
+                    modifiers,
                     ..
                 } = event
             {
                 let delta = match button {
-                    ButtonId::Key(9) if input.shift() => Some(HOME.len() - 1),
+                    ButtonId::Key(9) if modifiers.shift => Some(HOME.len() - 1),
                     ButtonId::Key(0x4000_0052) | ButtonId::Pad(PadButton::Up) => {
                         Some(HOME.len() - 1)
                     }
@@ -111,6 +101,7 @@ impl Frame<'_> {
                     button: ButtonId::Key(code),
                     down,
                     repeat,
+                    modifiers,
                     ..
                 } => {
                     let key = SDL_Keycode(*code);
@@ -127,6 +118,17 @@ impl Frame<'_> {
                         }
                         continue;
                     }
+                    let modifiers = [
+                        (modifiers.ctrl, SDL_KMOD_CTRL),
+                        (modifiers.shift, SDL_KMOD_SHIFT),
+                        (modifiers.alt, SDL_KMOD_ALT),
+                        (modifiers.cmd, SDL_KMOD_GUI),
+                    ]
+                    .into_iter()
+                    .fold(
+                        0,
+                        |bits, (active, flag)| if active { bits | flag.0 } else { bits },
+                    );
                     self.event(SDL_Event {
                         key: SDL_KeyboardEvent {
                             r#type: if *down {

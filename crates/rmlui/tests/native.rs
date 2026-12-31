@@ -36,6 +36,33 @@ fn create(step: usize, name: &str) -> Page {
 }
 
 #[test]
+fn home_tab_uses_shift_at_keydown() {
+    let _lock = GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let mut renderer = Renderer::new(Recorder {
+        size: [1280, 720],
+        ..Default::default()
+    });
+    for (reverse, expected) in [(true, Action::Exit), (false, Action::Settings)] {
+        let mut runtime = RmlUi::new(&assets).unwrap();
+        let mut input = InputFrame::default();
+        let shift = ButtonId::Key(0x4000_00e1);
+        if reverse {
+            input.button(shift, true);
+        }
+        input.button(ButtonId::Key(9), true);
+        input.button(ButtonId::Key(9), false);
+        input.button(shift, !reverse);
+        input.button(ButtonId::Key(13), true);
+        let actions = runtime
+            .render(&Page::Home, &input, None, &mut renderer, &mut Ui::default())
+            .unwrap();
+        assert_eq!(actions, [expected]);
+        runtime.shutdown(&mut renderer);
+    }
+}
+
+#[test]
 fn all_documents_and_native_input_survive_session_restart() {
     let _lock = GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
     let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");

@@ -2,6 +2,8 @@
   { "screen": "home", "wait": 2, "capture": "home" },
   { "click": [210, 351] },
   { "screen": "settings", "tab": 0, "wait": 2, "capture": "settings" },
+  { "key": 9 },
+  { "screen": "settings", "tab": 0, "wait": 2, "capture": "focused-active-tab" },
   { "key": 27 },
   { "screen": "home" },
   { "click": [212, 400] },

@@ -93,18 +93,18 @@ fn events(
     composing: &mut bool,
     clipboard: impl Fn() -> Option<String>,
 ) -> RawInput {
-    let mac_cmd = cfg!(target_os = "macos") && frame.cmd();
-    let modifiers = Modifiers {
-        alt: frame.alt(),
-        ctrl: frame.ctrl(),
-        shift: frame.shift() || frame.pressed(ButtonId::Pad(PadButton::Up)),
-        mac_cmd,
+    let translate = |state: zc_platform::ButtonModifiers| Modifiers {
+        alt: state.alt,
+        ctrl: state.ctrl,
+        shift: state.shift,
+        mac_cmd: cfg!(target_os = "macos") && state.cmd,
         command: if cfg!(target_os = "macos") {
-            mac_cmd
+            state.cmd
         } else {
-            frame.ctrl()
+            state.ctrl
         },
     };
+    let modifiers = translate(frame.modifiers());
     let mut raw = RawInput {
         modifiers,
         focused: frame.focused,
@@ -112,6 +112,15 @@ fn events(
     };
     let position = |v: glam::Vec2| pos2(v.x / scale, v.y / scale);
     for event in &frame.events {
+        let modifiers = match event {
+            InputEvent::Button {
+                button, modifiers, ..
+            } => Modifiers {
+                shift: modifiers.shift || *button == ButtonId::Pad(PadButton::Up),
+                ..translate(*modifiers)
+            },
+            _ => modifiers,
+        };
         let e = match event {
             InputEvent::Focus(focused) => Event::WindowFocused(*focused),
             InputEvent::Pointer(p) => Event::PointerMoved(position(*p)),
@@ -356,6 +365,33 @@ impl Gui {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn home_tab_uses_shift_at_keydown() {
+        use crate::menu::{self, Action, Page};
+        for (reverse, expected) in [(true, Action::Exit), (false, Action::Settings)] {
+            let ctx = egui::Context::default();
+            let draw = |frame: &InputFrame| {
+                let mut actions = vec![];
+                let input = events(frame, 1., &mut false, || None);
+                let _ = ctx.run(input, |ctx| menu::draw(ctx, &Page::Home, &mut actions));
+                actions
+            };
+            let mut frame = InputFrame::default();
+            draw(&frame);
+            let shift = ButtonId::Key(0x4000_00e1);
+            if reverse {
+                frame.button(shift, true);
+            }
+            frame.button(ButtonId::Key(9), true);
+            frame.button(ButtonId::Key(9), false);
+            frame.button(shift, !reverse);
+            draw(&frame);
+            frame.begin();
+            frame.button(ButtonId::Key(13), true);
+            assert_eq!(draw(&frame), [expected]);
+        }
+    }
+
     #[test]
     fn patch_updates_only_the_requested_rectangle() -> Result<()> {
         let mut px = Pixels::default();
