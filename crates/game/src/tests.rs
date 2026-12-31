@@ -43,7 +43,7 @@ fn climate_follows_simulation_columns_even_when_a_frame_catches_up() -> anyhow::
     let walk = |frames: u32| -> anyhow::Result<_> {
         let mut level = Field::default();
         let mut game = session();
-        game.player.teleport(Vec3::new(-0.5, 70., -0.1));
+        game.player.teleport(Vec3::new(-0.25, 70., -0.1));
         game.player.yaw = 0.;
         game.refresh_climate(&level);
         assert!(
@@ -54,7 +54,6 @@ fn climate_follows_simulation_columns_even_when_a_frame_catches_up() -> anyhow::
         let input = Input {
             controls: Controls {
                 movement: Vec2::Y,
-                sprint: true,
                 ..Default::default()
             },
             ..Default::default()
@@ -77,10 +76,10 @@ fn climate_follows_simulation_columns_even_when_a_frame_catches_up() -> anyhow::
 }
 
 #[test]
-fn sprint_changes_horizontal_speed_and_respects_crouch_and_direction_limits() {
-    let step = |flying, sprint, crouch, movement| {
+fn ground_sprint_respects_crouch_and_direction_limits() {
+    let step = |sprint, crouch, movement| {
         let mut game = session();
-        game.player.set_flying(flying);
+        game.player.set_flying(false);
         game.player.step(
             &Ground::default(),
             Controls {
@@ -93,17 +92,101 @@ fn sprint_changes_horizontal_speed_and_respects_crouch_and_direction_limits() {
         );
         game.player.velocity
     };
-    for flying in [true, false] {
-        let normal = step(flying, false, false, Vec2::Y);
-        let fast = step(flying, true, false, Vec2::ONE);
-        let horizontal = |v: Vec3| Vec2::new(v.x, v.z).length();
-        assert!(horizontal(fast) > horizontal(normal));
-        assert_eq!(normal.y, fast.y);
-        assert!((horizontal(fast) - horizontal(step(flying, true, false, Vec2::X))).abs() < 1e-4);
-        assert_eq!(
-            step(flying, true, true, Vec2::Y),
-            step(flying, false, true, Vec2::Y)
-        );
+    let normal = step(false, false, Vec2::Y);
+    let fast = step(true, false, Vec2::ONE);
+    let horizontal = |v: Vec3| Vec2::new(v.x, v.z).length();
+    assert!((horizontal(normal) - 4.317).abs() < 1e-4);
+    assert!((horizontal(fast) - horizontal(normal) * 1.3).abs() < 1e-4);
+    assert_eq!(normal.y, fast.y);
+    assert_eq!(step(true, true, Vec2::Y), step(false, true, Vec2::Y));
+}
+
+#[test]
+fn flight_sprint_scales_displacement_until_release() {
+    let world = Ground::default();
+    let start = Vec3::new(0., 100., 0.);
+    for (movement, jump, crouch, vertical) in [
+        (Vec2::Y, false, false, 0.),
+        (Vec2::X, false, false, 0.),
+        (-Vec2::Y, false, false, 0.),
+        (Vec2::ZERO, true, false, 10.),
+        (Vec2::ZERO, false, true, -10.),
+        (Vec2::ONE, false, true, -10.),
+        (Vec2::ONE, true, true, 10.),
+        (Vec2::X * 0.4, true, false, 10.),
+    ] {
+        let input = Controls {
+            movement,
+            jump,
+            crouch,
+            ..Default::default()
+        };
+        let sprint = Controls {
+            sprint: true,
+            ..input
+        };
+        let mut base = Player::new(start);
+        let mut fast = base.clone();
+        for _ in 0..12 {
+            base.step(&world, input);
+            fast.step(&world, sprint);
+        }
+        let horizontal = Vec2::new(base.velocity.x, base.velocity.z).length();
+        assert!((horizontal - 10. * movement.length().min(1.)).abs() < 1e-4);
+        assert_eq!(base.velocity.y, vertical);
+        assert_eq!(fast.velocity, base.velocity * 5.);
+        assert!((fast.position - start).abs_diff_eq((base.position - start) * 5., 0.001));
+        let before = fast.position;
+        fast.step(&world, input);
+        assert_eq!(fast.velocity, base.velocity);
+        assert!((fast.position - before).abs_diff_eq(base.velocity * TICK as f32, 1e-5));
+    }
+}
+
+#[test]
+fn flight_sprint_stops_at_walls_and_missing_chunks_unless_noclip() {
+    struct Edge {
+        missing: bool,
+    }
+    impl Terrain for Edge {
+        fn block(&self, p: BlockPos) -> Option<BlockId> {
+            if self.missing && p.x >= 16 {
+                None
+            } else if p.x == 16 {
+                Some(BlockId::STONE)
+            } else {
+                Some(BlockId::AIR)
+            }
+        }
+        fn edit(&mut self, _: BlockPos, _: BlockId) -> anyhow::Result<bool> {
+            anyhow::bail!("unexpected edit")
+        }
+    }
+    let input = Controls {
+        movement: Vec2::Y,
+        sprint: true,
+        ..Default::default()
+    };
+    for missing in [false, true] {
+        let world = Edge { missing };
+        let mut player = Player::new(Vec3::new(14., 70., 8.));
+        player.yaw = 0.;
+        player.step(&world, input);
+        assert_eq!(player.velocity.x, 50.);
+        for _ in 0..6 {
+            player.step(&world, input);
+        }
+        assert!((15.998..=16.).contains(&player.bounds().max.x));
+        assert_eq!(player.velocity.x, 0.);
+        player.noclip = true;
+        for _ in 0..3 {
+            player.step(&world, input);
+        }
+        assert!(player.bounds().min.x > 17.);
+        player.set_flying(false);
+        player.step(&Ground::default(), input);
+        assert!(!player.noclip);
+        assert!((player.velocity.x - 4.317 * 1.3).abs() < 1e-4);
     }
 }
 
