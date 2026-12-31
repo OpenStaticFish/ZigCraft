@@ -109,6 +109,7 @@ pub(super) fn record(
     let mut reflected = scene;
     reflected.view_proj = commands.reflection;
     reflected.view_proj_prev = commands.reflection;
+    reflected.water_projection[3] = -scene.water_projection[3];
     reflected.sky_ray_offset = [0., 0., 0., -1.];
     reflected.pbr_params[3] = 0.;
     let mut hand = scene;
@@ -290,7 +291,10 @@ impl Recording<'_> {
             .clouds
             .as_ref()
             .is_some_and(|layer| layer.front.view == primary.view);
-        let clear_alpha = if accumulating { 0. } else { 1. };
+        // Reflection alpha marks opaque hits, including genuinely black ones.
+        // The full clear also invalidates texels outside this frame's scissor.
+        let reflection = primary.view == self.resources.targets.fixed.reflection.view;
+        let clear_alpha = if accumulating || reflection { 0. } else { 1. };
         // Store the otherwise disposable scene attachments across the
         // cloud pass. Both paths use ordinary (non-transient) memory.
         let preserve_scene = depth
