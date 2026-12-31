@@ -221,6 +221,7 @@ struct Site {
     depth: u8,
     vegetation: f32,
     variant: Option<f32>,
+    palette_rocks: bool,
 }
 
 impl Site {
@@ -230,7 +231,8 @@ impl Site {
 
     fn try_plant(&self, chunk: &mut Chunk, plant: &Decoration, rng: &mut Random) -> Option<bool> {
         let [x, y, z] = self.root;
-        if !plant.place_on.contains(&self.ground)
+        if (!self.palette_rocks && matches!(plant.block, B::COBBLESTONE | B::MOSSY_COBBLESTONE))
+            || !plant.place_on.contains(&self.ground)
             || (y as i32) < plant.min_y
             || !(plant.water[0]..=plant.water[1]).contains(&self.depth)
             || rng.unit() >= plant.chance * self.vegetation
@@ -315,6 +317,7 @@ impl Overworld {
                     ground: chunk.block(x, h, z),
                     depth,
                     vegetation: ctrl.vegetation,
+                    palette_rocks: true,
                     variant: (ctrl.subbiome > 0.5)
                         .then(|| self.fields.variant.sample(wx as f32, wz as f32, 250., 3)),
                 };

@@ -102,7 +102,8 @@ impl Sky {
             sky_color: zenith.lerp(horizon, haze * 0.45),
             horizon_color: horizon,
             sun_color: palette.sun,
-            fog_density: (0.00045 - 0.00025 * daylight) * (1. + overcast)
+            // Only weather adds atmospheric fog. Streaming has its own edge blend.
+            fog_density: (0.00045 - 0.00025 * daylight) * 2. * overcast
                 / weather.visibility.max(0.05),
         }
     }
@@ -148,6 +149,8 @@ mod tests {
             assert!(sky.sky_color.z > sky.sky_color.x);
         }
         let clear = Sky::at(0.5, w);
+        assert_eq!(clear.fog_density, 0.);
+        assert_eq!(Sky::at(0., w).fog_density, 0.);
         w.coverage = 0.95;
         let grey = Sky::at(0.5, w);
         assert!(grey.fog_density > clear.fog_density);

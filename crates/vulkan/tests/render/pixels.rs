@@ -1463,8 +1463,8 @@ fn water_msaa_hidden_exits_do_not_tint_visible_samples() -> Result<()> {
     // Both exits precede the fading wall, but only the farther exit is
     // inside the horizon transition. Offset the wall so its diagonal
     // doesn't split the pixel into two separately shaded triangles.
-    wall.model = Mat4::from_translation(Vec3::new(0.4, 0., -29.));
-    let distant = Draw::new(exit.mesh, Vec3::NEG_Z * 16., Layer::Water);
+    wall.model = Mat4::from_translation(Vec3::new(0.4, 0., -31.));
+    let distant = Draw::new(exit.mesh, Vec3::NEG_Z * 29., Layer::Water);
     for indirect in [false, true] {
         f.settings.indirect = indirect;
         wall.tint = Vec3::ONE;
@@ -1869,7 +1869,7 @@ fn water_horizon_matches_the_submerged_stream_edge() -> Result<()> {
     let (mut r, mut f) = fixture()?;
     f.settings.sky = true;
     f.settings.fog = true;
-    f.sky.fog_end = 32.;
+    f.sky.fog_end = 29.5;
     f.sky.fog_density = 0.;
     f.sky.horizon_color = Vec3::new(0.9, 0.3, 0.05);
     let dry = capture(&mut r, &f)?;
@@ -1895,15 +1895,15 @@ fn water_horizon_matches_the_submerged_stream_edge() -> Result<()> {
     // A steep upward ray exits before the streaming fade. The visible
     // interface alone will attenuate it, so leave its background intact.
     assert_eq!(pixel(&immersed, 160, 45), pixel(&unfaded, 160, 45));
-    // At about 23 blocks the underside has begun to fade. Its backdrop
+    // At about 29 blocks the underside has begun to fade. Its backdrop
     // must already be submerged, with no bright sunset leaking through.
-    let fading = pixel(&immersed, 160, 84);
-    let exposed = pixel(&dry, 160, 84);
+    let fading = pixel(&immersed, 160, 85);
+    let exposed = pixel(&dry, 160, 85);
     assert!(fading[0] + 15 < exposed[0], "{fading:?} vs {exposed:?}");
     f.draws.clear();
     let mesh = r.upload_mesh(&quad())?;
     f.draws
-        .push(Draw::new(mesh, Vec3::NEG_Z * 32., Layer::Opaque));
+        .push(Draw::new(mesh, Vec3::NEG_Z * f.sky.fog_end, Layer::Opaque));
     let edge = center(&mut r, &f)?;
     for i in 0..3 {
         assert!(edge[i].abs_diff(horizon[i]) <= 2, "{edge:?} vs {horizon:?}");
@@ -3031,7 +3031,7 @@ fn sky_faded_water_reunites_differently_lit_cloud_layers() -> Result<()> {
         f.draws = vec![front, rear];
         let dry = center(&mut r, &f)?;
         let mut colors = Vec::new();
-        for distance in [3.25, 4.75, 5.95, 7.] {
+        for distance in [3.25, 5.82, 5.99, 7.] {
             f.draws
                 .push(Draw::new(id, Vec3::NEG_Z * distance, Layer::Water));
             colors.push(center(&mut r, &f)?);
@@ -3069,7 +3069,7 @@ fn sky_surface_fade_reveals_clouds_behind_terrain_and_water() -> Result<()> {
         let background = center(&mut r, &f)?;
         for layer in [Layer::Opaque, Layer::Water] {
             let mut differences = Vec::new();
-            for distance in [2., 3.95, 6.] {
+            for distance in [4.6, 4.85, 6.] {
                 f.draws = vec![Draw::new(mesh, Vec3::NEG_Z * distance, layer)];
                 let clear = center(&mut r, &f)?;
                 f.draws.push(cloud);
