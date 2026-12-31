@@ -92,7 +92,13 @@
   { "up": 1073742048 },
   { "key": 8 },
   { "key": 13 },
-  { "dialog": "rename", "entries": 1, "selection": "Cedar Hills", "wait": 2, "capture": "invalid-rename" },
+  {
+    "dialog": "rename",
+    "entries": 1,
+    "selection": "Cedar Hills",
+    "wait": 2,
+    "capture": "invalid-rename"
+  },
   { "text": "Pine Valley" },
   { "key": 13 },
   { "dialog": "none", "entries": 1, "selection": "Pine Valley", "capture": "renamed" },
