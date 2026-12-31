@@ -89,6 +89,14 @@ impl Platform {
     pub fn poll(&mut self) -> &InputFrame {
         self.input.begin_window_poll();
         for event in self.event_pump.poll_iter() {
+            if let sdl3::event::Event::AudioDeviceRemoved {
+                which,
+                iscapture: false,
+                ..
+            } = event
+            {
+                self.audio.device_removed(which);
+            }
             if matches!(
                 event,
                 sdl3::event::Event::GamepadAdded { .. } | sdl3::event::Event::GamepadRemoved { .. }
