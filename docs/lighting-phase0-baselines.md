@@ -59,6 +59,84 @@ Keep a separate reference for normal gameplay with the corrected renderer.
 The [original performance sample](benchmarks/lighting-phase0-high.json)
 retains the draw and memory breaches observed at that time.
 
+## Surface response (#1051)
+
+Use the [surface matrix](../tests/replays/surface-light.json) for the actual
+game settings. Unlike `--scene`, this keeps the requested preset's effects.
+The first six frames share a camera. The others move under the tree, inside
+the cave mouth and into sealed rooms with and without glowstone. The
+[edit sequence](../tests/replays/surface-edits.json) uses ordinary placement,
+movement and break inputs in the test corridor. It checks both mesh handles
+on each edit. Compare `before.png` to `removed.png` and `closed.png` at the
+same pose. Each replay checkpoint settles the world before drawing.
+
+```sh
+timeout 180s devenv shell --profile graphics -- cargo run --locked --release -p craftination -- \
+  --skip-present --defaults --no-audio --validation --data-dir "$(mktemp -d)" \
+  --auto-world test --seed 12345 --width 1280 --height 720 --render-distance 6 \
+  --replay tests/replays/surface-light.json --replay-output screenshots/surface
+```
+
+Repeat with `--preset low` or a different `--debug-shader` in a fresh output
+directory. Channels 7 (direct), 8 (sky), 14 (LPV) and 16 (block) isolate
+the actual RGB terms before fog, without false colors or a clamp at 1.
+They still pass through the normal display transform. Channel 9 shows the
+packed block-light input; 15 shows screen-space visibility before combining
+it with vertex AO. Expect black in 14 and full visibility in 15 with both
+effects off. To isolate the optional passes, use a temporary assets copy
+with a preset containing `{"name":"effects","lpv_enabled":true,"ssao_enabled":true}`
+appended to `config/presets.json`, then pass `--assets <copy> --preset effects`.
+
+### Matched captures
+
+[Before and after](shaders/surface-light.jpg) compares `21aadc9d` (left)
+with the revised surface response (right). Release, RX 5700 XT (RADV NAVI10),
+seed 12345, 1280×720, radius 6, 70° FOV, default pack, stock exposure 1,
+AgX, no HUD. The first two rows use `--auto-world normal`: settled spawn at
+frame 60 and a noon replay at feet (78.5, 66, 7.5), yaw 90°, pitch −8°.
+The other rows use the test replay above. Low has no shadow maps, LPV or
+SSAO; the last row checks the cave entrance with just voxel lighting and sun.
+
+These are mean display-linear Rec.709 luminances decoded from the original
+PNGs. Rectangles are half-open `(left, top)–(right, bottom)` in pixels.
+
+| Scene and patch | Before | After |
+| --- | ---: | ---: |
+| Noon grass (120,550)–(600,700) | 0.266 | 0.242 |
+| Noon under leaves (910,520)–(1100,690) | 0.258 | 0.103 |
+| Sunset, same grass | 0.190 | 0.058 |
+| Overcast, same grass | 0.266 | 0.134 |
+| Night, same grass | 0.112 | 0.018 |
+| Cave floor (450,610)–(810,710) | 0.056 | 0.031 |
+| Outside cave (555,365)–(727,416) | 0.280 | 0.259 |
+| Floor near glowstone (525,550)–(670,685) | 0.167 | 0.123 |
+
+The white default environment was contributing unit irradiance while the
+sun went through two divisions by π. Full shadow removed only 20% of that
+weak key. The issue was low contrast before tone mapping, not white clipping.
+Inverting the stock AgX curve on the two noon patches gives approximate
+scene-linear means of 0.229/0.219 before and 0.204/0.083 after (8-bit
+quantization and FXAA limit precision). As coverage increases through
+0.42, 0.60, 0.70 and 0.82, the grass now reads 0.242, 0.217, 0.165 and
+0.134 instead of staying constant.
+
+[Channel comparison](shaders/surface-channels.jpg): final with both effects,
+direct and sky at defaults, block fill with both effects, absolute linear RGB
+difference between LPV-only and default multiplied by 32, then SSAO visibility.
+LPV alone in channel 14 falls below the display toe in the emitter scene;
+its contribution to the lit image is measurable (mean absolute luminance
+delta 0.000407). SSAO alone changes the cave entrance by 0.000248. The
+sealed room is black in all four effect combinations.
+
+In the [moving edit sequence](shaders/surface-edits.jpg), six ticks separate
+successive positions across x=16. Both sides rebuilt by the next settled
+checkpoint. Removal and roof closure each restored the original image exactly
+at default settings and with LPV + SSAO. This checks settled frames, not
+wall-clock streaming latency. A separate fixed-camera cost check repeated
+the first noon step without readback for 121 frames, validation off. After
+discarding the first 20 of 119 GPU timings, median/p95 were 1.608/1.624 ms
+before and 1.579/1.597 ms after. Treat this as a local regression check.
+
 ## Grazing-light regression (#1043)
 
 The [comparison](shaders/shadow-comparison.jpg) shows `7b8e499a` on the left

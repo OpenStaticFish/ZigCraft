@@ -119,6 +119,25 @@ fn biome_tint_colored_light_and_ambient_occlusion() {
 }
 
 #[test]
+fn a_diagonal_occluder_has_the_same_weight_at_every_corner() {
+    let mut chunk = Chunk::new(ChunkPos::default());
+    chunk.set_block(8, 7, 8, B::STONE);
+    for x in [7, 9] {
+        for z in [7, 9] {
+            chunk.set_block(x, 8, z, B::STONE);
+        }
+    }
+    let mesh = Mesh::build(&chunk, Neighbors::default(), &TILES);
+    let ao: Vec<_> = mesh
+        .solid
+        .iter()
+        .filter(|v| v.packed_meta & 0xffff == 5 && v.pos[1] == 8.)
+        .map(|v| v.packed_meta >> 24)
+        .collect();
+    assert_eq!(ao, [204; 6]);
+}
+
+#[test]
 fn rebuilding_a_section_equals_a_full_rebuild() {
     let mut c = Chunk::new(ChunkPos::default());
     c.set_block(4, 40, 0, B::STONE);

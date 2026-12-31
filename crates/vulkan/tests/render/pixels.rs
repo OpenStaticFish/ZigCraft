@@ -383,8 +383,8 @@ fn debug_views_read_the_packed_channels_and_all_four_cascades() -> Result<()> {
     let mesh = r.upload_mesh(&verts)?;
     f.draws
         .push(Draw::new(mesh, Vec3::NEG_Z * 3., Layer::Opaque));
-    let mut result = [[0; 3]; 14];
-    for channel in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13] {
+    let mut result = [[0; 3]; 17];
+    for channel in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16] {
         f.settings.debug_channel = channel;
         result[channel as usize] = center(&mut r, &f)?;
     }
@@ -395,12 +395,18 @@ fn debug_views_read_the_packed_channels_and_all_four_cascades() -> Result<()> {
     assert!(result[4][1] > result[4][0]);
     assert!(grey(result[5]) && result[5][0] > 160);
     assert!(result[6][1] > result[6][0]);
-    assert!(result[7][0] > result[7][2]);
-    assert!(result[8][2] > result[8][0]);
+    // Both contributions retain the green atlas color, unlike a heat map.
+    for channel in [7, 8] {
+        let [r, g, b] = result[channel];
+        assert!(g > r && g > b, "{channel}: {result:?}");
+    }
     assert!(result[9][0] > result[9][1] && result[9][0] > result[9][2]);
     assert!(grey(result[10]) && result[10][0] > 160);
     assert!(grey(result[12]) && result[12][0] > 160);
     assert!(grey(result[13]) && result[13][0] < result[12][0]);
+    assert_eq!(result[14], [0; 3]); // LPV off
+    assert_eq!(result[15], result[12]); // SSAO off: full visibility
+    assert!(result[16][1] > result[16][0]); // Red source on green material
 
     f.settings.debug_channel = 2;
     for (depth, dominant) in [(4., 0), (12., 1), (27., 2), (85., 2)] {
@@ -415,6 +421,65 @@ fn debug_views_read_the_packed_channels_and_all_four_cascades() -> Result<()> {
             assert_eq!(rgb[0] > rgb[1], depth > 40.);
         }
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn terrain_keeps_cool_shade_material_detail_and_dark_interiors() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    let mesh = r.upload_mesh(&quad())?;
+    f.draws
+        .push(Draw::new(mesh, Vec3::NEG_Z * 3., Layer::Opaque));
+    f.sky.ambient = 1.;
+    f.sky.sun_color = Vec3::new(1., 0.92, 0.72);
+    r.set_texture(TextureId::ATLAS, 16, 16, &[160, 160, 160, 255].repeat(256))?;
+    let sun = center(&mut r, &f)?;
+    r.set_texture(TextureId::ATLAS, 16, 16, &[230, 230, 230, 255].repeat(256))?;
+    let bright = center(&mut r, &f)?;
+    assert!(
+        bright[0].saturating_sub(sun[0]) > 15 && bright[0] < 250,
+        "{sun:?} {bright:?}"
+    );
+    r.set_texture(TextureId::ATLAS, 16, 16, &[160, 160, 160, 255].repeat(256))?;
+    f.sky.overcast = 1.;
+    let cloudy = center(&mut r, &f)?;
+    f.sky.overcast = 0.;
+    f.sky.sun_intensity = 0.;
+    let shade = center(&mut r, &f)?;
+    assert!(
+        sun[0] > cloudy[0] && cloudy[0] > shade[0] && shade[2].saturating_sub(shade[0]) > 5,
+        "{sun:?} {cloudy:?} {shade:?}"
+    );
+    f.sky.ambient = 0.28;
+    f.sky.sky_color = Vec3::new(0., 0.002, 0.01);
+    f.sky.horizon_color = Vec3::new(0.002, 0.01, 0.04);
+    let night = center(&mut r, &f)?;
+    // Preserve mid-grey texture detail above the display toe while clearly
+    // separating night from daytime shade. Check the actual sRGB readback.
+    assert!(
+        (40..80).contains(&night[2]) && shade[2].saturating_sub(night[2]) > 35,
+        "{night:?} {shade:?}"
+    );
+
+    let mut wall = quad();
+    for v in &mut wall {
+        v.packed_meta = 0xff000000;
+    }
+    f.draws[0] = Draw::new(r.upload_mesh(&wall)?, Vec3::NEG_Z * 3., Layer::Opaque);
+    assert_eq!(center(&mut r, &f)?, [0; 3]);
+    for v in &mut wall {
+        v.blocklight = 0x0066bbff;
+    }
+    f.draws[0] = Draw::new(r.upload_mesh(&wall)?, Vec3::NEG_Z * 3., Layer::Opaque);
+    let lamp = center(&mut r, &f)?;
+    f.sky.ambient = 1.;
+    f.sky.sun_intensity = 1.;
+    assert_eq!(center(&mut r, &f)?, lamp);
+    assert!(
+        lamp[0] > lamp[1] && lamp[1] > lamp[2] && lamp[0] < sun[0],
+        "{lamp:?}"
+    );
     Ok(())
 }
 
@@ -559,6 +624,8 @@ fn temporal_reprojection_blends_edges_then_rejects_stale_history() -> Result<()>
     let mesh = r.upload_mesh(&quad())?;
     f.draws
         .push(Draw::new(mesh, Vec3::NEG_Z * 3., Layer::Opaque));
+    // Make residual chroma observable independently of the ambient palette.
+    f.draws[0].tint = Vec3::new(1., 0.25, 0.1);
     f.settings.taa = true;
     f.settings.taa_velocity_rejection = 0.25;
     let first = capture(&mut r, &f)?;
@@ -668,6 +735,47 @@ fn shadow_preview_is_bounded_and_ui_remains_in_front() -> Result<()> {
 
 #[test]
 #[ignore = "requires Vulkan and validation layers"]
+fn voxel_lpv_respects_unlit_receivers_and_reinjects_after_same_count_edits() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.lpv = true;
+    f.settings.lpv_grid_size = 8;
+    f.settings.lpv_cell_size = 1.;
+    f.settings.lpv_update_interval_frames = 8;
+    f.settings.debug_channel = 14;
+    f.voxel_light_revision = Some(1);
+    f.lights.push(Light {
+        position: Vec3::NEG_Z,
+        color: Vec3::X,
+        radius: 5.,
+        intensity: 6.,
+    });
+    let mut wall = quad();
+    for v in &mut wall {
+        v.packed_meta = 0xff000000;
+    }
+    // Inside the light's radius but behind a solid wall in the voxel field.
+    let origin = Vec3::NEG_Z * 2.;
+    f.draws
+        .push(Draw::new(r.upload_mesh(&wall)?, origin, Layer::Opaque));
+    assert_eq!(center(&mut r, &f)?, [0; 3]);
+    for v in &mut wall {
+        v.blocklight = 0x00ffffff;
+    }
+    f.draws[0] = Draw::new(r.upload_mesh(&wall)?, origin, Layer::Opaque);
+    let red = center(&mut r, &f)?;
+    assert!(red[0] > red[1] && red[0] > red[2], "{red:?}");
+    f.lights[0].color = Vec3::Z;
+    f.voxel_light_revision = Some(2);
+    let blue = center(&mut r, &f)?;
+    assert!(blue[2] > blue[0] && blue[2] > blue[1], "{blue:?}");
+    f.lpv_occlusion = vec![1; 8 * 8 * 8];
+    f.voxel_light_revision = Some(3);
+    assert_eq!(center(&mut r, &f)?, [0; 3]);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
 fn lpv_updates_at_the_configured_interval_and_clears_after_removal() -> Result<()> {
     let (mut r, mut f) = fixture()?;
     let mut verts = quad();
@@ -684,7 +792,8 @@ fn lpv_updates_at_the_configured_interval_and_clears_after_removal() -> Result<(
     f.settings.lpv_update_interval_frames = 3;
     let dark = center(&mut r, &f)?;
     f.lights.push(Light {
-        position: Vec3::NEG_Z * 2.5,
+        // In front of the +Z receiver, so incoming light travels along -Z.
+        position: Vec3::NEG_Z * 1.5,
         color: Vec3::X,
         radius: 5.,
         intensity: 6.,
@@ -732,7 +841,9 @@ fn postprocessing_and_materials_change_the_requested_pixels() -> Result<()> {
     let mut wall = Draw::new(mesh, Vec3::ZERO, Layer::Opaque);
     wall.model = Mat4::from_rotation_translation(Quat::from_rotation_z(0.31), Vec3::NEG_Z * 3.);
     f.draws.push(wall);
-    f.sky.sun_intensity = 9.;
+    // Keep the white receiver near 4 scene-linear units: above the bloom
+    // threshold, below the point where AgX clips both volumetric samples.
+    f.sky.sun_intensity = 3.8;
     let base = capture(&mut r, &f)?;
     let settings = f.settings;
     for (label, modified) in [

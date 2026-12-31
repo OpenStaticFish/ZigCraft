@@ -325,7 +325,7 @@ impl Default for Settings {
             csm_split_lambda: 0.75,
             csm_overlap: 0.1,
             csm_max_caster_reach: 500.,
-            shadow_strength: 0.20,
+            shadow_strength: 0.94,
             shadow_pcf_samples: 4,
             shadow_cascade_blend: true,
             geometry_prepass: true,
@@ -388,6 +388,9 @@ pub struct Frame {
     pub settings: Settings,
     pub draws: Vec<Draw>,
     pub lights: Vec<Light>,
+    /// Voxel-backed LPV inputs change on edits, even when the light count
+    /// stays constant. Other light producers need no voxel visibility mask.
+    pub voxel_light_revision: Option<u64>,
     /// Optional LPV occupancy in x + size * (y + size*z) order.
     pub lpv_occlusion: Vec<u32>,
     pub ui: Ui,

@@ -110,13 +110,16 @@ impl Samples<'_> {
             Face::North | Face::South => (2, 0, 1),
         };
         p[axis] += face.normal()[axis].min(0);
-        let occlusion = |mut q: [i32; 3], side_u: bool, side_v: bool| -> f32 {
-            if side_u && point[u] <= center[u] {
-                q[u] -= 1;
-            }
-            if side_v && point[v] <= center[v] {
-                q[v] -= 1;
-            }
+        // Start in the exposed cell just inside this corner. On a high
+        // edge the integer vertex itself is already in the *next* cell.
+        let du = if point[u] > center[u] { 1 } else { -1 };
+        let dv = if point[v] > center[v] { 1 } else { -1 };
+        p[u] -= du.max(0);
+        p[v] -= dv.max(0);
+        let occlusion = |offset_u, offset_v| -> f32 {
+            let mut q = p;
+            q[u] += offset_u;
+            q[v] += offset_v;
             let [x, y, z] = q;
             if !(0..256).contains(&y) {
                 return 0.0;
@@ -131,12 +134,12 @@ impl Samples<'_> {
                 0.0
             }
         };
-        let a = occlusion(p, true, false);
-        let b = occlusion(p, false, true);
+        let a = occlusion(du, 0);
+        let b = occlusion(0, dv);
         if a + b == 2.0 {
             0.4
         } else {
-            1.0 - (a + b + occlusion(p, true, true)) * 0.2
+            1.0 - (a + b + occlusion(du, dv)) * 0.2
         }
     }
 

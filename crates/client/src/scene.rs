@@ -286,6 +286,7 @@ impl Scene {
                     .write_lpv_grid(origin, size, cell, 2048, &mut self.lpv)?;
                 self.lpv_key = Some(key);
             }
+            frame.voxel_light_revision = Some(play.world.geometry_revision());
             frame.lpv_occlusion.clone_from(&self.lpv.occlusion);
             frame.lights.extend(self.lpv.lights.iter().map(|l| Light {
                 position: Vec3::from_slice(&l.pos_radius),

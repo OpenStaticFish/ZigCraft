@@ -313,7 +313,7 @@ impl Presets {
 
 impl Settings {
     // Keep the non-contiguous constants in lockstep with terrain.frag.
-    pub(crate) const TERRAIN_VIEWS: [(u8, &'static str); 13] = [
+    pub(crate) const TERRAIN_VIEWS: [(u8, &'static str); 16] = [
         (0, "Shaded"),
         (1, "Shadow factor"),
         (2, "Cascade index"),
@@ -327,6 +327,9 @@ impl Settings {
         (10, "Outdoor factor"),
         (12, "Skylight"),
         (13, "Vertex AO"),
+        (14, "LPV bounce"),
+        (15, "SSAO visibility"),
+        (16, "Block light on surface"),
     ];
 
     // Grid dimension, propagation passes, and frames between injections.
@@ -535,7 +538,11 @@ impl Settings {
             shadow_caster_distance: self.shadow_caster_distance,
             shadow_pcf_samples: self.shadow_pcf_samples,
             shadow_cascade_blend: self.shadow_cascade_blend,
-            shadow_strength: if self.shadow_beauty_enabled { 0.2 } else { 0. },
+            shadow_strength: if self.shadow_beauty_enabled {
+                RenderSettings::default().shadow_strength
+            } else {
+                0.
+            },
             geometry_prepass: self.geometry_prepass,
             ssao: self.ssao_enabled,
             pbr: self.pbr_enabled && has_materials,

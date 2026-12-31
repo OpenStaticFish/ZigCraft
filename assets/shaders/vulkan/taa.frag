@@ -74,8 +74,11 @@ void main() {
     vec3 aabb_min_ycocg = rgbToYCoCg(aabb_min);
     vec3 aabb_max_ycocg = rgbToYCoCg(aabb_max);
 
-    aabb_min_ycocg -= vec3(0.0, 0.0075, 0.0075);
-    aabb_max_ycocg += vec3(0.0, 0.0075, 0.0075);
+    // A fixed chroma allowance can preserve the tint of a removed light
+    // even when the whole current neighborhood is black.
+    float chromaSlack = min(0.0075, max(aabb_max_ycocg.x, 0.0) * 0.125);
+    aabb_min_ycocg -= vec3(0.0, chromaSlack, chromaSlack);
+    aabb_max_ycocg += vec3(0.0, chromaSlack, chromaSlack);
 
     vec2 history_uv = outUV - velocity;
     if (history_uv.x < 0.0 || history_uv.x > 1.0 ||
