@@ -328,7 +328,9 @@ impl Session<'_> {
             if events.quit {
                 if bounded
                     || h.platform.window.is_none()
-                    || self.ui.request_close(self.play, &mut h.renderer)
+                    || self
+                        .ui
+                        .request_close(self.play, &mut h.renderer, &mut h.platform.input)
                 {
                     break;
                 }

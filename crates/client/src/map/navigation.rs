@@ -50,6 +50,7 @@ impl Map {
 
     pub fn interrupt(&mut self) {
         self.drag = None;
+        self.drag_idle = 0.;
         self.velocity = Vec2::ZERO;
         self.keyboard = Vec3::ZERO;
         self.target_center = self.center;
@@ -172,10 +173,16 @@ impl Map {
             self.keyboard = Vec3::ZERO;
         }
         if direct {
-            // Never integrate inertia on the release frame. A stationary
-            // hold cancels a flick, but a button-up alone preserves it.
-            if travel != Vec2::ZERO || self.drag.is_some() {
-                self.velocity = (travel / dt.max(0.001)).clamp_length_max(900. * self.zoom);
+            // Empty polls between motion samples are common on fast displays.
+            // Expire a stationary hold by time, including the release poll.
+            self.drag_idle += dt;
+            if travel != Vec2::ZERO {
+                self.velocity =
+                    (travel / self.drag_idle.max(0.001)).clamp_length_max(900. * self.zoom);
+                self.drag_idle = 0.;
+            } else if self.drag_idle >= 0.08 {
+                self.velocity = Vec2::ZERO;
+                self.drag_idle = 0.;
             }
             return;
         } else if keyboard != Vec3::ZERO {
@@ -212,6 +219,47 @@ impl Map {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn release_only_flick_coasts_equally_despite_empty_polls() {
+        let coast = |hz: usize, gap: f32| {
+            let mut map = Map::default();
+            let mut f = InputFrame::default();
+            let mut tick = |f: &mut InputFrame| {
+                map.input(
+                    f,
+                    &Bindings::default(),
+                    Vec3::ZERO,
+                    [1280, 720],
+                    1. / hz as f32,
+                );
+                f.begin();
+                map.center.x
+            };
+            f.push(InputEvent::Pointer(Vec2::new(640., 360.)));
+            f.button(ButtonId::Mouse(1), true);
+            for frame in 1..=hz / 4 {
+                let x = 640. - 300. * frame as f32 / hz as f32;
+                f.push(InputEvent::Pointer(Vec2::new(x, 360.)));
+                tick(&mut f);
+            }
+            for _ in 1..(gap * hz as f32).round() as usize {
+                tick(&mut f);
+            }
+            f.button(ButtonId::Mouse(1), false);
+            let release = tick(&mut f);
+            for _ in 1..hz {
+                tick(&mut f);
+            }
+            tick(&mut f) - release
+        };
+        let low = coast(20, 0.05);
+        assert!(low > 30.);
+        assert!((low - coast(144, 0.05)).abs() < 0.1);
+        for hz in [20, 144] {
+            assert_eq!(coast(hz, 0.15), 0.);
+        }
+    }
 
     #[test]
     fn recenter_requires_fresh_pan_zoom_or_stick_input_to_interrupt() {

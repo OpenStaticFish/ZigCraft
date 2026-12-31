@@ -1,6 +1,28 @@
 use super::*;
 use zc_world::MapImage;
 
+/// Nonblocking source of progressively refined map images. Request IDs
+/// distinguish late completions, including across cancellation and reopen.
+pub trait MapSource {
+    fn poll(&mut self) -> Result<Option<MapImage>>;
+    fn request(&mut self, view: MapView) -> Result<u64>;
+    fn cancel(&mut self);
+}
+
+impl MapSource for World {
+    fn poll(&mut self) -> Result<Option<MapImage>> {
+        Ok(self.poll_map()?)
+    }
+
+    fn request(&mut self, view: MapView) -> Result<u64> {
+        Ok(self.request_map(view)?)
+    }
+
+    fn cancel(&mut self) {
+        self.cancel_map();
+    }
+}
+
 // Public user texture, below the egui managed range (4096+).
 const OVERVIEW: TextureId = TextureId(16);
 const PREVIEW_SIZE: u32 = 256;
@@ -190,17 +212,16 @@ impl Rasters {
 impl Map {
     pub fn update<B: Backend>(
         &mut self,
-        world: &mut World,
+        source: &mut impl MapSource,
         renderer: &mut Renderer<B>,
     ) -> Result<()> {
-        self.rasters
-            .poll(world.poll_map()?, self.view(), renderer)?;
+        self.rasters.poll(source.poll()?, self.view(), renderer)?;
         let destination = Self::raster(self.target_center, self.target_zoom);
         let previous = self.rasters.destination.replace(destination);
         let moving =
             previous.is_some_and(|last| last != destination) || self.velocity != Vec2::ZERO;
         let view = self.rasters.next(destination, moving);
-        let id = world.request_map(view)?;
+        let id = source.request(view)?;
         self.rasters.requested(id, view);
         Ok(())
     }
@@ -279,6 +300,34 @@ mod tests {
         Ok(())
     }
 
+    #[derive(Default)]
+    struct Delayed {
+        id: u64,
+        active: Option<MapView>,
+        incoming: Option<MapImage>,
+        polled: bool,
+    }
+
+    impl MapSource for Delayed {
+        fn poll(&mut self) -> Result<Option<MapImage>> {
+            self.polled = true;
+            Ok(self.incoming.take())
+        }
+
+        fn request(&mut self, view: MapView) -> Result<u64> {
+            assert!(std::mem::take(&mut self.polled), "request before poll");
+            if self.active != Some(view) {
+                self.id += 1;
+                self.active = Some(view);
+            }
+            Ok(self.id)
+        }
+
+        fn cancel(&mut self) {
+            self.active = None;
+        }
+    }
+
     #[test]
     fn slow_worker_during_drag_and_reopen() -> Result<()> {
         for hz in [20, 144] {
@@ -287,7 +336,8 @@ mod tests {
             let eye = Vec3::new(-512., 80., -256.);
             map.open(eye);
             let initial = map.view();
-            map.rasters.requested(1, initial);
+            let mut worker = Delayed::default();
+            map.update(&mut worker, &mut renderer)?;
             let mut f = InputFrame::default();
             f.push(InputEvent::Pointer(Vec2::new(640., 360.)));
             f.button(ButtonId::Mouse(1), true);
@@ -297,23 +347,25 @@ mod tests {
                 f.push(InputEvent::Pointer(Vec2::new(640. + dx, 360.)));
                 map.input(&f, &keys, eye, [1280, 720], 1. / hz as f32);
                 assert!((map.center.x - (eye.x - dx * 1024. / 655.2)).abs() < 0.01);
-                assert_eq!(map.rasters.next(map.view(), true), initial);
+                assert_eq!(worker.active, Some(initial));
+                if frame == hz / 4 {
+                    worker.incoming = Some(image(1, initial, MapPass::Coarse));
+                }
+                map.update(&mut worker, &mut renderer)?;
                 f.begin();
             }
             let dragged = map.view();
-            map.rasters
-                .accept(image(1, initial, MapPass::Coarse), dragged, &mut renderer)?;
-            assert_eq!(map.view(), dragged);
+            assert_eq!(map.rasters.detail, Some((initial, MapPass::Coarse)));
             assert!(coverage(initial, dragged) > 0.);
-            let wide = map.rasters.next(dragged, true);
+            let wide = worker.active.unwrap();
             assert!(span(wide) >= 2. * span(dragged));
-            map.rasters.requested(2, wide);
-            map.rasters
-                .accept(image(2, wide, MapPass::Full), dragged, &mut renderer)?;
-            map.rasters.requested(2, wide);
+            worker.incoming = Some(image(2, wide, MapPass::Full));
             f.push(InputEvent::Pointer(Vec2::new(1450., 360.)));
             map.input(&f, &keys, eye, [1280, 720], 1. / hz as f32);
             let outside = map.view();
+            map.update(&mut worker, &mut renderer)?;
+            assert_eq!(map.view(), outside);
+            assert_eq!(map.rasters.overview, Some(wide));
             assert_eq!(coverage(initial, outside), 0.);
             assert!(coverage(wide, outside) > 0.);
             f.begin();
@@ -322,20 +374,25 @@ mod tests {
             map.input(&f, &keys, eye, [1280, 720], 1. / hz as f32);
             assert_eq!(map.velocity, Vec2::ZERO);
             assert!(map.drag.is_none());
-            assert_eq!(map.rasters.next(outside, false), outside);
-            map.rasters.requested(3, outside);
-            map.rasters
-                .accept(image(3, outside, MapPass::Full), outside, &mut renderer)?;
-            map.rasters
-                .accept(image(1, initial, MapPass::Full), outside, &mut renderer)?;
+            worker.incoming = Some(image(worker.id, worker.active.unwrap(), MapPass::Full));
+            map.update(&mut worker, &mut renderer)?;
+            assert_eq!(worker.active, Some(outside));
+            worker.incoming = Some(image(worker.id, outside, MapPass::Full));
+            map.update(&mut worker, &mut renderer)?;
+            worker.incoming = Some(image(1, initial, MapPass::Full));
+            map.update(&mut worker, &mut renderer)?;
             assert!(map.ready());
-            map.rasters.clear(&mut renderer);
+            map.close(&mut worker, &mut renderer);
+            assert!(worker.active.is_none());
             map.open(eye);
-            map.rasters.requested(4, initial);
-            map.rasters
-                .accept(image(1, initial, MapPass::Full), initial, &mut renderer)?;
+            map.update(&mut worker, &mut renderer)?;
+            worker.incoming = Some(image(1, initial, MapPass::Full));
+            map.update(&mut worker, &mut renderer)?;
             assert!(!map.ready());
             assert!(map.rasters.overview.is_none());
+            worker.incoming = Some(image(worker.id, initial, MapPass::Full));
+            map.update(&mut worker, &mut renderer)?;
+            assert!(map.ready());
         }
         Ok(())
     }

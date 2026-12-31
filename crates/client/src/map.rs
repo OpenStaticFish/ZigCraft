@@ -3,6 +3,7 @@
 mod grid;
 mod navigation;
 mod raster;
+pub use raster::MapSource;
 
 use crate::bindings::{Action, Bindings};
 use anyhow::Result;
@@ -46,6 +47,7 @@ pub struct Map {
     suppressed: Vec<ButtonId>,
     suppress_pan_stick: bool,
     drag: Option<Vec2>,
+    drag_idle: f32,
     pointer: Option<Vec2>,
     rasters: raster::Rasters,
 }
@@ -62,6 +64,7 @@ impl Default for Map {
             suppressed: Vec::new(),
             suppress_pan_stick: false,
             drag: None,
+            drag_idle: 0.,
             pointer: None,
             rasters: raster::Rasters::default(),
         }
@@ -77,9 +80,9 @@ impl Map {
         self.pointer = None;
         self.rasters = raster::Rasters::default();
     }
-    pub fn close<B: Backend>(&mut self, world: &mut World, renderer: &mut Renderer<B>) {
+    pub fn close<B: Backend>(&mut self, world: &mut impl MapSource, renderer: &mut Renderer<B>) {
         self.interrupt();
-        world.cancel_map();
+        world.cancel();
         self.rasters.clear(renderer);
     }
     pub fn view(&self) -> MapView {

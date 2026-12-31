@@ -128,12 +128,24 @@ impl Interface {
         self.wants_text = false;
     }
 
+    fn exit_map<B: Backend>(
+        &mut self,
+        play: &mut Play,
+        renderer: &mut Renderer<B>,
+        input: &mut InputFrame,
+    ) {
+        self.map.close(&mut play.world, renderer);
+        input.consume_held();
+        input.events.clear();
+    }
+
     /// Allow the window to close only after all edits and metadata are
     /// durable. Keep the session and the writer lock available for a retry.
     pub fn request_close<B: Backend>(
         &mut self,
         play: &mut Play,
         renderer: &mut Renderer<B>,
+        input: &mut InputFrame,
     ) -> bool {
         let Err(error) = play.prepare_close() else {
             return true;
@@ -141,7 +153,7 @@ impl Interface {
         tracing::error!("window close cancelled after save failure: {error:#}");
         play.game.release_input();
         if self.menu.screen == Screen::Map {
-            self.map.close(&mut play.world, renderer);
+            self.exit_map(play, renderer, input);
         }
         if self.menu.screen.in_world() {
             self.menu.screen = Screen::Paused;
@@ -272,7 +284,6 @@ impl Interface {
                     || pressed(Key::Pause)
                     || inventory
                 {
-                    self.map.close(&mut play.world, renderer);
                     self.menu.screen = if inventory || self.map_from_inventory {
                         self.bag = Backpack::default();
                         Screen::Inventory
@@ -338,7 +349,7 @@ impl Interface {
         if before != self.menu.screen || consume || captured != self.capture() {
             play.game.release_input();
             if before == Screen::Map {
-                platform.input.consume_held();
+                self.exit_map(play, renderer, &mut platform.input);
             }
             platform.input.events.clear();
             self.wants_text = false;
@@ -751,8 +762,26 @@ mod tests {
         assert!(play.world.set_block(1, 79, 1, BlockId::GLASS)?);
         // The writer must preserve a damaged destination for recovery.
         std::fs::write(&file, b"broken region")?;
-        assert!(!ui.request_close(&mut play, &mut renderer));
+        ui.menu.screen = Screen::Map;
+        ui.map.open(play.game.eye());
+        let mut input = InputFrame::default();
+        let pan = zc_platform::ButtonId::Key(100);
+        input.button(pan, true);
+        input.sample_controller(glam::Vec2::Y, glam::Vec2::ZERO, []);
+        assert!(!ui.request_close(&mut play, &mut renderer, &mut input));
         assert_eq!(ui.menu.screen, Screen::Paused);
+        ui.menu.screen = Screen::Playing;
+        assert!(ui.capture());
+        let movement = |f: &InputFrame| ui.menu.bindings.game_input(f, 1., 0.016).controls.movement;
+        input.begin();
+        input.sample_controller(glam::Vec2::Y, glam::Vec2::ZERO, []);
+        assert_eq!(movement(&input), glam::Vec2::ZERO);
+        input.button(pan, false);
+        input.sample_controller(glam::Vec2::ZERO, glam::Vec2::ZERO, []);
+        input.begin();
+        input.button(pan, true);
+        input.sample_controller(glam::Vec2::Y, glam::Vec2::ZERO, []);
+        assert_eq!(movement(&input), glam::Vec2::ONE);
         assert!(ui.warning.is_some());
         assert_eq!(std::fs::read(&file)?, b"broken region");
         assert!(play.world.chunk_state(center).unwrap().unsaved);
@@ -761,7 +790,7 @@ mod tests {
             "writer lock released early"
         );
         std::fs::rename(&file, file.with_extension("backup"))?;
-        assert!(ui.request_close(&mut play, &mut renderer));
+        assert!(ui.request_close(&mut play, &mut renderer, &mut input));
         drop(play);
         let reopened = Play::open(config, &settings, [[0; 3]; 256], None)?;
         assert_eq!(reopened.world.block(1, 79, 1), BlockId::GLASS);
