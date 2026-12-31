@@ -642,7 +642,11 @@ mod tests {
                 } else {
                     glam::Vec2::ZERO
                 },
-                glam::Vec2::ZERO,
+                if active {
+                    glam::Vec2::Y
+                } else {
+                    glam::Vec2::ZERO
+                },
                 [(RightTrigger, active), (LeftTrigger, active)],
             );
         };
@@ -682,6 +686,7 @@ mod tests {
                 sample(f, matches!(frame, 3..=5 | 7..=8));
                 let input = tick(&mut platform)?;
                 assert_eq!(input.controls.movement, glam::Vec2::ZERO);
+                assert_eq!(input.controls.look, glam::Vec2::ZERO);
                 assert!(input.commands.is_empty());
             }
             for button in [pan, ButtonId::Mouse(1), ButtonId::Mouse(3)] {
@@ -690,6 +695,7 @@ mod tests {
             sample(&mut platform.input, true);
             let fresh = tick(&mut platform)?;
             assert_eq!(fresh.controls.movement, glam::Vec2::X);
+            assert!(fresh.controls.look.y > 0.);
             assert!(matches!(
                 fresh.commands.as_slice(),
                 [zc_game::Command::Break, zc_game::Command::Place]

@@ -98,11 +98,11 @@ impl Rasters {
             self.detail.map(|v| v.0)
         };
         if let Some(old) = old
-            && coverage(view, camera) == 0.
-            && coverage(old, camera) > 0.
+            && view != camera
+            && coverage(view, camera) < coverage(old, camera)
         {
             // The worker won't redeliver a completed request. Keep its
-            // newest pass until the easing camera enters its footprint.
+            // newest pass until it covers at least as much of the camera.
             self.deferred = Some(image);
             return Ok(());
         }
@@ -220,6 +220,32 @@ mod tests {
             revision: 0,
             rgba: vec![255; (view.width * view.height * 4) as usize],
         }
+    }
+
+    #[test]
+    fn delayed_detail_keeps_the_larger_footprint_until_handoff() -> Result<()> {
+        let mut renderer = Renderer::new(Recorder::default());
+        let initial = Map::raster(Vec2::ZERO, 4.);
+        let destination = Map::raster(Vec2::new(1024., 0.), 4.);
+        let mut rasters = Rasters {
+            detail: Some((initial, MapPass::Full)),
+            ..Default::default()
+        };
+        rasters.requested(1, destination);
+        let first_overlap = Map::raster(Vec2::X, 4.);
+        rasters.poll(
+            Some(image(1, destination, MapPass::Full)),
+            first_overlap,
+            &mut renderer,
+        )?;
+        for x in [1., 256., 513., 1024.] {
+            let camera = Map::raster(Vec2::new(x, 0.), 4.);
+            rasters.poll(None, camera, &mut renderer)?;
+            let visible = coverage(rasters.detail.unwrap().0, camera);
+            assert!(visible >= 512. * 1024.);
+        }
+        assert_eq!(rasters.detail, Some((destination, MapPass::Full)));
+        Ok(())
     }
 
     #[test]

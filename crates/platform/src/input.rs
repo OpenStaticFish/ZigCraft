@@ -63,6 +63,7 @@ pub struct InputFrame {
     held: HashSet<ButtonId>,
     muted: HashSet<ButtonId>,
     mute_stick: bool,
+    mute_look: bool,
     resync_pad: bool,
     interrupted: bool,
 }
@@ -82,6 +83,7 @@ impl Default for InputFrame {
             held: HashSet::new(),
             muted: HashSet::new(),
             mute_stick: false,
+            mute_look: false,
             resync_pad: false,
             interrupted: false,
         }
@@ -123,7 +125,9 @@ impl InputFrame {
     pub fn consume_held(&mut self) {
         self.muted.extend(&self.held);
         self.mute_stick |= self.left_stick != Vec2::ZERO;
+        self.mute_look |= self.right_stick != Vec2::ZERO;
         self.left_stick = Vec2::ZERO;
+        self.right_stick = Vec2::ZERO;
     }
     pub fn pressed(&self, key: ButtonId) -> bool {
         self.presses().any(|b| b == key)
@@ -318,6 +322,10 @@ impl InputFrame {
             self.left_stick = Vec2::ZERO;
         }
         self.right_stick = deadzone(right);
+        self.mute_look = (self.resync_pad || self.mute_look) && self.right_stick != Vec2::ZERO;
+        if self.mute_look {
+            self.right_stick = Vec2::ZERO;
+        }
         for (pad, active) in buttons {
             let id = ButtonId::Pad(pad);
             if self.resync_pad && active {

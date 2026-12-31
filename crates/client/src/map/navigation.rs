@@ -29,6 +29,25 @@ impl Viewport {
 }
 
 impl Map {
+    fn suppress_navigation(&mut self, inputs: &InputFrame, bindings: &Bindings) {
+        use Action::*;
+        self.suppressed.clear();
+        self.suppressed.extend(
+            [
+                MoveLeft,
+                MoveRight,
+                MoveForward,
+                MoveBackward,
+                MapZoomIn,
+                MapZoomOut,
+            ]
+            .into_iter()
+            .flat_map(|action| bindings.buttons(action))
+            .filter(|key| inputs.held(*key)),
+        );
+        self.suppress_pan_stick = inputs.left_stick != Vec2::ZERO;
+    }
+
     pub fn interrupt(&mut self) {
         self.drag = None;
         self.velocity = Vec2::ZERO;
@@ -69,7 +88,8 @@ impl Map {
         let mut pointer = self.pointer.unwrap_or(inputs.pointer);
         self.pointer = Some(inputs.pointer);
         let mut direct = self.drag.is_some();
-        let mut recentered = false;
+        self.suppressed.retain(|key| inputs.held(*key));
+        self.suppress_pan_stick &= inputs.left_stick != Vec2::ZERO;
         let mut travel = Vec2::ZERO;
         let mut scrolled = false;
         for event in &inputs.events {
@@ -77,6 +97,7 @@ impl Map {
                 InputEvent::Scroll(lines) => {
                     scrolled = true;
                     if self.wheel(&viewport, pointer, lines.y) {
+                        self.suppress_navigation(inputs, bindings);
                         direct = true;
                         travel = Vec2::ZERO;
                     }
@@ -104,14 +125,18 @@ impl Map {
                 ..
             } = *event
             {
+                // Snapshotting held state also sees later presses in this
+                // poll. Their own edge re-arms only that physical control.
+                self.suppressed.retain(|key| *key != button);
                 if down && bindings.buttons(Action::MapCenter).any(|key| key == button) {
                     self.interrupt();
                     self.target_center = bounded(Vec2::new(eye.x, eye.z));
-                    recentered = true;
+                    self.suppress_navigation(inputs, bindings);
                     direct = false;
                     travel = Vec2::ZERO;
                 } else if button == ButtonId::Mouse(1) && down && viewport.contains(pointer) {
                     self.interrupt();
+                    self.suppress_navigation(inputs, bindings);
                     self.drag = Some(pointer);
                     direct = true;
                     travel = Vec2::ZERO;
@@ -120,11 +145,27 @@ impl Map {
                 }
             }
         }
-        if !scrolled {
-            direct |= self.wheel(&viewport, inputs.pointer, inputs.scroll.y);
+        if !scrolled && self.wheel(&viewport, inputs.pointer, inputs.scroll.y) {
+            direct = true;
+            self.suppress_navigation(inputs, bindings);
         }
-        let pan = bindings.movement(inputs).clamp_length_max(1.) * Vec2::new(1., -1.);
-        let held = |action| f32::from(u8::from(bindings.held(inputs, action)));
+        let held = |action| {
+            let active = bindings
+                .buttons(action)
+                .any(|key| inputs.held(key) && !self.suppressed.contains(&key));
+            f32::from(u8::from(active))
+        };
+        let stick = if self.suppress_pan_stick {
+            Vec2::ZERO
+        } else {
+            inputs.left_stick
+        };
+        let pan = (Vec2::new(
+            held(Action::MoveRight) - held(Action::MoveLeft),
+            held(Action::MoveForward) - held(Action::MoveBackward),
+        ) + stick)
+            .clamp_length_max(1.)
+            * Vec2::new(1., -1.);
         let rate = held(Action::MapZoomIn) - held(Action::MapZoomOut);
         let keyboard = pan.extend(rate);
         if keyboard == Vec3::ZERO {
@@ -137,7 +178,7 @@ impl Map {
                 self.velocity = (travel / dt.max(0.001)).clamp_length_max(900. * self.zoom);
             }
             return;
-        } else if !recentered && keyboard != Vec3::ZERO {
+        } else if keyboard != Vec3::ZERO {
             if self.keyboard == Vec3::ZERO || keyboard.dot(self.keyboard) <= 0. {
                 self.interrupt();
             }
@@ -171,6 +212,41 @@ impl Map {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recenter_requires_fresh_pan_zoom_or_stick_input_to_interrupt() {
+        let mut map = Map::default();
+        let mut f = InputFrame::default();
+        let eye = Vec3::new(-1024., 0., -256.);
+        let pan = ButtonId::Key(100);
+        let center = ButtonId::Key(32);
+        let tick = |m: &mut Map, f: &mut InputFrame| {
+            f.left_stick = Vec2::Y;
+            m.input(f, &Bindings::default(), eye, [1280, 720], 1. / 144.);
+            f.begin();
+        };
+        f.button(pan, true);
+        f.button(ButtonId::Key(61), true);
+        tick(&mut map, &mut f);
+        let zoom = map.zoom;
+        f.button(center, true);
+        for _ in 0..60 {
+            tick(&mut map, &mut f);
+        }
+        assert_eq!(map.center, Vec2::new(eye.x, eye.z));
+        assert_eq!(map.zoom, zoom);
+        map.open(Vec3::ZERO);
+        f.button(center, false);
+        f.button(center, true);
+        tick(&mut map, &mut f);
+        let partial = map.center;
+        f.button(pan, false);
+        f.button(pan, true);
+        tick(&mut map, &mut f);
+        assert!(map.center.x > partial.x);
+        assert_eq!(map.center.y, partial.y);
+        assert_eq!(map.zoom, zoom);
+    }
 
     #[test]
     fn later_wheel_or_recenter_wins_across_poll_boundaries() {

@@ -43,6 +43,8 @@ pub struct Map {
     target_zoom: f32,
     velocity: Vec2,
     keyboard: Vec3,
+    suppressed: Vec<ButtonId>,
+    suppress_pan_stick: bool,
     drag: Option<Vec2>,
     pointer: Option<Vec2>,
     rasters: raster::Rasters,
@@ -57,6 +59,8 @@ impl Default for Map {
             target_zoom: 4.,
             velocity: Vec2::ZERO,
             keyboard: Vec3::ZERO,
+            suppressed: Vec::new(),
+            suppress_pan_stick: false,
             drag: None,
             pointer: None,
             rasters: raster::Rasters::default(),
@@ -68,6 +72,8 @@ impl Map {
     pub fn open(&mut self, eye: Vec3) {
         self.center = bounded(Vec2::new(eye.x, eye.z));
         self.interrupt();
+        self.suppressed.clear();
+        self.suppress_pan_stick = false;
         self.pointer = None;
         self.rasters = raster::Rasters::default();
     }
