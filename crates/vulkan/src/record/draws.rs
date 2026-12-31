@@ -72,7 +72,7 @@ impl Recording<'_> {
         let instances = B(self.uniforms.instances);
         let globals = B(match program {
             Program::Hand => self.uniforms.hand,
-            Program::Reflection if !reference => self.uniforms.reflection,
+            Program::Reflection => self.uniforms.reflection,
             _ => self.uniforms.scene,
         });
         let normal = self.tex(TextureId::NORMAL, atlas);

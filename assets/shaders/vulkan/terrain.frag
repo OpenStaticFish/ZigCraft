@@ -40,6 +40,8 @@ layout(set = 0, binding = 0) uniform GlobalUniforms {
     vec4 sky_color;
     vec4 sky_ray_offset;
     vec4 horizon_color;
+    vec4 water_bottom;
+    vec4 water_top;
 } global;
 #include "edge_fog.glsl"
 #include "water_optics.glsl"
@@ -610,12 +612,9 @@ void main() {
         color = edgeFog(color, vFragPosWorld, fogFactor, skyRay, skyPixel);
     }
 
-    // When both the near-plane point and this hit are underwater there is
-    // no intervening surface fragment. Let water.frag handle crossing rays.
-    float eye_height = global.cam_pos.w;
-    if (eye_height < 1.0 && vFragPosWorld.y + eye_height < 0.0 &&
-        vFragPosWorld.y * global.reserved0.x + eye_height * vViewDepth < 0.0) {
-        float transmission = waterTransmission(viewDistance);
+    float immersion = bedAbsorptionWeight(vFragPosWorld, vViewDepth, global.reserved0.x, false);
+    if (immersion > 0.0) {
+        float transmission = waterTransmission(viewDistance * immersion);
         float light_level = clamp(global.lighting.x + vSkyLight * global.params.w * 0.25, 0.1, 1.0);
         color = mix(waterTint(transmission) * light_level, color, transmission);
     }

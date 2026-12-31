@@ -21,7 +21,6 @@ pub type Matrix = [[f32; 4]; 4];
 pub struct Globals {
     pub view_proj: Matrix,
     pub view_proj_prev: Matrix,
-    /// World XYZ and eye height above the local water surface (1 if dry).
     pub cam_pos: [f32; 4],
     pub sun_dir: [f32; 4],
     pub sun_color: [f32; 4],
@@ -44,6 +43,9 @@ pub struct Globals {
     pub sky_ray_offset: [f32; 4],
     /// Sky background at the horizon, independent of local haze.
     pub horizon_color: [f32; 4],
+    /// Camera-relative bounds of the four near-plane water columns.
+    pub water_bottom: [f32; 4],
+    pub water_top: [f32; 4],
 }
 
 #[repr(C, align(16))]
@@ -83,7 +85,9 @@ const _: () = {
     assert!(offset_of!(Vertex, uv) == 20);
     assert!(offset_of!(Vertex, packed_meta) == 24);
     assert!(offset_of!(Vertex, blocklight) == 28);
-    assert!(size_of::<Globals>() == 400);
+    assert!(size_of::<Globals>() == 432);
+    assert!(offset_of!(Globals, water_bottom) == 400);
+    assert!(offset_of!(Globals, water_top) == 416);
     assert!(offset_of!(Globals, horizon_color) == 384);
     assert!(offset_of!(Globals, sky_ray_offset) == 368);
     assert!(offset_of!(Globals, sky_color) == 352);

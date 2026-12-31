@@ -384,8 +384,9 @@ pub struct Light {
 #[derive(Debug, Default, Clone)]
 pub struct Frame {
     pub camera: Camera,
-    /// Surface Y of the local water column at or just below the camera.
-    pub camera_waterline: Option<f32>,
+    /// World-space water Y intervals around the nearest XZ grid corner.
+    /// Order: (-X,-Z), (+X,-Z), (-X,+Z), (+X,+Z); empty intervals are dry.
+    pub camera_water: [[f32; 2]; 4],
     pub sky: Sky,
     pub settings: Settings,
     pub draws: Vec<Draw>,

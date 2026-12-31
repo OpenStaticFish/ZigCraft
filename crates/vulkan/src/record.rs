@@ -107,13 +107,17 @@ pub(super) fn record(
     let gpu = slot.gpu.clone();
     let scene = commands.scene;
     let mut reflected = scene;
-    reflected.cam_pos[3] = 1.; // The mirrored camera isn't in the player's water column.
-    reflected.view_proj = commands.reflection;
-    reflected.view_proj_prev = commands.reflection;
-    reflected.sky_ray_offset = [0., 0., 0., -1.];
-    reflected.pbr_params[3] = 0.;
+    // Neither reflection path is immersed in the player's local water.
+    // Reference keeps the original unmirrored projection.
+    reflected.water_top = reflected.water_bottom;
+    if commands.frame.settings.projection_mode == ProjectionMode::Standard {
+        reflected.view_proj = commands.reflection;
+        reflected.view_proj_prev = commands.reflection;
+        reflected.sky_ray_offset = [0., 0., 0., -1.];
+        reflected.pbr_params[3] = 0.;
+    }
     let mut hand = scene;
-    hand.cam_pos[3] = 1.;
+    hand.water_top = hand.water_bottom;
     hand.view_proj = Mat4::perspective_rh(
         commands.frame.camera.fov_y,
         commands.render_extent[0] as f32 / commands.render_extent[1] as f32,

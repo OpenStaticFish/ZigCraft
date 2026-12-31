@@ -9,26 +9,39 @@ use std::collections::{BTreeMap, HashMap};
 use zc_environment::clouds::{CloudField, CloudSettings};
 use zc_meshing::{Mesh, Vertex};
 use zc_renderer::{Backend, Camera, Draw, Frame, Layer, Light, MeshId, RenderError, Renderer, Sky};
-use zc_voxel::{BlockId, BlockPos, ChunkPos, Face};
+use zc_voxel::{BlockId, BlockPos, CHUNK_SIZE_Y, ChunkPos, Face};
 use zc_world::{LpvGrid, World};
 
-// Include the cell below an eye in air: the near plane can already cut the
-// surface. Use resident water, not sea level (caves, edits and raised pools).
-fn camera_waterline(eye: Vec3, block: impl Fn(BlockPos) -> Option<BlockId>) -> Option<f32> {
-    let mut pos = BlockPos::from_point(eye);
-    if block(pos)? == BlockId::AIR {
-        pos = pos.neighbor(Face::Bottom);
-    }
-    let mut top = None;
-    while pos.local().is_some() {
-        match block(pos)? {
-            BlockId::WATER => top = Some((pos.y + 1) as f32),
-            plant if plant.is_aquatic_plant() => (),
-            _ => break,
+// Sample the half-block neighbourhood of the eye. Even when the eye is
+// dry, the 3 cm near plane can enter a pool across a voxel edge or corner.
+fn camera_water(eye: Vec3, block: impl Fn(BlockPos) -> Option<BlockId>) -> [[f32; 2]; 4] {
+    let start = BlockPos::from_point(eye - Vec3::splat(0.5));
+    std::array::from_fn(|i| {
+        let mut pos = start;
+        if i & 1 != 0 {
+            pos = pos.neighbor(Face::East);
         }
-        pos = pos.neighbor(Face::Top);
-    }
-    top
+        if i & 2 != 0 {
+            pos = pos.neighbor(Face::South);
+        }
+        let mut bottom = None;
+        let mut top = None;
+        // Follow plants up to actual water; dry plants alone do not count.
+        for y in start.y.max(0)..CHUNK_SIZE_Y as i32 {
+            if bottom.is_none() && y > start.y.saturating_add(1) {
+                break;
+            }
+            pos.y = y;
+            match block(pos) {
+                Some(BlockId::WATER) => top = Some(y as f32 + 1.),
+                Some(plant) if plant.is_aquatic_plant() => (),
+                _ if bottom.is_some() => break,
+                _ => continue,
+            }
+            bottom.get_or_insert(y as f32);
+        }
+        bottom.zip(top).map_or([0.; 2], |(lo, hi)| [lo, hi])
+    })
 }
 
 #[derive(Default)]
@@ -289,7 +302,7 @@ impl Scene {
         let snapshot = game.environment.snapshot();
         let sky = snapshot.sky;
         let mut frame = Frame {
-            camera_waterline: camera_waterline(eye, |p| play.world.resident_block(p)),
+            camera_water: camera_water(eye, |p| play.world.resident_block(p)),
             camera: Camera {
                 position: eye,
                 forward: game.player.forward(),
@@ -418,21 +431,20 @@ mod tests {
     const CENTER: ChunkPos = ChunkPos::new(0, 0);
 
     #[test]
-    fn camera_waterline_follows_the_local_pool_through_plants() {
+    fn camera_water_tracks_adjacent_pool_through_plants_at_negative_coordinates() {
         let sample = |pos: BlockPos| {
-            assert_eq!((pos.x, pos.z), (-1, -17));
-            Some(match pos.y {
-                89 => BlockId::KELP,
-                90..=92 => BlockId::WATER,
+            Some(match (pos.x, pos.y, pos.z) {
+                (-1, 89, -17) => BlockId::KELP,
+                (-1, 90..=92, -17) => BlockId::WATER,
+                (0, 89, -17) => BlockId::SEAGRASS,
                 _ => BlockId::AIR,
             })
         };
-        let level = |y| camera_waterline(Vec3::new(-0.2, y, -16.8), sample);
-        assert_eq!(level(88.9), None);
-        assert_eq!(level(89.1), Some(93.));
-        assert_eq!(level(93.01), Some(93.));
-        assert_eq!(level(94.), None);
-        assert_eq!(camera_waterline(Vec3::ZERO, |_| None), None);
+        let levels = |y| camera_water(Vec3::new(0.01, y, -15.99), sample);
+        assert_eq!(levels(89.1), [[89., 93.], [0.; 2], [0.; 2], [0.; 2]]);
+        assert_eq!(levels(93.01), [[92., 93.], [0.; 2], [0.; 2], [0.; 2]]);
+        assert_eq!(levels(94.), [[0.; 2]; 4]);
+        assert_eq!(camera_water(Vec3::ZERO, |_| None), [[0.; 2]; 4]);
     }
 
     fn check_clearance(pose: Vec4) {

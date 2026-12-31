@@ -864,7 +864,7 @@ fn water_depth_tracks_the_scaled_pixel_and_stops_at_the_exit_surface() -> Result
     // before the eye enters water. The bed must not flash back to dry black.
     f.camera.forward = Vec3::NEG_Y;
     f.camera.near = 0.03;
-    f.camera_waterline = Some(-2.);
+    f.camera_water = [[-7., -2.]; 4];
     f.draws[1].model = Mat4::from_translation(Vec3::NEG_Y * 7.);
     f.camera.position.y = -1.99;
     let clipped = center(&mut r, &f)?;
@@ -874,6 +874,86 @@ fn water_depth_tracks_the_scaled_pixel_and_stops_at_the_exit_surface() -> Result
     let dry = center(&mut r, &f)?;
     assert!(submerged[2] > dry[2] + 20);
     assert!(clipped[2].abs_diff(submerged[2]) < 3);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn water_hands_a_lit_bed_to_terrain_at_the_near_plane() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.reflections = false;
+    f.camera.forward = Vec3::NEG_Y;
+    f.camera.up = Vec3::NEG_Z;
+    f.camera.near = 0.03;
+    f.camera_water = [[-1., 0.]; 4];
+    let mut plane = quad();
+    for v in &mut plane {
+        let [x, y, _] = v.pos;
+        v.pos = [x * 4., 0., -y * 4.];
+        v.normal = 0x7fff0000;
+    }
+    let mesh = r.upload_mesh(&plane)?;
+    let mut bed = Draw::new(mesh, Vec3::NEG_Y, Layer::Opaque);
+    bed.tint = Vec3::new(1., 0.6, 0.25);
+    f.draws = vec![Draw::new(mesh, Vec3::ZERO, Layer::Water), bed];
+    for prepass in [true, false] {
+        f.settings.geometry_prepass = prepass;
+        f.camera.position.y = 0.031;
+        let visible = center(&mut r, &f)?;
+        f.camera.position.y = 0.029;
+        let clipped = center(&mut r, &f)?;
+        assert!(clipped[0] > 80, "unlit bed: {clipped:?}");
+        for i in 0..3 {
+            assert!(
+                visible[i].abs_diff(clipped[i]) <= 3,
+                "{visible:?} -> {clipped:?}"
+            );
+        }
+    }
+    // Dry eye on either side of a pool edge. Only rays whose near point
+    // crosses into water should be immersed when the water quad is clipped.
+    for (x, wet_column, wet_pixel, dry_pixel) in [(-0.005, 1, 240, 80), (0.005, 0, 80, 240)] {
+        f.camera.position = Vec3::new(x, 0.01, 0.5);
+        f.camera_water = [[0.; 2]; 4];
+        let dry = capture(&mut r, &f)?;
+        f.camera_water[wet_column] = [-1., 0.];
+        let edge = capture(&mut r, &f)?;
+        assert_eq!(pixel(&edge, dry_pixel, 90), pixel(&dry, dry_pixel, 90));
+        assert_ne!(pixel(&edge, wet_pixel, 90), pixel(&dry, wet_pixel, 90));
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn water_reference_reflection_stays_dry_when_the_camera_enters_a_pool() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.projection_mode = ProjectionMode::Reference;
+    f.settings.water_level = 0.;
+    f.settings.reflection_scissor = false;
+    let mut surface = quad();
+    for v in &mut surface {
+        v.normal = 0x7fff0000;
+    }
+    // An opaque patch below center reflects into the clear upper half.
+    let mut patch = Draw::new(
+        r.upload_mesh(&quad())?,
+        Vec3::new(0., -1., -3.),
+        Layer::Opaque,
+    );
+    patch.tint = Vec3::new(12., 0., 0.);
+    f.draws = vec![
+        Draw::new(r.upload_mesh(&surface)?, Vec3::NEG_Z * 2., Layer::Water),
+        patch,
+    ];
+    let reflected = capture(&mut r, &f)?;
+    f.camera_water = [[-1., 0.1]; 4];
+    let immersed = capture(&mut r, &f)?;
+    f.settings.reflections = false;
+    let off = capture(&mut r, &f)?;
+    let sample = |image| pixel(image, 160, 65);
+    assert_ne!(sample(&reflected), sample(&off));
+    assert_eq!(sample(&reflected), sample(&immersed));
     Ok(())
 }
 

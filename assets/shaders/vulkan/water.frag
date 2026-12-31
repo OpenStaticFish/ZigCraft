@@ -34,6 +34,9 @@ layout(set = 0, binding = 0) uniform GlobalUniforms {
     vec4 lpv_origin;
     vec4 sky_color;
     vec4 sky_ray_offset;
+    vec4 horizon_color;
+    vec4 water_bottom;
+    vec4 water_top;
 } global;
 #include "stream_edge.glsl"
 
@@ -195,7 +198,11 @@ void main() {
     // Straight-alpha blending transmits the existing terrain and sky.
     float alpha = min(0.97, 1.0 - 0.82 * transmission * (1.0 - 0.35 * fresnel));
     alpha = mix(alpha, 0.78, foam);
-    if (exiting) alpha *= smoothstep(0.0, 0.45, eye_distance);
+    if (exiting) {
+        alpha *= smoothstep(0.0, 0.45, eye_distance);
+    } else if (vNormal.y > 0.9 && -vViewDepth < 2.0 * global.water_projection.x) {
+        alpha *= 1.0 - bedAbsorptionWeight(vFragPosWorld, -vViewDepth, global.water_projection.x, true);
+    }
     // The destination already contains sky, faded terrain and rear clouds.
     if (global.params.z > 0.5) alpha *= 1.0 - streamEdge(vFragPosWorld.xz, global.fog_color.w);
 

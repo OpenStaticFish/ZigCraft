@@ -39,11 +39,17 @@ the interval to distance along the ray. A clear pixel means open water.
 The reference path, disabled prepass and invalid hits use a moderate tint
 without foam. Only a short hit on the water side of a bank gets broken foam.
 
-Underwater, the path ends at the exit surface. When the near plane and
-opaque hit are both submerged there is no surface fragment between them.
-The opaque pass uses the same absorption curve for that segment. The
-waterline comes from the resident column at the eye, including aquatic
-plants; this is a local approximation, not tracing through multiple pools.
+Underwater, the path ends at the exit surface. On entry, the surface
+fades out as it moves from twice the near distance to the clipping plane.
+The bed takes over absorption with the same weight, so the opaque pass
+already supplies the full submerged color when the surface clips.
+
+For each ray, the near point selects one of four resident water columns
+around the nearest grid corner. This covers a dry eye looking across a
+pool edge. The intervals include aquatic plants connected to water, and
+are empty for reflections and the hand. This local approximation covers
+the normal 0.03-block near plane; it does not trace multiple pools along
+a ray. The two bounds add 32 bytes to the scene uniform.
 
 ## Cost
 
@@ -54,8 +60,8 @@ allocation, unchanged in each pair.
 
 | Settings | Whole frame | Water pass | Local MiB |
 | --- | ---: | ---: | ---: |
-| Default, distance 15, 4× MSAA | 9.941 → 9.989 | 0.776 → 0.785 | 368.04 |
-| Low, distance 6, 1× | 3.290 → 3.319 | 0.654 → 0.659 | 117.42 |
+| Default, distance 15, 4× MSAA | 9.941 → 10.022 | 0.776 → 0.786 | 368.04 |
+| Low, distance 6, 1× | 3.290 → 3.327 | 0.654 → 0.660 | 117.42 |
 
 For timing, keep just the first step, remove `capture`, set pitch to −48°
 and append 304 copies of `{"live": true}`. Run as above at 1920×1080
