@@ -1,0 +1,23 @@
+[
+  { "screen": "playing", "capture": "play" },
+  { "key": 109 },
+  { "screen": "map", "pointer": [640, 360], "map_ready": true, "capture": "open" },
+  { "wheel": 6 },
+  { "map_ready": true, "capture": "local" },
+  { "wheel": -12 },
+  { "map_ready": true, "capture": "regional" },
+  { "mouse_down": 1 },
+  { "pointer": [600, 366] },
+  { "pointer": [540, 380] },
+  { "pointer": [440, 400] },
+  { "pointer": [320, 420] },
+  { "pointer": [200, 440], "capture": "drag" },
+  { "pointer": [120, 452], "mouse_up": 1 },
+  { "down": 100 },
+  { "wait": 18, "up": 100 },
+  { "map_ready": true, "capture": "away" },
+  { "key": 32 },
+  { "map_ready": true, "capture": "center" },
+  { "key": 27 },
+  { "screen": "playing", "capture": "return" }
+]

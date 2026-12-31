@@ -2,7 +2,7 @@
 //! interfere with other tests or open a physical audio output.
 use glam::Vec3;
 use sdl3::hint::{Hint, set_with_priority};
-use zc_platform::audio::Audio;
+use zc_platform::audio::{Audio, Cue, Material};
 
 #[test]
 fn missing_device_falls_back_and_dummy_output_can_reopen() -> anyhow::Result<()> {
@@ -21,7 +21,7 @@ fn missing_device_falls_back_and_dummy_output_can_reopen() -> anyhow::Result<()>
         ));
         let mut audio = Audio::new(&sdl, requested);
         assert_eq!(audio.enabled(), enabled, "driver {driver}");
-        audio.impact(Vec3::ZERO, 1.);
+        audio.cue(Cue::Place(Material::Wood, Vec3::ZERO));
         assert_eq!(audio.mixer.active(), usize::from(enabled));
         audio.update();
         assert_eq!(audio.enabled(), enabled);

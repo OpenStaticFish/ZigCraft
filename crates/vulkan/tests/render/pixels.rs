@@ -892,6 +892,82 @@ fn ssao_tracks_world_normals_while_turning_the_camera() -> Result<()> {
 
 #[test]
 #[ignore = "requires Vulkan and validation layers"]
+fn sky_sun_subtends_six_degrees_across_the_view() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.sky = true;
+    f.sky.sky_color = Vec3::ZERO;
+    f.sky.horizon_color = Vec3::ZERO;
+    f.camera.forward = Vec3::new(0., 0.5, -1.).normalize();
+    let up = Vec3::X.cross(f.camera.forward);
+    for fov in [30_f32, 70., 110.] {
+        f.camera.fov_y = fov.to_radians();
+        let slope = (f.camera.fov_y * 0.5).tan() / 90.;
+        let ray = |x: f32, y: f32| (f.camera.forward + (Vec3::X * x + up * y) * slope).normalize();
+        for offset in [0., 122.] {
+            f.sky.sun_dir = ray(offset, 0.);
+            let view = capture(&mut r, &f)?;
+            // Test angular distance, not a fixed screen radius. Near the
+            // edge of a wide lens the projected contour is not a circle.
+            for y in 0..180 {
+                for x in 0..320 {
+                    let dir = ray(x as f32 - 159.5, 89.5 - y as f32);
+                    let error = dir.angle_between(f.sky.sun_dir) - 3_f32.to_radians();
+                    let fringe = slope * dir.dot(f.camera.forward);
+                    if error.abs() > fringe {
+                        assert_eq!(
+                            pixel(&view, x, y)[0] > 195,
+                            error < 0.,
+                            "{fov}° offset {offset}, ({x}, {y})"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn sky_sun_keeps_a_hot_core_and_warm_limb_through_bloom_and_flight() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.sky = true;
+    f.camera.fov_y = 30_f32.to_radians();
+    f.camera.forward = Vec3::new(0., 0.9, -0.4).normalize();
+    f.sky.sun_dir = f.camera.forward;
+    f.sky.sky_color = Vec3::new(0.03, 0.23, 0.79);
+    f.settings.bloom_intensity = 0.5;
+    for (bloom, exposure) in [(false, 1.), (true, 1.), (true, 1.35)] {
+        f.settings.bloom = bloom;
+        f.settings.exposure = exposure;
+        let view = capture(&mut r, &f)?;
+        let core = pixel(&view, 160, 90);
+        // At this FOV the projected radius is 17.6 pixels.
+        for x in [144, 175] {
+            let limb = pixel(&view, x, 90);
+            assert!(
+                core[1].saturating_sub(limb[1]) > 10,
+                "{bloom}: {core:?} vs {limb:?}"
+            );
+            assert!(limb[0] > limb[2], "{bloom}: {limb:?}");
+            assert!(limb[0].saturating_sub(pixel(&view, 181, 90)[0]) > 15);
+        }
+    }
+    f.settings.bloom = false;
+    f.settings.exposure = 1.;
+    f.camera.position = Vec3::new(-12000., 800., 33000.);
+    let flight = capture(&mut r, &f)?;
+    f.camera.position += Vec3::new(1200., 5000., -700.);
+    assert_eq!(changed_pixels(&flight, &capture(&mut r, &f)?), 0);
+    f.sky.overcast = 1.;
+    let overcast = capture(&mut r, &f)?;
+    f.sky.sun_intensity = 0.;
+    assert_eq!(changed_pixels(&overcast, &capture(&mut r, &f)?), 0);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
 fn sky_low_discs_cross_faded_ridges_but_not_near_terrain() -> Result<()> {
     let (mut r, mut f) = fixture()?;
     f.settings.sky = true;
@@ -984,7 +1060,7 @@ fn sky_matches_elevated_terrain_and_water_at_the_stream_edge() -> Result<()> {
         }
     }
     // Exercise all four geometry jitters before and after history blending. Sample the
-    // steep low-sun scattering gradient just outside the solar disc.
+    // steep low-sun scattering gradient and the sphere's silhouette.
     f.settings.geometry_prepass = true;
     f.settings.taa = true;
     f.settings.resolution_scale = 0.5;
@@ -1004,9 +1080,12 @@ fn sky_matches_elevated_terrain_and_water_at_the_stream_edge() -> Result<()> {
             for (phase, background) in sky.iter().enumerate() {
                 f.reset_history = phase == 0;
                 let faded = capture(&mut r, &f)?;
-                for y in 78..90 {
-                    let reference = pixel(background, 160, y);
-                    let edge = pixel(&faded, 160, y);
+                for (x, y) in (78..90)
+                    .map(|y| (160, y))
+                    .chain((170..190).map(|x| (x, 82)))
+                {
+                    let reference = pixel(background, x, y);
+                    let edge = pixel(&faded, x, y);
                     for i in 0..3 {
                         assert!(
                             edge[i].abs_diff(reference[i]) <= 2,
