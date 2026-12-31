@@ -399,8 +399,29 @@ fn settings(
         body(ui, ("settings", tab), |ui| {
             for (index, row) in rows.iter().enumerate() {
                 ui.push_id(index, |ui| {
-                    let (rect, _) = ui
-                        .allocate_exact_size(vec2(ui.available_width(), 61.), egui::Sense::hover());
+                    let width = ui.available_width();
+                    // Reserve the controls and left inset before laying out text.
+                    // Both the active value and the range can wrap independently.
+                    let copy_width = (width - 260. - 12.).max(1.);
+                    let title = ui.painter().layout(
+                        row.active.as_ref().map_or_else(
+                            || row.title.clone(),
+                            |v| format!("{}   ·   Active: {v}", row.title),
+                        ),
+                        FontId::proportional(BODY),
+                        TEXT,
+                        copy_width,
+                    );
+                    let detail = ui.painter().layout(
+                        row.detail.clone(),
+                        FontId::proportional(DETAIL),
+                        MUTED,
+                        copy_width,
+                    );
+                    let detail_y = 8. + (title.size().y + 4.).max(25.);
+                    let height = (detail_y + detail.size().y + 8.).max(61.);
+                    let (rect, _) =
+                        ui.allocate_exact_size(vec2(width, height), egui::Sense::hover());
                     let painter = ui.painter_at(rect);
                     if row.active.is_some() {
                         painter.rect_filled(rect, 4, SELECT);
@@ -412,26 +433,8 @@ fn settings(
                     } else if index % 2 == 0 {
                         painter.rect_filled(rect, 4, Color::from_rgb(29, 42, 51));
                     }
-                    let mut copy = rect;
-                    copy.max.x -= 260.;
-                    let copy = ui.painter_at(copy);
-                    copy.text(
-                        rect.min + vec2(12., 8.),
-                        Align2::LEFT_TOP,
-                        row.active.as_ref().map_or_else(
-                            || row.title.clone(),
-                            |v| format!("{}   ·   Active: {v}", row.title),
-                        ),
-                        FontId::proportional(16.),
-                        TEXT,
-                    );
-                    copy.text(
-                        rect.min + vec2(12., 33.),
-                        Align2::LEFT_TOP,
-                        &row.detail,
-                        FontId::proportional(DETAIL),
-                        MUTED,
-                    );
+                    painter.galley(rect.min + vec2(12., 8.), title, TEXT);
+                    painter.galley(rect.min + vec2(12., detail_y), detail, MUTED);
                     let right = rect.right_center() - vec2(26., 0.);
                     let value = Rect::from_center_size(right - vec2(103., 0.), vec2(149., 38.));
                     if row.toggle {
@@ -932,6 +935,49 @@ mod tests {
         assert!(output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::LineSegment {stroke, ..} if *stroke == Stroke::new(3_f32, WARN))));
         assert!(output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "Error: Enter a world name")));
         assert!(output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::LineSegment {points, ..} if points[0].x < points[1].x && points[0].y > points[1].y)));
+    }
+
+    #[test]
+    fn compact_settings_wrap_active_values_and_ranges_clear_of_controls() {
+        let ctx = Context::default();
+        let page = Page::Settings {
+            tab: 2,
+            dirty: true,
+            rows: vec![zc_rmlui::Setting {
+                title: "Requested world render distance".into(),
+                detail: "Requested radius, limited by world and mesh memory   ·   1+".into(),
+                value: "16 chunks".into(),
+                active: Some("2147483647 chunks".into()),
+                toggle: false,
+            }],
+        };
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(760., 490.))),
+            ..Default::default()
+        };
+        let output = ctx.run(input, |ctx| draw(ctx, &page, &mut Vec::new()));
+        let bounds = |suffix: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|s| {
+                    let egui::Shape::Text(t) = &s.shape else {
+                        return None;
+                    };
+                    if !t.galley.text().ends_with(suffix) {
+                        return None;
+                    }
+                    let rect = Rect::from_min_size(t.pos, t.galley.size());
+                    assert!(s.clip_rect.contains_rect(rect), "clipped {suffix}");
+                    Some(rect)
+                })
+                .unwrap()
+        };
+        let active = bounds("2147483647 chunks");
+        let range = bounds("1+");
+        let minus = bounds("−");
+        assert!(active.bottom() < range.top());
+        assert!(active.right().max(range.right()) < minus.left());
     }
 
     #[test]

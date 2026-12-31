@@ -76,17 +76,23 @@ fn now() -> std::time::Duration {
         .unwrap_or_default()
 }
 
+// Legacy saves use Unix seconds. Keep subsecond precision for current
+// saves without changing the original metadata on disk.
+fn played_millis(timestamp: i64) -> u64 {
+    let timestamp = timestamp.max(0) as u64;
+    if timestamp > 100_000_000_000 {
+        timestamp
+    } else {
+        timestamp * 1000
+    }
+}
+
 fn played(timestamp: i64) -> String {
-    if timestamp <= 0 {
+    let millis = played_millis(timestamp);
+    if millis == 0 {
         return "Unknown".into();
     }
-    let timestamp = timestamp as u64;
-    let secs = if timestamp > 100_000_000_000 {
-        timestamp / 1000
-    } else {
-        timestamp
-    };
-    let age = now().as_secs().saturating_sub(secs);
+    let age = now().as_secs().saturating_sub(millis / 1000);
     match age {
         ..60 => "Just now".into(),
         60..3600 => format!("{} min ago", age / 60),
@@ -160,6 +166,8 @@ impl Menu {
         self.worlds.clear();
         self.selected = None;
         self.worlds = self.catalog.scan()?;
+        self.worlds
+            .sort_by_key(|entry| std::cmp::Reverse(played_millis(entry.level.last_played)));
         self.selected = self
             .worlds
             .iter()
@@ -443,7 +451,7 @@ impl Menu {
                 } else {
                     let entry = self.catalog.create(
                         name,
-                        zc_worldgen::parse_seed(&self.form.seed),
+                        zc_worldgen::parse_seed(self.form.seed.trim()),
                         self.form.generator,
                     )?;
                     // A new world supersedes any older library selection.
@@ -519,6 +527,57 @@ mod tests {
         m.act(ClearWorlds, &s)?;
         m.act(Confirm, &s)?;
         assert!(damaged.is_dir() && !keep.dir.is_dir());
+        Ok(())
+    }
+
+    #[test]
+    fn mixed_timestamp_units_select_the_most_recent_save_without_rewriting_it() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut m = menu(dir.path());
+        for (name, timestamp) in [("Older", 1_700_000_000_999_i64), ("Latest", 1_700_000_001)] {
+            let save = m.catalog.root().join(name);
+            std::fs::create_dir_all(&save)?;
+            std::fs::write(
+                save.join("level.dat"),
+                serde_json::to_vec(&serde_json::json!({
+                    "name": name, "seed": 42, "generator_name": "Flat World", "last_played": timestamp
+                }))?,
+            )?;
+        }
+        m.library()?;
+        assert_eq!(m.selection()?.level.name, "Latest");
+        let Some(Page::Library {
+            worlds,
+            selected: Some(0),
+            ..
+        }) = m.page()?
+        else {
+            panic!()
+        };
+        assert_eq!(worlds[0].name, "Latest");
+        assert!(worlds[0].summary(true).starts_with("Last played"));
+        assert_eq!(
+            zc_world_store::Level::read(&m.selection()?.dir)?.last_played,
+            1_700_000_001
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn pasted_decimal_seed_keeps_its_numeric_identity() -> Result<()> {
+        use Action::*;
+        let dir = tempfile::tempdir()?;
+        let mut m = menu(dir.path());
+        let s = crate::Settings::default();
+        for action in [
+            Play,
+            NewWorld,
+            Seed("\u{2003}4242\u{a0}".into()),
+            QuickCreate,
+        ] {
+            m.act(action, &s)?;
+        }
+        assert_eq!(m.catalog.scan()?[0].level.seed, 4242);
         Ok(())
     }
 
