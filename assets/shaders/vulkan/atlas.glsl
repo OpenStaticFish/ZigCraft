@@ -18,23 +18,28 @@ vec4 atlasPoint(sampler2D image, AtlasUV uv) {
     return texelFetch(image, clamp(ivec2(uv.tile) * tileSize + local, ivec2(0), size - 1), 0);
 }
 
-vec4 atlasSample(sampler2D image, AtlasUV uv, bool mipmaps) {
+vec4 atlasSample(sampler2D image, AtlasUV uv, float tapLimit) {
     float tileSize = float(textureSize(image, 0).x) / 16.0;
     float span = max(length(uv.dx), length(uv.dy));
     float footprint = span * tileSize;
-    if (!mipmaps || footprint <= 1.0 || textureQueryLevels(image) == 1)
+    if (tapLimit < 1.0 || footprint <= 1.0 || textureQueryLevels(image) == 1)
         return atlasPoint(image, uv);
 
-    // Leave room for both the anisotropic taps and the bilinear footprint
-    // of the coarser trilinear level. Hardware clamps only at image edges.
-    vec2 edge = min(uv.local, 1.0 - uv.local);
-    if (min(edge.x, edge.y) > 2.0 * span)
-        return textureGrad(image, (uv.tile + uv.local) / 16.0, uv.dx / 16.0, uv.dy / 16.0);
-
-    // At borders use an explicit isotropic footprint, down to one texel
-    // per tile. The coarser level's half texel also protects the finer one.
-    float lod = min(log2(footprint), float(textureQueryLevels(image) - 1));
+    // Estimate the transverse width from the pixel parallelogram area.
+    // The footprint (including the tap count) is independent of position
+    // inside the repeat. Only the coordinates of individual taps wrap.
+    vec2 axis = dot(uv.dx, uv.dx) > dot(uv.dy, uv.dy) ? uv.dx : uv.dy;
+    float area = abs(uv.dx.x * uv.dy.y - uv.dx.y * uv.dy.x);
+    float width = max(1.0, max(area * tileSize / span, footprint / tapLimit));
+    float lod = min(log2(width), float(textureQueryLevels(image) - 1));
+    int taps = width >= tileSize ? 1 : int(min(tapLimit, ceil(footprint / width)));
+    // Half a texel of the coarser trilinear level protects both levels.
     float inset = 0.5 * exp2(ceil(lod)) / tileSize;
-    vec2 local = clamp(uv.local, inset, 1.0 - inset);
-    return textureLod(image, (uv.tile + local) / 16.0, lod);
+    vec4 sum = vec4(0.0);
+    for (int i = 0; i < taps; ++i) {
+        float offset = (float(i) + 0.5) / float(taps) - 0.5;
+        vec2 local = clamp(fract(uv.local + axis * offset), inset, 1.0 - inset);
+        sum += textureLod(image, (uv.tile + local) / 16.0, lod);
+    }
+    return sum / float(taps);
 }

@@ -28,6 +28,7 @@ impl Samplers {
         for key in [
             Sampler::Nearest,
             Sampler::Linear,
+            Sampler::Anisotropic(1),
             Sampler::Noise,
             Sampler::Shadow,
         ] {
@@ -218,7 +219,9 @@ impl Textures {
             TextureId::ATLAS
             | TextureId::NORMAL
             | TextureId::ROUGHNESS
-            | TextureId::DISPLACEMENT => w.min(h) / 16,
+            // Whole-image blits must halve every tile exactly, through
+            // one texel per tile. Other uploads retain their base level.
+            | TextureId::DISPLACEMENT if w == h && w.is_power_of_two() => w / 16,
             TextureId::ENVIRONMENT => w.max(h),
             _ => 0,
         };

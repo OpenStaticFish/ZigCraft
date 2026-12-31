@@ -41,7 +41,7 @@ void main() {
     if (atlasPoint(uTexture, uv).a < 0.1) discard;
 
     if (global.lighting.z > 0.5 && global.pbr_params.x > 1.5) {
-        vec3 normalMapValue = atlasSample(uNormalMap, uv, global.render_flags.x > 0.5).rgb * 2.0 - 1.0;
+        vec3 normalMapValue = atlasSample(uNormalMap, uv, global.render_flags.x).rgb * 2.0 - 1.0;
         mat3 TBN = mat3(normalize(vTangent), normalize(vBitangent), N);
         N = normalize(TBN * normalMapValue);
     }

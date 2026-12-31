@@ -107,6 +107,77 @@ fn atlas_repeats_filter_inside_one_tile_and_keep_cutout_coverage() -> Result<()>
     f.settings.atlas_mipmaps = false;
     let point = capture(&mut r, &f)?;
     assert_eq!(changed_pixels(&point, &filtered), 0, "cutout mask");
+    f.draws.clear();
+    let background = capture(&mut r, &f)?;
+    let visible = changed_pixels(&background, &point);
+    assert!(visible > 500);
+    let solid = r.upload_mesh(&quad())?;
+    f.draws
+        .push(Draw::new(solid, Vec3::NEG_Z * 3., Layer::Opaque));
+    r.set_texture(TextureId::ATLAS, 16, 16, &[255; 16 * 16 * 4])?;
+    assert!(changed_pixels(&background, &capture(&mut r, &f)?) > visible + 500);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn oblique_repeats_keep_transverse_stripes_at_every_tile_phase() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.debug_channel = 6;
+    f.settings.atlas_mipmaps = true;
+    f.settings.anisotropic_filtering = 16;
+    let mut vertices = quad();
+    for v in &mut vertices {
+        v.packed_meta |= 17;
+        if v.uv[0] != 0 {
+            v.uv[0] = 0x4800; // Eight repeats across, one vertically.
+        }
+    }
+    let mesh = r.upload_mesh(&vertices)?;
+    f.draws
+        .push(Draw::new(mesh, Vec3::NEG_Z * 3., Layer::Opaque));
+    let mut atlas = [255, 0, 0, 255].repeat(1024 * 1024);
+    for y in 64..128 {
+        for x in 64..128 {
+            let i = (y * 1024 + x) * 4;
+            let green = if y % 4 < 2 { 255 } else { 0 };
+            atlas[i..i + 4].copy_from_slice(&[0, green, 0, 255]);
+        }
+    }
+    r.set_texture(TextureId::ATLAS, 1024, 1024, &atlas)?;
+    let stripes = capture(&mut r, &f)?;
+    let mut values = Vec::new();
+    for y in 65..115 {
+        let value = pixel(&stripes, 160, y)[1];
+        values.push(value);
+        for x in 135..185 {
+            assert!(
+                pixel(&stripes, x, y)[1].abs_diff(value) <= 2,
+                "phase {x},{y}"
+            );
+        }
+    }
+    assert!(values.iter().max().unwrap() - values.iter().min().unwrap() > 100);
+
+    // A whole-image 48 -> 24 blit would mix 3x3 tiles. Force substantial
+    // minification and verify that the public upload API stays at LOD 0.
+    for v in &mut vertices {
+        v.uv = v.uv.map(|u| if u == 0 { 0 } else { 0x5c00 });
+    }
+    f.draws[0] = Draw::new(r.upload_mesh(&vertices)?, Vec3::NEG_Z * 3., Layer::Opaque);
+    let mut odd = [255, 0, 0, 255].repeat(48 * 48);
+    for y in 3..6 {
+        for x in 3..6 {
+            let i = (y * 48 + x) * 4;
+            odd[i..i + 4].copy_from_slice(&[0, 255, 0, 255]);
+        }
+    }
+    r.set_texture(TextureId::ATLAS, 48, 48, &odd)?;
+    let filtered = capture(&mut r, &f)?;
+    f.settings.atlas_mipmaps = false;
+    assert_eq!(changed_pixels(&filtered, &capture(&mut r, &f)?), 0);
+    let [red, green, _, _] = pixel(&filtered, 160, 90);
+    assert!(green > red);
     Ok(())
 }
 
@@ -828,6 +899,30 @@ fn textureless_geometry_ignores_atlas_cutouts_in_shadow_and_depth_passes() -> Re
         f.settings.projection_mode = ProjectionMode::Reference;
         assert_eq!(center(&mut r, &f)?, clear);
     }
+
+    // The same receiver must show both halves of a patterned caster.
+    // Compare against fully opaque and transparent controls so an entirely
+    // missing shadow cannot satisfy the mip on/off comparison.
+    f.settings.projection_mode = ProjectionMode::Standard;
+    let clear = capture(&mut r, &f)?;
+    f.settings.textures = false;
+    let solid_shadow = capture(&mut r, &f)?;
+    f.settings.textures = true;
+    let mut pattern = vec![255; 256 * 256 * 4];
+    for y in 0..8 {
+        for x in 16..32 {
+            pattern[(y * 256 + x) * 4 + 3] = 0;
+        }
+    }
+    r.set_texture(TextureId::ATLAS, 256, 256, &pattern)?;
+    let partial = capture(&mut r, &f)?;
+    assert!(changed_pixels(&clear, &partial) > 20);
+    assert!(changed_pixels(&solid_shadow, &partial) > 20);
+    f.settings.atlas_mipmaps = true;
+    assert_eq!(changed_pixels(&partial, &capture(&mut r, &f)?), 0);
+    f.settings.atlas_mipmaps = false;
+    f.settings.textures = false;
+    r.set_texture(TextureId::ATLAS, 16, 16, &atlas)?;
 
     // A closer, visually solid quad should contribute to occlusion. The old
     // textureless prepass discarded its depth based on the hidden atlas.

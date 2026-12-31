@@ -30,7 +30,7 @@ layout(set = 0, binding = 0) uniform GlobalUniforms {
     vec4 reserved0;
     vec4 params; // x = time, y = fog_density, z = fog_enabled, w = sun_intensity
     vec4 lighting; // x = ambient, y = use_texture, z = pbr_enabled, w = reserved
-    vec4 render_flags; // x = atlas mipmaps, z = post effects
+    vec4 render_flags; // x = atlas tap limit (0 disables mips), z = post effects
     vec4 shadow_params; // x = pcf_samples, y = cascade_blend, z = shadow strength, w = apply to beauty
     vec4 pbr_params; // x = pbr_quality, y = exposure, z = saturation, w = ssao_strength
     vec4 volumetric_params; // x = enabled, y = density, z = steps, w = scattering
@@ -497,13 +497,12 @@ void main() {
     float textureDetail = 1.0 - smoothstep(TEXTURE_FADE_START, TEXTURE_FADE_END, viewDistance);
 
     AtlasUV uv = atlasUV(vTileID, vTexCoord);
-    bool mipmaps = global.render_flags.x > 0.5;
 
     bool isCloud = vCloud > 0.5;
     vec3 N = normalize(vNormal);
     vec4 normalMapSample = vec4(0.5, 0.5, 1.0, 0.0);
     if (!isCloud && global.lighting.z > 0.5 && global.pbr_params.x > 1.5 && textureDetail > 0.2) {
-        normalMapSample = atlasSample(uNormalMap, uv, mipmaps);
+        normalMapSample = atlasSample(uNormalMap, uv, global.render_flags.x);
         vec3 T = normalize(vTangent - N * dot(N, vTangent));
         float handedness = dot(cross(N, T), vBitangent) < 0.0 ? -1.0 : 1.0;
         mat3 TBN = mat3(T, normalize(cross(N, T)) * handedness, N);
@@ -545,7 +544,7 @@ void main() {
         vec4 base = atlasPoint(uTexture, uv);
         outputAlpha = base.a;
         if (outputAlpha < 0.1) discard;
-        texColor = atlasSample(uTexture, uv, mipmaps);
+        texColor = atlasSample(uTexture, uv, global.render_flags.x);
         // Atlas blits average straight RGB, including arbitrary colours in
         // transparent texels. Don't tint the surviving cutout fragments.
         if (texColor.a < 1.0) texColor = base;
@@ -553,7 +552,7 @@ void main() {
         if (textureDetail < 1.0)
             albedo = mix(sampleTileAverage(uv) * vColor, albedo, textureDetail);
         if (global.lighting.z > 0.5 && global.pbr_params.x > 0.5) {
-            roughness = atlasSample(uRoughnessMap, uv, mipmaps).r;
+            roughness = atlasSample(uRoughnessMap, uv, global.render_flags.x).r;
         }
     }
     vec3 V = normalize(-vFragPosWorld);

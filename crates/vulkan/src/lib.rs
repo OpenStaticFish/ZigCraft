@@ -60,6 +60,7 @@ pub struct Vulkan {
     slices: Vec<resources::Slice>,
     streams: record::Streams,
     textures: Textures,
+    atlas_selection: Option<([u32; 2], u32, u8)>,
     samplers: Samplers,
     pipelines: Pipelines,
     targets: Option<Box<Targets>>,
@@ -94,6 +95,7 @@ impl Vulkan {
             slices: Vec::new(),
             streams: record::Streams::default(),
             textures: Textures::new(&gpu)?,
+            atlas_selection: None,
             samplers: Samplers::new(&gpu)?,
             pipelines: Pipelines::default(),
             targets: None,
@@ -264,24 +266,12 @@ impl Vulkan {
             }
             let next = Targets::new(&self.gpu, key, self.targets.as_deref())?;
             if !scale_only {
-                let atlas = self.textures.get(TextureId::ATLAS);
-                let settings = commands.frame.settings;
-                let filtered =
-                    settings.atlas_mipmaps && atlas.linear_filter && atlas.range.level_count > 1;
                 tracing::info!(
                     display = ?key.output,
                     scene = ?key.size,
                     msaa = key.samples.as_raw(),
                     taa = key.taa,
                     fxaa = key.fxaa,
-                    tile = atlas.extent.width / 16,
-                    levels = atlas.range.level_count,
-                    filtered,
-                    anisotropy = if filtered && self.gpu.anisotropy {
-                        f32::from(settings.anisotropic_filtering).clamp(1., self.gpu.limits.max_sampler_anisotropy)
-                    } else {
-                        1.
-                    },
                     "Vulkan scene targets"
                 );
             }
@@ -295,9 +285,22 @@ impl Vulkan {
                 self.retired_targets[other] = Some(old);
             }
         }
-        self.samplers.ensure(Sampler::Anisotropic(
-            commands.frame.settings.anisotropic_filtering,
-        ))?;
+        let settings = commands.frame.settings;
+        let atlas = self.textures.get(TextureId::ATLAS);
+        let tile = [atlas.extent.width / 16, atlas.extent.height / 16];
+        let levels = atlas.range.level_count;
+        let tap_limit = if settings.atlas_mipmaps && atlas.linear_filter && levels > 1 {
+            settings.anisotropic_filtering.clamp(1, 16)
+        } else {
+            0
+        };
+        let selection = (tile, levels, tap_limit);
+        if self.atlas_selection != Some(selection) {
+            tracing::info!(?tile, levels, tap_limit, "Vulkan atlas sampling");
+            self.atlas_selection = Some(selection);
+        }
+        self.samplers
+            .ensure(Sampler::Anisotropic(settings.anisotropic_filtering))?;
         record::prepare(&self.gpu, &mut self.pipelines, commands, key)?;
         self.meshes.compact_uploads();
         let t = self.targets.as_mut().unwrap();
