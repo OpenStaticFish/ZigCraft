@@ -1,6 +1,7 @@
 [
   {
     "name": "LOW",
+    "water_quality": 0,
     "atlas_mipmaps": false,
     "shadow_quality": 0,
     "shadow_distance": 150.0,
@@ -33,6 +34,7 @@
   },
   {
     "name": "MEDIUM",
+    "water_quality": 1,
     "atlas_mipmaps": true,
     "shadow_quality": 1,
     "shadow_distance": 250.0,
@@ -61,6 +63,7 @@
   },
   {
     "name": "HIGH",
+    "water_quality": 2,
     "atlas_mipmaps": true,
     "shadow_quality": 2,
     "shadow_distance": 500.0,
@@ -89,6 +92,7 @@
   },
   {
     "name": "ULTRA",
+    "water_quality": 2,
     "atlas_mipmaps": true,
     "shadow_quality": 3,
     "shadow_distance": 1000.0,
@@ -117,6 +121,7 @@
   },
   {
     "name": "EXTREME",
+    "water_quality": 2,
     "atlas_mipmaps": true,
     "shadow_quality": 3,
     "shadow_distance": 1000.0,

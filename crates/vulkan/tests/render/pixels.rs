@@ -770,7 +770,7 @@ fn fxaa_smooths_a_dark_diagonal_and_preserves_flat_interiors() -> Result<()> {
 
 #[test]
 #[ignore = "requires Vulkan and validation layers"]
-fn water_uses_true_scene_depth_and_scissored_planar_reflection() -> Result<()> {
+fn water_uses_true_scene_depth() -> Result<()> {
     let (mut r, mut f) = fixture()?;
     let mut water = quad();
     for v in &mut water {
@@ -795,8 +795,34 @@ fn water_uses_true_scene_depth_and_scissored_planar_reflection() -> Result<()> {
     assert_eq!(center(&mut r, &f)?, deep);
     f.draws[0].model = Mat4::from_translation(Vec3::NEG_Z * 5.5);
     assert_eq!(center(&mut r, &f)?, shallow);
-    f.draws[0].tint = Vec3::new(6., 0., 0.);
+    Ok(())
+}
+
+fn water_mirror() -> Result<(Renderer<Vulkan>, Frame)> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.sky = true;
+    f.settings.water_level = 0.;
+    f.camera.position.y = 1.;
+    let mut water = quad();
+    for v in &mut water {
+        v.normal = 0x7fff0000;
+        v.pos = [3. * v.pos[0], 0., 3. * v.pos[1] - 5.];
+    }
+    f.draws
+        .push(Draw::new(r.upload_mesh(&water)?, Vec3::ZERO, Layer::Water));
+    Ok((r, f))
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn water_mirror_rejects_submerged_hits_and_clears_previous_coverage() -> Result<()> {
+    let (mut r, mut f) = water_mirror()?;
+    let wall = r.upload_mesh(&quad())?;
+    let mut bank = Draw::new(wall, Vec3::new(0., 1., -10.), Layer::Opaque);
+    bank.tint = Vec3::new(6., 0., 0.);
+    f.draws.push(bank);
     f.settings.resolution_scale = 0.75;
+    f.settings.reflections = false;
     let off = capture(&mut r, &f)?;
     f.settings.reflections = true;
     let scissored = capture(&mut r, &f)?;
@@ -804,6 +830,36 @@ fn water_uses_true_scene_depth_and_scissored_planar_reflection() -> Result<()> {
     f.settings.reflection_scissor = false;
     let full = capture(&mut r, &f)?;
     assert_eq!(changed_pixels(&full, &scissored), 0);
+    // This submerged wall would occlude the sky in the mirrored view.
+    // Its real, transmitted color should match with and without the pass.
+    f.draws[1].model = Mat4::from_translation(Vec3::new(0., -1., -2.5));
+    let cleared = capture(&mut r, &f)?;
+    f.settings.reflections = false;
+    assert_eq!(changed_pixels(&cleared, &capture(&mut r, &f)?), 0);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn water_mirror_follows_sun_direction_and_clear_sky_transmission_without_a_pass() -> Result<()> {
+    let (mut r, mut f) = water_mirror()?;
+    f.settings.reflections = false;
+    f.sky.sun_dir = Vec3::new(0., 1., -5.).normalize();
+    let clear = capture(&mut r, &f)?;
+    f.sky.overcast = 1.;
+    let cloudy = capture(&mut r, &f)?;
+    f.sky.overcast = 0.;
+    f.sky.sun_dir.z *= -1.;
+    let away = capture(&mut r, &f)?;
+    // Restrict to water around the mirror direction, excluding the sky.
+    let peak = |image| {
+        (148..172)
+            .flat_map(|x| (108..130).map(move |y| pixel(image, x, y)[0]))
+            .max()
+            .unwrap()
+    };
+    assert!(peak(&clear) > peak(&away).saturating_add(15));
+    assert!(peak(&clear) > peak(&cloudy).saturating_add(15));
     Ok(())
 }
 
@@ -974,34 +1030,27 @@ fn water_side_entry_converges_on_the_lit_wall_before_clipping() -> Result<()> {
 
 #[test]
 #[ignore = "requires Vulkan and validation layers"]
-fn water_reference_reflection_stays_dry_when_the_camera_enters_a_pool() -> Result<()> {
-    let (mut r, mut f) = fixture()?;
+fn water_reference_ignores_the_unmirrored_pass_when_the_camera_enters_a_pool() -> Result<()> {
+    let (mut r, mut f) = water_mirror()?;
     f.settings.projection_mode = ProjectionMode::Reference;
-    f.settings.water_level = 0.;
     f.settings.reflection_scissor = false;
-    let mut surface = quad();
-    for v in &mut surface {
-        v.normal = 0x7fff0000;
-    }
-    // An opaque patch below center reflects into the clear upper half.
+    f.settings.reflections = true;
     let mut patch = Draw::new(
         r.upload_mesh(&quad())?,
-        Vec3::new(0., -1., -3.),
+        Vec3::new(0., 1., -10.),
         Layer::Opaque,
     );
     patch.tint = Vec3::new(12., 0., 0.);
-    f.draws = vec![
-        Draw::new(r.upload_mesh(&surface)?, Vec3::NEG_Z * 2., Layer::Water),
-        patch,
-    ];
-    let reflected = capture(&mut r, &f)?;
-    f.camera_water = [[-1., 0.1]; 4];
+    f.draws.push(patch);
+    let dry = capture(&mut r, &f)?;
+    f.camera_water = [[-1., 1.1]; 4];
     let immersed = capture(&mut r, &f)?;
+    assert!(changed_pixels(&dry, &immersed) > 50);
+    // Reference draws an unmirrored pass but water uses sky only. There
+    // must be no extra tint from that pass in the final image.
     f.settings.reflections = false;
     let off = capture(&mut r, &f)?;
-    let sample = |image| pixel(image, 160, 65);
-    assert_ne!(sample(&reflected), sample(&off));
-    assert_eq!(sample(&reflected), sample(&immersed));
+    assert_eq!(changed_pixels(&off, &immersed), 0);
     Ok(())
 }
 

@@ -106,7 +106,6 @@ impl Recording<'_> {
                 globals,
                 diffuse,
                 instances,
-                environment,
                 self.sampled(&t.fixed.reflection, Sampler::Linear),
                 if !settings.water_uses_depth() {
                     self.tex(TextureId::WHITE, Sampler::Nearest)

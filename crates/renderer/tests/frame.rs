@@ -288,6 +288,40 @@ fn frame_counts_unique_visible_chunk_origins_and_rejects_stale_handles() -> Resu
 }
 
 #[test]
+fn water_mirror_requires_a_current_mirrored_draw_above_the_surface() -> Result<()> {
+    let mut r = renderer();
+    let mesh = r.upload_mesh(&[point(-Vec3::ONE), point(Vec3::ONE)])?;
+    let mut f = Frame::default();
+    f.camera.position.y = 67.;
+    let origin = Vec3::new(0., 65., -10.);
+    f.draws.push(Draw::new(mesh, origin, Layer::Water));
+    f.draws.push(Draw::new(mesh, origin, Layer::Opaque));
+    r.render(&f)?;
+    assert_eq!(r.backend().scene.water_projection, [0.03, 10000., 1., 2.]);
+
+    f.settings.reflections = false;
+    r.render(&f)?;
+    assert!(!r.backend().passes.contains(&Pass::Reflection));
+    assert_eq!(r.backend().scene.water_projection, [0.03, 10000., 1., 0.]);
+
+    f.settings.reflections = true;
+    f.settings.projection_mode = ProjectionMode::Reference;
+    r.render(&f)?;
+    assert_eq!(r.backend().scene.water_projection, [0.03, 10000., 0., 0.]);
+
+    f.settings.projection_mode = ProjectionMode::Standard;
+    f.camera.position.y = 64.9;
+    r.render(&f)?;
+    assert_eq!(r.backend().scene.water_projection[3], 0.);
+    f.camera.position.y = 67.;
+    f.draws.pop();
+    r.render(&f)?;
+    assert!(r.backend().passes.contains(&Pass::Reflection));
+    assert_eq!(r.backend().scene.water_projection[3], 0.);
+    Ok(())
+}
+
+#[test]
 fn temporal_history_survives_skips_and_resets_on_discontinuity() -> Result<()> {
     let mut renderer = renderer();
     let mut frame = Frame::default();
