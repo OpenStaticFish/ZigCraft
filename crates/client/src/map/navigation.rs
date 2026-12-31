@@ -41,6 +41,7 @@ impl Viewport {
 
 impl Map {
     fn suppress_navigation(&mut self, inputs: &InputFrame, bindings: &Bindings) {
+        self.opposed = [false; 3];
         self.suppressed.clear();
         self.suppressed.extend(
             NAVIGATION
@@ -52,6 +53,11 @@ impl Map {
     }
 
     pub fn interrupt(&mut self) {
+        self.opposed = [false; 3];
+        self.stop_motion();
+    }
+
+    fn stop_motion(&mut self) {
         self.drag = None;
         self.drag_idle = 0.;
         self.last_motion_ns = None;
@@ -98,14 +104,14 @@ impl Map {
         self.suppress_pan_stick &= inputs.left_stick != Vec2::ZERO;
         let mut travel = Vec2::ZERO;
         let mut scrolled = false;
-        let mut taps = Vec::new();
+        let mut edges = Vec::new();
         for (index, event) in inputs.events.iter().enumerate() {
             let time = inputs.pointer_time(index);
             match *event {
                 InputEvent::Scroll(lines) => {
                     scrolled = true;
                     if self.wheel(&viewport, pointer, lines.y) {
-                        taps.clear();
+                        edges.clear();
                         self.suppress_navigation(inputs, bindings);
                         direct = true;
                         travel = Vec2::ZERO;
@@ -155,7 +161,7 @@ impl Map {
                 if down && bindings.buttons(Action::MapCenter).any(|key| key == button) {
                     self.interrupt();
                     self.target_center = bounded(Vec2::new(eye.x, eye.z).as_dvec2());
-                    taps.clear();
+                    edges.clear();
                     self.suppress_navigation(inputs, bindings);
                     direct = false;
                     travel = Vec2::ZERO;
@@ -164,22 +170,23 @@ impl Map {
                     self.suppress_navigation(inputs, bindings);
                     self.drag = Some(pointer);
                     self.last_motion_ns = time;
-                    taps.clear();
+                    edges.clear();
                     direct = true;
                     travel = Vec2::ZERO;
                 } else if button == ButtonId::Mouse(1) && !down {
                     self.drag = None;
-                } else if down
-                    && self.drag.is_none()
+                } else if self.drag.is_none()
                     && NAVIGATION
                         .into_iter()
                         .any(|action| bindings.buttons(action).any(|key| key == button))
                 {
                     // A tap wholly inside this poll still gets one tick.
                     // Later pointer or recenter gestures supersede it.
-                    taps.push(button);
-                    self.interrupt();
-                    direct = false;
+                    edges.push((button, down));
+                    if down {
+                        self.stop_motion();
+                        direct = false;
+                    }
                 }
             }
         }
@@ -192,25 +199,31 @@ impl Map {
                 .buttons(action)
                 .any(|key| inputs.held(key) && !self.suppressed.contains(&key))
         };
-        let axis = |positive, negative| {
+        let mut axis = |index: usize, positive, negative| {
             let (plus, minus) = (held(positive), held(negative));
+            let was_opposed = std::mem::replace(&mut self.opposed[index], plus && minus);
             if plus || minus {
                 return f32::from(u8::from(plus)) - f32::from(u8::from(minus));
             }
-            // A completed tap only fills an idle axis. If both directions
-            // were tapped, the most recent non-repeat press wins.
-            taps.iter()
-                .rev()
-                .find_map(|button| {
-                    if bindings.buttons(positive).any(|key| key == *button) {
-                        Some(1.)
-                    } else if bindings.buttons(negative).any(|key| key == *button) {
-                        Some(-1.)
-                    } else {
-                        None
-                    }
-                })
-                .unwrap_or(0.)
+            // On an idle axis the final release ended the last non-neutral
+            // interval, even if two opposite keys overlapped. Release-only
+            // frames must not add another tick to an already sampled hold.
+            let mut pressed = was_opposed;
+            let mut direction = 0.;
+            for &(button, down) in &edges {
+                let sign = if bindings.buttons(positive).any(|key| key == button) {
+                    1.
+                } else if bindings.buttons(negative).any(|key| key == button) {
+                    -1.
+                } else {
+                    continue;
+                };
+                pressed |= down;
+                if !down && pressed {
+                    direction = sign;
+                }
+            }
+            direction
         };
         let stick = if self.suppress_pan_stick {
             Vec2::ZERO
@@ -218,12 +231,12 @@ impl Map {
             inputs.left_stick
         };
         let pan = (Vec2::new(
-            axis(Action::MoveRight, Action::MoveLeft),
-            axis(Action::MoveForward, Action::MoveBackward),
+            axis(0, Action::MoveRight, Action::MoveLeft),
+            axis(1, Action::MoveForward, Action::MoveBackward),
         ) + stick)
             .clamp_length_max(1.)
             * Vec2::new(1., -1.);
-        let rate = axis(Action::MapZoomIn, Action::MapZoomOut);
+        let rate = axis(2, Action::MapZoomIn, Action::MapZoomOut);
         let keyboard = pan.extend(rate);
         if keyboard == Vec3::ZERO {
             self.keyboard = Vec3::ZERO;
@@ -251,7 +264,7 @@ impl Map {
             return;
         } else if keyboard != Vec3::ZERO {
             if self.keyboard == Vec3::ZERO || keyboard.dot(self.keyboard) <= 0. {
-                self.interrupt();
+                self.stop_motion();
             }
             self.keyboard = keyboard;
             self.target_zoom = (self.target_zoom * (-rate * 2. * dt).exp()).clamp(0.05, MAX_ZOOM);
@@ -284,6 +297,31 @@ impl Map {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlapping_opposites_preserve_direction_across_poll_boundaries() {
+        for (outer, inner) in [(100, 97), (97, 100), (61, 45), (45, 61)] {
+            for split in 0..8 {
+                let mut map = Map::default();
+                let mut f = InputFrame::default();
+                let events = [(outer, true), (inner, true), (inner, false), (outer, false)];
+                for (i, (key, down)) in events.into_iter().enumerate() {
+                    f.button(ButtonId::Key(key), down);
+                    if i == 3 || split & (1 << i) != 0 {
+                        map.input(&f, &Bindings::default(), Vec3::ZERO, [1280, 720], 0.05);
+                        f.begin();
+                    }
+                }
+                let movement = match outer {
+                    100 => map.center.x,
+                    97 => -map.center.x,
+                    61 => f64::from(4. - map.zoom),
+                    _ => f64::from(map.zoom - 4.),
+                };
+                assert!(movement > 0., "key {outer}, split {split:03b}");
+            }
+        }
+    }
 
     #[test]
     fn completed_tap_does_not_mask_a_later_reversal() {

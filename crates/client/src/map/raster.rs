@@ -56,8 +56,9 @@ pub(super) struct Rasters {
     received: bool,
     // Accepted pixels outlive the request that produced them. A new detail
     // request must not evict an overview waiting for the camera (or vice versa).
-    deferred: [Option<MapImage>; 2],
+    deferred: [Vec<MapImage>; 2],
     overview: Option<MapView>,
+    overview_pass: Option<MapPass>,
     pub(super) detail: Option<(MapView, MapPass)>,
 }
 
@@ -106,84 +107,64 @@ impl Rasters {
         }
     }
 
-    fn install<B: Backend>(
-        &mut self,
-        image: MapImage,
-        camera: Display,
-        renderer: &mut Renderer<B>,
-    ) -> Result<()> {
-        let view = image.view;
-        let overview = view.width == PREVIEW_SIZE;
-        let pending = &mut self.deferred[usize::from(overview)];
-        if image.pass == MapPass::Coarse
-            && (self.detail == Some((view, MapPass::Full))
-                || pending
-                    .as_ref()
-                    .is_some_and(|old| old.view == view && old.pass == MapPass::Full))
-        {
-            return Ok(());
-        }
-        let old = if overview {
-            self.overview
-        } else {
-            self.detail.map(|v| v.0)
-        };
-        if let Some(old) = old
-            && camera.coverage(view) < camera.coverage(old)
-        {
-            // The worker won't redeliver a completed request. Keep its
-            // newest pass until it covers at least as much of the camera.
-            *pending = Some(image);
-            return Ok(());
-        }
-        *pending = None;
-        renderer.set_texture(
-            if overview { OVERVIEW } else { TextureId::MAP },
-            view.width,
-            view.height,
-            &image.rgba,
-        )?;
-        if overview {
-            self.overview = Some(view);
-        } else {
-            self.detail = Some((view, image.pass));
-        }
-        Ok(())
-    }
-
     fn poll<B: Backend>(
         &mut self,
         incoming: Option<MapImage>,
         camera: Display,
         renderer: &mut Renderer<B>,
     ) -> Result<()> {
-        let incoming = incoming.filter(|image| self.active == Some((image.request, image.view)));
-        self.received |= incoming.is_some();
-        // Select against this frame's camera before overwriting either
-        // deferred slot. A newer, worse footprint can wait behind the winner.
-        for index in 0..self.deferred.len() {
-            let Some(waiting) = self.deferred[index].as_ref() else {
-                continue;
-            };
-            let area = camera.coverage(waiting.view);
-            if area == 0. {
-                continue;
-            }
-            if let Some(next) = &incoming
-                && usize::from(next.view.width == PREVIEW_SIZE) == index
-                && camera.coverage(next.view) >= area
-                && !(next.pass == MapPass::Coarse
-                    && waiting.pass == MapPass::Full
-                    && next.view == waiting.view)
+        if let Some(image) =
+            incoming.filter(|image| self.active == Some((image.request, image.view)))
+        {
+            self.received = true;
+            let view = image.view;
+            let overview = view.width == PREVIEW_SIZE;
+            let pending = &mut self.deferred[usize::from(overview)];
+            let full = (view, MapPass::Full);
+            if image.pass == MapPass::Full
+                || !(self.detail == Some(full)
+                    || self.overview.zip(self.overview_pass) == Some(full)
+                    || pending.iter().any(|old| (old.view, old.pass) == full))
             {
-                continue;
-            }
-            if let Some(image) = self.deferred[index].take() {
-                self.install(image, camera, renderer)?;
+                pending.retain(|old| old.view != view);
+                pending.push(image);
             }
         }
-        if let Some(image) = incoming {
-            self.install(image, camera, renderer)?;
+        for (pending, texture, installed) in [
+            (0, TextureId::MAP, self.detail.map(|v| v.0)),
+            (1, OVERVIEW, self.overview),
+        ] {
+            let pending = &mut self.deferred[pending];
+            let area = |image: &MapImage| camera.coverage(image.view);
+            // Equal coverage favors the newer result, including a full pass
+            // or revision refresh of the same footprint.
+            let Some((best, image)) = pending
+                .iter()
+                .enumerate()
+                .max_by(|(_, a), (_, b)| area(a).total_cmp(&area(b)))
+            else {
+                continue;
+            };
+            if installed.is_none_or(|old| area(image) >= camera.coverage(old)) {
+                let view = image.view;
+                renderer.set_texture(texture, view.width, view.height, &image.rgba)?;
+                if texture == OVERVIEW {
+                    self.overview = Some(view);
+                    self.overview_pass = Some(image.pass);
+                } else {
+                    self.detail = Some((view, image.pass));
+                }
+                pending.drain(..=best);
+            } else if pending.len() > 2 {
+                // Keep the best intermediate footprint and the newest
+                // destination. The worker won't redeliver either result.
+                let discard = if area(&pending[0]) > area(&pending[1]) {
+                    1
+                } else {
+                    0
+                };
+                pending.remove(discard);
+            }
         }
         Ok(())
     }
@@ -410,6 +391,15 @@ mod tests {
 
     #[test]
     fn better_waiting_detail_wins_when_another_result_arrives() -> Result<()> {
+        competing_detail(700.)
+    }
+
+    #[test]
+    fn early_destination_does_not_evict_intermediate_detail() -> Result<()> {
+        competing_detail(100.)
+    }
+
+    fn competing_detail(arrival_x: f64) -> Result<()> {
         let mut renderer = Renderer::new(Recorder::default());
         let mut map = Map::default();
         let initial = map.view();
@@ -428,9 +418,14 @@ mod tests {
         map.update(&mut worker, &mut renderer)?;
         let destination = worker.active.unwrap();
         assert_eq!(destination.width, SIZE);
-        map.center.x = 700.;
+        map.center.x = arrival_x;
         worker.incoming = Some(image(worker.id, destination, MapPass::Full));
         map.update(&mut worker, &mut renderer)?;
+        if arrival_x == 100. {
+            assert_eq!(map.rasters.detail, Some((initial, MapPass::Full)));
+            map.center.x = 700.;
+            map.update(&mut worker, &mut renderer)?;
+        }
         assert_eq!(map.rasters.detail, Some((middle, MapPass::Full)));
         map.center = map.target_center;
         map.update(&mut worker, &mut renderer)?;
