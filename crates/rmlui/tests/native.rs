@@ -128,10 +128,10 @@ fn confirm_on_current_terrain_advances_the_wizard() {
     });
     let mut runtime = RmlUi::new(&assets).unwrap();
     let mut input = InputFrame::default();
-    let mut render = |input: &InputFrame| {
+    let mut render = |step, input: &InputFrame| {
         runtime
             .render(
-                &create(1, "Hill"),
+                &create(step, "Hill"),
                 input,
                 None,
                 &mut renderer,
@@ -139,14 +139,20 @@ fn confirm_on_current_terrain_advances_the_wizard() {
             )
             .unwrap()
     };
-    render(&input);
+    render(1, &input);
     input.pointer = [340., 300.].into();
     input.button(ButtonId::Mouse(1), true);
     input.button(ButtonId::Mouse(1), false);
-    assert_eq!(render(&input), [Action::Select(0)]);
+    assert_eq!(render(1, &input), [Action::Select(0)]);
     input.begin();
     input.button(ButtonId::Key(13), true);
-    assert_eq!(render(&input), [Action::Continue]);
+    assert_eq!(render(1, &input), [Action::Continue]);
+    input.begin();
+    input.button(ButtonId::Key(13), false);
+    render(2, &input);
+    input.begin();
+    input.button(ButtonId::Key(13), true);
+    assert_eq!(render(2, &input), [Action::Continue]);
     runtime.shutdown(&mut renderer);
 }
 

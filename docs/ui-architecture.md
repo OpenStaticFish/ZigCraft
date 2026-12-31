@@ -60,6 +60,14 @@ and focus treatment, and mark a selected layer with a rail. Keep these in
 screen space: neither camera zoom nor render resolution scales UI points.
 Passive HUD elements must not request focus.
 
+For a contrast check, use preview seeds `3` (Snow Tundra) and `9` (Forest)
+at 1280×720, scale 1, with default settings. The first `home` capture in
+the keyboard replay uses the preview spawn and camera. Compare the panel
+interior (348×420 at x=92, y=150) across seeds within each frontend:
+the opaque surface should give identical pixels, including text and focus.
+
+![egui above RmlUi, with snow on the left and forest on the right](home-contrast.webp)
+
 `zc_rmlui::HOME` orders the Rust actions for both frontends. Tab moves
 from Play to Settings, Resource packs, Sky & lighting and Quit game;
 Shift+Tab reverses it. On return, `Page::home_origin` identifies the opener.

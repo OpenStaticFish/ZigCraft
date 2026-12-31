@@ -264,7 +264,17 @@ fn option(ui: &mut Ui, title: &str, detail: &str, selected: bool) -> egui::Respo
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-fn line_edit(ui: &mut Ui, id: &str, value: &str, hint: &str) -> (egui::Response, String) {
+fn name_error(value: &str) -> Option<String> {
+    super::name(value).err().map(|error| error.to_string())
+}
+
+fn line_edit(
+    ui: &mut Ui,
+    id: &str,
+    value: &str,
+    hint: &str,
+    validate: impl FnOnce(&str) -> Option<String>,
+) -> (egui::Response, String) {
     let mut text = value.to_owned();
     let response = ui.add(
         TextEdit::singleline(&mut text)
@@ -276,6 +286,16 @@ fn line_edit(ui: &mut Ui, id: &str, value: &str, hint: &str) -> (egui::Response,
             .desired_width(f32::INFINITY),
     );
     indicator(ui, &response, false);
+    if let Some(message) = validate(&text) {
+        let inner = response.rect.shrink(4.);
+        ui.painter()
+            .hline(inner.x_range(), inner.bottom(), Stroke::new(3_f32, WARN));
+        ui.label(
+            RichText::new(format!("Error: {message}"))
+                .size(DETAIL)
+                .color(WARN),
+        );
+    }
     (response, text)
 }
 
@@ -289,7 +309,7 @@ fn modal(ui: &mut Ui, dialog: &Modal, world: Option<&str>, actions: &mut Vec<Act
     panel(ui, vec2(510., 270.), heading, |ui| {
         match dialog {
             Modal::Rename(text) => {
-                let (resp, name) = line_edit(ui, "rename", text, "World name");
+                let (resp, name) = line_edit(ui, "rename", text, "World name", name_error);
                 if resp.changed() {
                     actions.push(Action::RenameText(name));
                 }
@@ -532,14 +552,20 @@ fn contents(ui: &mut Ui, page: &Page, actions: &mut Vec<Action>) {
                 body(ui, ("create", step), |ui| match step {
                     0 => {
                         label(ui, "World name");
-                        let (resp, name) = line_edit(ui, "new-name", name, "World name");
+                        let (resp, name) =
+                            line_edit(ui, "new-name", name, "World name", name_error);
                         if resp.changed() {
                             actions.push(A::Name(name));
                         }
                         ui.add_space(10.);
                         label(ui, "Seed");
-                        let (resp, seed) =
-                            line_edit(ui, "new-seed", seed, "Leave blank for a random seed");
+                        let (resp, seed) = line_edit(
+                            ui,
+                            "new-seed",
+                            seed,
+                            "Leave blank for a random seed",
+                            |_| None,
+                        );
                         if resp.changed() {
                             actions.push(A::Seed(seed));
                         }
@@ -704,7 +730,9 @@ mod tests {
             ctx.run(Default::default(), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     option(ui, "Overworld", "Terrain", true);
-                    line_edit(ui, "name", "Forest", "Name").0.request_focus();
+                    line_edit(ui, "name", "", "Name", name_error)
+                        .0
+                        .request_focus();
                     ui.add_enabled(false, button("Delete", Style::Danger, vec2(100., TARGET)));
                 });
             })
@@ -717,6 +745,8 @@ mod tests {
         assert!(output.shapes.iter().any(
             |s| matches!(&s.shape, egui::Shape::Rect(r) if r.stroke == Stroke::new(2_f32, TEXT))
         ));
+        assert!(output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::LineSegment {stroke, ..} if *stroke == Stroke::new(3_f32, WARN))));
+        assert!(output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "Error: Enter a world name")));
         assert!(output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::LineSegment {points, ..} if points[0].x < points[1].x && points[0].y > points[1].y)));
     }
 

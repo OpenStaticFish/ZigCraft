@@ -450,8 +450,8 @@ bool zigcraft_rmlui_context_has_focus(ZigCraftRmlUiContext *context, const char 
 bool zigcraft_rmlui_activate_focused_button(ZigCraftRmlUiContext *context) {
     if (!context) return false;
     auto *focused = as_context(context)->GetFocusElement();
-    if (!focused || focused->GetTagName() != "button") return false;
-    if (focused->IsVisible() && !focused->IsPseudoClassSet("disabled") && !focused->IsClassSet("disabled"))
+    if (!focused || focused->GetTagName() != "button" || !focused->IsVisible(true)) return false;
+    if (!focused->IsPseudoClassSet("disabled") && !focused->IsClassSet("disabled"))
         focused->Click();
     return true;
 }
