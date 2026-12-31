@@ -41,10 +41,11 @@ timeout 180s "${CARGO_TARGET_DIR:-target}/release/craftination" \
 
 ## How depth is used
 
-The opaque prepass and water use the same render extent, jitter and Vulkan
-Y inversion. Fetch the single-sample depth at the fragment pixel, independent
-of reflection UVs. Reconstruct forward distance from reverse Z and convert
-the interval to distance along the ray. A clear pixel means open water.
+Opaque geometry and water use the same render extent, jitter and Vulkan
+Y inversion. At 1× fetch the prepass depth at the fragment pixel, independent
+of reflection UVs. With MSAA read the corresponding opaque scene sample.
+Reconstruct forward distance from reverse Z and convert the interval to
+distance along the ray. A clear sample means open water.
 The reference path, disabled prepass and invalid hits use a moderate tint
 without foam. Only a short hit on the water side of a bank gets broken foam.
 
@@ -95,20 +96,32 @@ Terrain and entering water compare each covered exit against the receiver
 at that sample. Reciprocal clip W varies linearly across a triangle, so
 its screen derivatives give the depth at Vulkan's standard 2×, 4×, 8×
 and 16× locations. Device-specific layouts and counts above 16× use
-pixel-center receiver depth. The opaque prepass remains single-sample.
+pixel-center receiver depth. Opaque contact coverage still comes from the
+actual sample on those devices.
+
+With MSAA and the prepass enabled, the renderer switches scene depth to
+read-only after opaque geometry and entities. Water samples that attachment
+while depth testing against it. This reuses the cloud pass break if present
+and requires no extra image. A thin bank covering just the pixel center
+cannot cause foam on samples looking past it. The hand returns depth to
+writable before clearing it. Lava still uses the single-sample prepass.
 
 Near water, terrain draws mixed pixels with complementary sample masks.
-The first draw shades wet samples and all uniform pixels. A second draw
-shades only the dry samples of mixed pixels. Both use the same classification
-regardless of the order of opaque draws. For example, a foreground bank
-can hide the two dry samples of a four-sample wall. The two surviving
-samples then have the full submerged color. Only the final scene resolve
-combines their color with the bank.
+Before the stream fade, at most two groups need shading: wet and dry.
+During the fade, two dry samples can still see different amounts of the
+submerged horizon. Only samples with the same wet/dry classification and
+horizon weight share a result. The lowest sample index in each group owns
+that draw, regardless of the order of opaque draws. For example, a bank
+can hide two samples of a four-sample wall. Neither hidden exit changes
+the other two samples. Only the final scene resolve combines their color
+with the bank.
 
 The sky and entering surfaces use masked instances so hidden exits cannot
-affect the visible samples' tint or foam. A group of up to four samples
-without exits shares one result. The underside and lava need only the first
-instance. This works without sample-rate shading. One 32-bit output mask
+affect the visible samples' tint or foam. Sky and surfaces without opaque
+depth can share one result for up to four samples without exits. With
+opaque depth, entering surfaces always evaluate each sample separately.
+Only the first instance contributes to underside and lava color. This
+works without sample-rate shading. One 32-bit output mask
 covers every game setting. The backend-only 64× mode retains scene MSAA
 but falls back to local water shading.
 
@@ -123,8 +136,9 @@ memory pressure it reclaims a retired generation if available and retries.
 If the image still cannot be allocated or the device cannot sample the
 chosen depth format at that sample count, the backend skips the pass, binds
 a dummy texture and disables exit sampling until the scene targets change.
-Local near-plane shading and opaque depth still work, but a visible exit
-can no longer shorten the path to a distant wall.
+Local near-plane shading still works, but a visible exit can no longer
+shorten the path to a distant wall. At 1× the prepass still supplies bank
+depth. MSAA uses moderate absorption without contact foam on fallback.
 
 At the streaming limit, submerged rays can miss both the bed and the
 underside. The fading bed and the background use the same deep-water
@@ -163,14 +177,14 @@ planar reflection pass. Times are in milliseconds.
 
 | View | Whole frame | Water | WaterExit | Peak local MiB |
 | --- | ---: | ---: | ---: | ---: |
-| Above, Default | 9.470 → 10.261 | 0.338 → 0.941 | off → 0.054 | 368.04 → 400.07 |
-| Above, Low | 2.823 → 2.914 | 0.277 → 0.301 | off → 0.007 | 110.40 → 119.03 |
-| Immersed, Default | 13.849 → 15.926 | 0.184 → 0.232 | 0.017 → 0.128 | 541.59 → 565.00 |
-| Immersed, Low | 2.027 → 2.143 | 0.192 → 0.232 | 0.008 → 0.008 | 119.03 |
+| Above, Default | 9.470 → 10.786 | 0.338 → 1.337 | off → 0.055 | 368.04 → 400.07 |
+| Above, Low | 2.823 → 2.906 | 0.277 → 0.299 | off → 0.007 | 110.40 → 119.03 |
+| Immersed, Default | 13.849 → 17.428 | 0.184 → 0.576 | 0.017 → 0.128 | 541.59 → 565.00 |
+| Immersed, Low | 2.027 → 2.223 | 0.192 → 0.233 | 0.008 → 0.008 | 119.03 |
 
 The Default frame includes the cost of masked water instances. When
-immersed it also includes a second terrain draw and masked sky instances,
-which are charged to the opaque and sky passes. Low needs neither at 1×.
+immersed with fog it also includes four terrain draws and masked sky
+instances, charged to the opaque and sky passes. Low needs neither at 1×.
 
 The exit target stays with the scene targets. At 1080p the Default
 per-sample depth copy adds 32.03 MiB on first use, including 23.41 MiB

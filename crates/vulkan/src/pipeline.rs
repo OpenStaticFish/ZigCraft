@@ -23,6 +23,7 @@ pub enum Program {
     Terrain,
     Wireframe,
     Water,
+    WaterMs,
     Outline,
     Hand,
     Ssao(u8),
@@ -82,6 +83,15 @@ impl Program {
                 (14, TEX),
                 (15, TEX),
                 (16, TEX),
+            ],
+            WaterMs => &[
+                (0, UBO),
+                (1, TEX),
+                (5, SSBO),
+                (14, TEX),
+                (15, TEX),
+                (16, TEX),
+                (17, TEX),
             ],
             Ssao(_) => &[(0, TEX), (1, TEX), (2, TEX), (3, UBO)],
             Blur | Down | Fxaa | Ui | ShadowPreview | WaterExitResolve => &[(0, TEX)],
@@ -164,6 +174,7 @@ impl Program {
                 shader!("cloud_composite.frag"),
             ),
             Water => (shader!("water.vert"), shader!("water.frag")),
+            WaterMs => (shader!("water.vert"), shader!("water_ms.frag")),
             Shadow => (shader!("shadow.vert"), shader!("shadow.frag")),
             ShadowPreview => (shader!("debug_shadow.vert"), shader!("debug_shadow.frag")),
             Ui => (shader!("ui_rml.vert"), shader!("ui_rml_tex.frag")),
@@ -217,6 +228,7 @@ impl Program {
                 | Terrain
                 | Wireframe
                 | Water
+                | WaterMs
                 | Outline
                 | Hand
         )
@@ -232,6 +244,7 @@ impl Program {
                 | Terrain
                 | Wireframe
                 | Water
+                | WaterMs
                 | WaterDepth
                 | WaterExit
                 | Outline
@@ -272,7 +285,7 @@ impl Program {
                 (16, F::R32_UINT),
                 (28, F::R32_UINT),
             ],
-            Terrain | Hand | Reflection | Wireframe | Water => &[
+            Terrain | Hand | Reflection | Wireframe | Water | WaterMs => &[
                 (0, F::R32G32B32_SFLOAT),
                 (12, F::R32_UINT),
                 (16, F::R32_UINT),
@@ -479,13 +492,13 @@ impl Pipeline {
                 kind.depth()
                     && !matches!(
                         kind,
-                        Sky | Outline | Water | Cloud | CloudDry | CloudComposite
+                        Sky | Outline | Water | WaterMs | Cloud | CloudDry | CloudComposite
                     ),
             )
             .depth_compare_op(vk::CompareOp::GREATER_OR_EQUAL);
         let attachment = vk::PipelineColorBlendAttachmentState::default()
             .color_write_mask(vk::ColorComponentFlags::RGBA)
-            .blend_enable(matches!(kind, Ui | Water | CloudComposite))
+            .blend_enable(matches!(kind, Ui | Water | WaterMs | CloudComposite))
             .src_color_blend_factor(vk::BlendFactor::SRC_ALPHA)
             .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
             .src_alpha_blend_factor(vk::BlendFactor::ONE)

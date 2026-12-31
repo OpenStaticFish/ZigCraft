@@ -1459,6 +1459,91 @@ fn water_msaa_hidden_exits_do_not_tint_visible_samples() -> Result<()> {
     assert_eq!(center(&mut r, &f)?, reference, "sky with hidden exit");
     f.draws[1].model.w_axis.x += 2.;
     assert_ne!(center(&mut r, &f)?, reference, "sky with exposed exit");
+
+    // Both exits precede the fading wall, but only the farther exit is
+    // inside the horizon transition. Offset the wall so its diagonal
+    // doesn't split the pixel into two separately shaded triangles.
+    wall.model = Mat4::from_translation(Vec3::new(0.4, 0., -29.));
+    let distant = Draw::new(exit.mesh, Vec3::NEG_Z * 16., Layer::Water);
+    for indirect in [false, true] {
+        f.settings.indirect = indirect;
+        wall.tint = Vec3::ONE;
+        for draws in [[wall, bank], [bank, wall]] {
+            f.draws = vec![draws[0], draws[1], distant];
+            let reference = center(&mut r, &f)?;
+            f.draws.push(exit);
+            assert_eq!(center(&mut r, &f)?, reference, "hidden fading exit");
+            f.draws[3].model.w_axis.x += 2.;
+            assert_ne!(center(&mut r, &f)?, reference, "exposed fading exit");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn water_msaa_bank_contact_tracks_samples_instead_of_pixel_center() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    if r.backend().sampled_depth_counts() & 4 == 0 {
+        eprintln!("Skipping bank contact: no 4x sampled depth");
+        return Ok(());
+    }
+    f.settings.msaa_samples = 4;
+    f.settings.geometry_prepass = true;
+    f.settings.reflections = false;
+    f.settings.clouds = false;
+    f.camera.forward = Vec3::NEG_Y;
+    f.camera.up = Vec3::NEG_Z;
+    let mut plane = quad();
+    for v in &mut plane {
+        let [x, y, _] = v.pos;
+        v.pos = [x, 0., -y];
+        v.normal = 0x7fff0000;
+    }
+    let mesh = r.upload_mesh(&plane)?;
+    let pitch = (f.camera.fov_y * 0.5).tan() / 90.;
+    let bank = |edge: f32| {
+        let mut draw = Draw::new(
+            mesh,
+            Vec3::new(-1. + edge * pitch * 2.04, -2.04, 0.),
+            Layer::Opaque,
+        );
+        draw.tint = Vec3::ZERO;
+        draw
+    };
+    // A black bed matches the clear color. Moving its edge across the
+    // pixel center changes prepass depth but touches no 4x sample.
+    f.draws = vec![Draw::new(mesh, Vec3::NEG_Y * 2., Layer::Water)];
+    let open = center(&mut r, &f)?;
+    f.draws.push(bank(1.));
+    let full = center(&mut r, &f)?;
+    f.draws[1] = bank(0.55);
+    let partial = center(&mut r, &f)?;
+    f.draws[1] = bank(0.45);
+    assert_eq!(center(&mut r, &f)?, partial);
+    assert_eq!(r.backend().effective_samples(), Some(4));
+    assert!(!r.backend().water_exit_fallback());
+    assert_ne!(partial, open);
+    assert_ne!(partial, full);
+
+    // Only the right two samples contain water. A center-covering bank on
+    // the left must contribute neither foam nor absorption to either ray.
+    f.draws[0].model.w_axis.x = 1. + pitch;
+    f.draws.pop();
+    let exposed = center(&mut r, &f)?;
+    f.draws.push(bank(0.55));
+    assert_eq!(center(&mut r, &f)?, exposed);
+    f.draws[1] = bank(1.);
+    let contact = center(&mut r, &f)?;
+    assert_ne!(contact, exposed);
+
+    // Restore writable depth for the hand without losing scene color.
+    let hand = r.upload_mesh(&quad())?;
+    f.draws
+        .push(Draw::new(hand, Vec3::new(1.5, 0., -2.), Layer::Hand));
+    assert_eq!(center(&mut r, &f)?, contact);
+    f.draws[2].model.w_axis.x = 0.;
+    assert_ne!(center(&mut r, &f)?, contact);
     Ok(())
 }
 

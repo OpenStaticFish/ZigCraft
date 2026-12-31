@@ -117,7 +117,7 @@ layout(set = 0, binding = 4) uniform sampler2DArray uShadowMapsRegular;
 layout(push_constant) uniform ModelUniforms {
     mat4 model;
     vec4 color_override;
-    float dry_samples;
+    float sample_index;
 } model_data;
 
 // Poisson Disk for PCF (16-sample)
@@ -538,28 +538,13 @@ void main() {
 
     AtlasUV uv = cutoutUV(vTileID, vTexCoord);
 
-    // Depth testing can hide any subset of this primitive, even when a
-    // foreground bank is drawn later. Never average dry and wet samples
-    // into one fragment. Only mixed pixels need the second lighting pass.
     float entry = waterEntryWeight(vFragPosWorld, vViewDepth, false);
-    int samples = int(abs(global.horizon_color.w));
-    // Classify the same slots in both draws, even if early depth rejection
-    // changes the invocation's input mask. Raster coverage still intersects
-    // the output mask in fixed function.
-    int mask = samples > 0 && samples < 32 ? (1 << samples) - 1 : -1;
-    int dry = 0;
-    if (entry > 0.0 && samples > 0) dry = waterDrySamples(vViewDepth, receiverSlope);
-    if (model_data.dry_samples > 0.5) {
-        if (dry == 0 || dry == mask) discard;
-        mask = dry;
-        entry = 0.0;
-    } else if (dry == mask) {
-        entry = 0.0;
-    } else {
-        mask &= ~dry;
-    }
+    int index = int(model_data.sample_index);
+    bool fading = global.params.z > 0.5 && global.water_top != global.water_bottom
+               && streamEdge(vFragPosWorld.xz, global.fog_color.w) > 0.0;
+    int mask = terrainWaterMask(vViewDepth, receiverSlope, skyRay, fading, index, entry);
+    if (mask == 0) discard;
     gl_SampleMask[0] = mask;
-    mask &= gl_SampleMaskIn[0];
 
     // The mirrored eye is below the water. Don't let the bed or submerged
     // banks occlude the reflected sky and above-water geometry.
@@ -639,7 +624,7 @@ void main() {
         float rawFog = clamp(1.0 - exp(-viewDistance * global.params.y), 0.0, 1.0);
         float fogFactor = rawFog * rawFog * 0.72 * atmosphericVisibility;
         color = mirrorPlane < 0.0 ? mix(color, global.fog_color.rgb, fogFactor)
-                                  : edgeFog(color, vFragPosWorld, fogFactor, skyRay, skyPixel, mask);
+                                  : edgeFog(color, vFragPosWorld, fogFactor, skyRay, skyPixel, index);
     }
 
     if (entry > 0.0) {

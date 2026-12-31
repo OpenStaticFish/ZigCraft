@@ -58,5 +58,5 @@ void main() {
     gl_SampleMask[0] = mask;
     FragColor = vec4(skyBackground(dir, pc.horizon_color.rgb, pc.sky_color,
         pc.time.z, normalize(pc.sun_dir.xyz), global.sun_color.rgb * pc.params.z,
-        pc.params.w, footprint, mask), 1.0);
+        pc.params.w, footprint, vSample), 1.0);
 }

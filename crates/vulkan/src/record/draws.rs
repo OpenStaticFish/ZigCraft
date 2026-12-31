@@ -64,7 +64,7 @@ impl Recording<'_> {
             && matches!(program, Program::Geometry | Program::Shadow)
         {
             self.tex(TextureId::WHITE, Sampler::Nearest)
-        } else if program == Program::Water {
+        } else if matches!(program, Program::Water | Program::WaterMs) {
             self.tex(TextureId::ATLAS, atlas)
         } else {
             self.sampled(self.resources.textures.cutout_atlas(), atlas)
@@ -111,18 +111,38 @@ impl Recording<'_> {
                 self.sampled(&t.depth, Sampler::Nearest),
                 instances,
             ]),
-            Program::Water => set(&[
-                globals,
-                diffuse,
-                instances,
-                self.sampled(&t.fixed.reflection, Sampler::Linear),
-                if !settings.water_uses_depth() {
+            Program::Water | Program::WaterMs => {
+                let prepass = if !settings.water_uses_depth() {
                     self.tex(TextureId::WHITE, Sampler::Nearest)
                 } else {
                     self.sampled(&t.geometry_depth, Sampler::Nearest)
-                },
-                water_exit(),
-            ]),
+                };
+                let reflection = self.sampled(&t.fixed.reflection, Sampler::Linear);
+                if program == Program::WaterMs {
+                    let depth = t
+                        .depth
+                        .descriptor(self.resources.samplers.get(Sampler::Nearest))
+                        .image_layout(Layout::DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+                    set(&[
+                        globals,
+                        diffuse,
+                        instances,
+                        reflection,
+                        prepass,
+                        water_exit(),
+                        Binding::Image(depth),
+                    ])
+                } else {
+                    set(&[
+                        globals,
+                        diffuse,
+                        instances,
+                        reflection,
+                        prepass,
+                        water_exit(),
+                    ])
+                }
+            }
             _ => {
                 let [r, g, b] = t.fixed.radiance[self.lpv]
                     .each_ref()
@@ -353,12 +373,16 @@ impl Recording<'_> {
         layer: Layer,
         cascade: Option<usize>,
     ) -> Result<()> {
-        self.draw_masked(program, layer, cascade, false)?;
-        // One additional draw covers the complementary samples of mixed
-        // terrain fragments, independent of the order of opaque occluders.
-        if matches!(program, Program::Terrain | Program::Wireframe) && self.water_samples(true) > 1
-        {
-            self.draw_masked(program, layer, cascade, true)?;
+        let mut draws = 1;
+        if matches!(program, Program::Terrain | Program::Wireframe) {
+            // Without stream fade there are only wet and dry groups.
+            draws = self.water_samples(true);
+            if !self.commands.frame.settings.fog {
+                draws = draws.min(2);
+            }
+        }
+        for index in 0..draws {
+            self.draw_masked(program, layer, cascade, index)?;
         }
         Ok(())
     }
@@ -368,7 +392,7 @@ impl Recording<'_> {
         program: Program,
         layer: Layer,
         cascade: Option<usize>,
-        dry_samples: bool,
+        sample_index: u32,
     ) -> Result<()> {
         let commands = self.commands;
         let indices = if let Some(i) = cascade {
@@ -384,7 +408,7 @@ impl Recording<'_> {
         // available for selecting a sample without sample-rate shading.
         let instances = if program == Program::CloudDry && !self.gpu.sample_shading {
             self.resources.targets.key.samples.as_raw()
-        } else if program == Program::Water {
+        } else if matches!(program, Program::Water | Program::WaterMs) {
             self.water_samples(false)
         } else {
             1
@@ -395,7 +419,7 @@ impl Recording<'_> {
             .iter()
             .find(|b| b.matches(program, layer, cascade));
         let (mut calls, mut vertices) = if let Some(batch) = batch {
-            self.indirect(batch, p, dry_samples)
+            self.indirect(batch, p, sample_index)
         } else {
             (0, 0)
         };
@@ -425,7 +449,16 @@ impl Recording<'_> {
             let mut push = [0f32; 21];
             push[..16].copy_from_slice(&model.to_cols_array());
             push[16..20].copy_from_slice(&color);
-            push[20] = f32::from(dry_samples);
+            push[20] = if program == Program::Water {
+                // The prepass still supplies lava at every sample count, but
+                // is only a valid bank contact at 1x, including on fallback.
+                f32::from(
+                    commands.frame.settings.water_uses_depth()
+                        && self.resources.targets.msaa.is_none(),
+                )
+            } else {
+                sample_index as f32
+            };
             p.push(self.cmd, &push);
             // SAFETY: Every slice is exclusively allocated inside this page,
             // retained to frame retirement and encoded with the checked ABI.

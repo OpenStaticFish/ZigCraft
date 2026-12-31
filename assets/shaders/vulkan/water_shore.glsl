@@ -9,38 +9,46 @@ float waterThickness(bool exiting, float eye_distance, vec2 slope, out float ban
     ivec2 pixel = ivec2(gl_FragCoord.xy);
     float surface_z = -vViewDepth; // clip W, not radial distance
     float ray_scale = eye_distance / surface_z;
-    // Missing prepass or a partially covered foreground pixel: moderate
-    // absorption, no contact foam. Never fetch outside a dummy binding.
+    int samples = int(abs(global.horizon_color.w));
+    float entry_z = waterReceiverDepth(surface_z, slope, vSample);
+    // Missing or unreliable depth: moderate absorption, no contact foam.
     float thickness = 4.0;
     float bank_raw = 0.0;
-    if (textureSize(uSceneDepth, 0) == ivec2(global.viewport_size.xy)) {
-        float raw = texelFetch(uSceneDepth, pixel, 0).r;
-        if (raw == 0.0) thickness = open_depth;
-        if (raw > 0.0 && raw < vClipPos.z / vClipPos.w) {
-            bank_raw = raw;
-            thickness = max(waterViewDepth(raw) - surface_z, 0.0) * ray_scale;
+#ifdef WATER_MS_CONTACT
+    // The read-only scene attachment includes the depth-tested opaque and
+    // entity samples. A center hit is not evidence of coverage at this slot.
+    float opaque = texelFetch(uOpaqueSamples, pixel, vSample).r;
+    gl_SampleMask[0] = 1 << vSample;
+#else
+    float opaque = contact.use_prepass > 0.5 ? texelFetch(uSceneDepth, pixel, 0).r : -1.0;
+#endif
+    if (opaque == 0.0) thickness = open_depth;
+    if (opaque > 0.0) {
+        float bank_z = waterViewDepth(opaque);
+        if (bank_z > entry_z) {
+            bank_raw = opaque;
+            thickness = (bank_z - entry_z) * ray_scale;
             bank_distance = thickness;
         }
     }
-    int samples = int(abs(global.horizon_color.w));
     if (samples == 0) return thickness;
     vec4 exits = waterExitDepths(uWaterExit, vSample, samples);
+#ifndef WATER_MS_CONTACT
     if (samples > 1) {
-        // Open surfaces usually have no exit in any lane. One instance can
-        // shade that entire group; keep separate paths wherever a hit exists.
+        // Without opaque depth, empty exit slots have identical paths.
         if (exits == vec4(0.0)) {
             gl_SampleMask[0] = vSample % 4 == 0 ? 15 << vSample : 0;
             return thickness;
         }
         gl_SampleMask[0] = 1 << vSample;
     }
+#endif
     float raw = exits[vSample % 4];
     if (raw <= 0.0) return thickness;
-    float entry_z = waterReceiverDepth(surface_z, slope, vSample);
     float exit_z = waterViewDepth(raw);
     if (exit_z <= entry_z) return thickness;
     // A wall beyond the exposed side is dry, even if the gap is shorter
-    // than the foam radius. The opaque hit is still at pixel center.
+    // than the foam radius.
     if (raw > bank_raw) bank_distance = open_depth;
     return min(thickness, (exit_z - entry_z) * ray_scale);
 }

@@ -116,9 +116,10 @@ void main() {
     vTileID = int(tile_id_u16);
     vLava = (aBlockLight >> 24u) & 1u; // Vertex::LAVA_FLAG
     vSample = gl_InstanceIndex;
-    // Like water_exit.vert, use the constant facing of a planar voxel face.
-    // Only entering water can require more than one sample's optical path.
-    if (vSample > 0 && (vLava != 0u || dot(decodedNormal, worldPos.xyz) > 0.0))
+    // Only the material is guaranteed constant across all three vertices.
+    // A shading normal need not be perpendicular to the rasterized plane.
+    // Test facing per fragment so no sample instance clips part of a face.
+    if (vSample > 0 && vLava != 0u)
         gl_Position = vec4(0.0, 0.0, -1.0, 1.0);
     vDistance = length(worldPos.xyz);
     vSkyLight = skylight;

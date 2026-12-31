@@ -64,6 +64,18 @@ struct Recording<'a> {
     terrain_set: Option<vk::DescriptorSet>,
 }
 
+fn water_program(commands: &Commands<'_>, key: Key) -> Program {
+    // WaterExit is omitted when sampled depth or the sample mask is unavailable.
+    if key.samples != vk::SampleCountFlags::TYPE_1
+        && commands.frame.settings.water_uses_depth()
+        && commands.passes.contains(&Pass::WaterExit)
+    {
+        Program::WaterMs
+    } else {
+        Program::Water
+    }
+}
+
 pub(super) fn prepare(
     gpu: &Gpu,
     pipelines: &mut Pipelines,
@@ -93,7 +105,7 @@ pub(super) fn prepare(
             Pass::Entity => &[Terrain],
             Pass::Opaque if commands.frame.settings.wireframe && gpu.caps.wireframe => &[Wireframe],
             Pass::Opaque => &[Terrain],
-            Pass::Water => &[Water],
+            Pass::Water => &[water_program(commands, key)],
             Pass::Outline => &[Outline],
             Pass::Hand => &[Hand],
             Pass::Taa => &[Taa],
@@ -276,17 +288,28 @@ impl Recording<'_> {
         };
         let mut scene_active = false;
         let mut resume_scene = false;
+        let water = water_program(self.commands, self.resources.targets.key);
+        // Opaque and entity draws write depth. The water and cloud composites
+        // and outline only read it. Hand clears it and needs write access again.
+        let read_only = |pass: Pass| {
+            water == Program::WaterMs
+                && matches!(
+                    pass,
+                    Pass::CloudBehindWater | Pass::Water | Pass::Cloud | Pass::Outline
+                )
+        };
         let mut passes = self.commands.passes.iter().copied().peekable();
         while let Some(pass) = passes.next() {
             self.gpu.diagnostics.mark(self.cmd, pass);
             if scene_pass(pass) && !scene_active {
                 let t = self.resources.targets;
                 let color = t.msaa.as_ref().unwrap_or(&t.hdr);
-                self.begin(
+                self.begin_rendering(
                     &[color],
                     Some((&t.depth, None)),
                     t.msaa.as_ref().map(|_| &t.hdr),
                     resume_scene,
+                    read_only(pass),
                 )?;
                 scene_active = true;
             }
@@ -311,7 +334,7 @@ impl Recording<'_> {
                     )?;
                 }
                 Pass::Entity => self.draw(Program::Terrain, Layer::Entity, None)?,
-                Pass::Water => self.draw(Program::Water, Layer::Water, None)?,
+                Pass::Water => self.draw(water, Layer::Water, None)?,
                 Pass::Outline => self.draw(Program::Outline, Layer::Outline, None)?,
                 Pass::Hand => self.hand()?,
                 Pass::Compose => self.compose()?,
@@ -326,11 +349,17 @@ impl Recording<'_> {
                 Pass::Lpv => self.lpv()?,
                 Pass::Culling => self.cull()?,
             }
-            if scene_active && !passes.peek().is_some_and(|p| scene_pass(*p)) {
+            if scene_active
+                && !passes
+                    .peek()
+                    .is_some_and(|p| scene_pass(*p) && read_only(*p) == read_only(pass))
+            {
                 // Account for the multisample resolve with the scene which
                 // produced it, before the subsequent post-processing pass.
                 self.end();
-                resume_scene = passes.peek() == Some(&Pass::CloudLayer);
+                resume_scene = passes
+                    .peek()
+                    .is_some_and(|p| *p == Pass::CloudLayer || scene_pass(*p));
                 if !resume_scene {
                     self.resources.targets.hdr.sampled(self.cmd);
                 }
@@ -354,6 +383,17 @@ impl Recording<'_> {
         resolve: Option<&Image>,
         load: bool,
     ) -> Result<()> {
+        self.begin_rendering(colors, depth, resolve, load, false)
+    }
+
+    fn begin_rendering(
+        &self,
+        colors: &[&Image],
+        depth: Option<(&Image, Option<usize>)>,
+        resolve: Option<&Image>,
+        load: bool,
+        read_only: bool,
+    ) -> Result<()> {
         let primary = colors.first().copied().or(depth.map(|d| d.0)).unwrap();
         let [width, height] = primary.size();
         let area = vk::Rect2D::default().extent(vk::Extent2D { width, height });
@@ -373,11 +413,14 @@ impl Recording<'_> {
         // The full clear also invalidates texels outside this frame's scissor.
         let reflection = primary.view == self.resources.targets.fixed.reflection.view;
         let clear_alpha = if accumulating || reflection { 0. } else { 1. };
-        // Store the otherwise disposable scene attachments across the
-        // cloud pass. Both paths use ordinary (non-transient) memory.
+        // Store disposable scene attachments across cloud and depth layout
+        // changes, including color across the hand's return to writable depth.
         let preserve_scene = depth
             .is_some_and(|(d, _)| d.view == self.resources.targets.depth.view)
-            && self.commands.passes.contains(&Pass::CloudLayer);
+            && (self.commands.passes.contains(&Pass::CloudLayer)
+                || water_program(self.commands, self.resources.targets.key) == Program::WaterMs);
+        let store_scene =
+            preserve_scene && (!load || (read_only && self.commands.passes.contains(&Pass::Hand)));
         for (&image, attachment) in colors.iter().zip(&mut bindings) {
             debug_assert!(
                 !load || preserve_scene || image.store_op == vk::AttachmentStoreOp::STORE
@@ -391,7 +434,7 @@ impl Recording<'_> {
                 } else {
                     vk::AttachmentLoadOp::CLEAR
                 })
-                .store_op(if preserve_scene && !load {
+                .store_op(if store_scene {
                     vk::AttachmentStoreOp::STORE
                 } else {
                     image.store_op
@@ -412,18 +455,23 @@ impl Recording<'_> {
         let colors_info = &bindings[..colors.len()];
         let mut depth_attachment = None;
         if let Some((image, layer)) = depth {
+            let layout = if read_only {
+                Layout::DEPTH_STENCIL_READ_ONLY_OPTIMAL
+            } else {
+                Layout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+            };
             // The validated graph emits 0..4 in order. The first cascade
             // transitions the whole array, subsequent cascades clear/write
             // disjoint layers, and the last publishes all four to samplers.
             // Ordinary depth targets still synchronize repeated writes.
             if layer.is_none_or(|index| index == 0) {
-                image.transition(self.cmd, Layout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+                image.transition(self.cmd, layout);
             }
             let view = layer.map_or(image.view, |i| image.slices[i]);
             depth_attachment = Some(
                 vk::RenderingAttachmentInfo::default()
                     .image_view(view)
-                    .image_layout(Layout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
+                    .image_layout(layout)
                     .load_op(if preserve_scene && load {
                         vk::AttachmentLoadOp::LOAD
                     } else {
