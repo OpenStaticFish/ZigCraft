@@ -1261,12 +1261,56 @@ fn water_planted_edge_and_lava_use_distinct_mesh_boundaries() -> Result<()> {
 
 #[test]
 #[ignore = "requires Vulkan and validation layers"]
+fn water_exits_through_leaf_holes_on_both_sides() -> Result<()> {
+    use zc_meshing::{Mesh, Neighbors};
+    use zc_voxel::{BlockId, Chunk, ChunkPos};
+    let (mut r, mut f) = fixture()?;
+    f.settings.reflections = false;
+    f.settings.textures = true;
+    let mut chunk = Chunk::new(ChunkPos::default());
+    chunk.set_block(2, 4, 5, BlockId::WATER);
+    chunk.set_block(2, 4, 4, BlockId::LEAVES);
+    chunk.set_block(2, 4, 6, BlockId::LEAVES);
+    let mut tiles = [[0; 3]; 256];
+    tiles[BlockId::LEAVES.0 as usize] = [17; 3];
+    let mesh = Mesh::build(
+        &chunk,
+        Neighbors::default(),
+        &zc_meshing::terrain_tiles(tiles),
+    );
+    let leaves = r.upload_mesh(bytemuck::cast_slice(&mesh.cutout))?;
+    let fluid = r.upload_mesh(bytemuck::cast_slice(&mesh.fluid))?;
+    let mut atlas = [255; 16 * 16 * 4];
+    atlas[17 * 4 + 3] = 0;
+    r.set_texture(TextureId::ATLAS, 16, 16, &atlas)?;
+    let mut wall = Draw::new(r.upload_mesh(&quad())?, Vec3::ZERO, Layer::Opaque);
+    wall.tint = Vec3::new(1., 0.3, 0.1);
+    for direction in [Vec3::NEG_Z, Vec3::Z] {
+        f.camera.forward = direction;
+        f.camera.position = Vec3::new(2.5, 4.5, 5.5) + direction * 0.46;
+        wall.model = Mat4::from_translation(f.camera.position + direction * 6.);
+        f.draws = vec![wall];
+        f.camera_water = [[0.; 2]; 4];
+        let dry = center(&mut r, &f)?;
+        f.camera_water = [[4., 5.]; 4];
+        assert_ne!(dry, center(&mut r, &f)?);
+        f.draws.push(Draw::new(leaves, Vec3::ZERO, Layer::Opaque));
+        f.draws.push(Draw::new(fluid, Vec3::ZERO, Layer::Water));
+        let hole = center(&mut r, &f)?;
+        for i in 0..3 {
+            assert!(
+                dry[i].abs_diff(hole[i]) <= 3,
+                "{direction}: {dry:?} vs {hole:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
 fn water_msaa_exit_matches_only_overlapping_terrain_samples() -> Result<()> {
     let (mut r, mut f) = fixture()?;
-    if r.capabilities().msaa_samples & 4 == 0 {
-        return Ok(());
-    }
-    f.settings.msaa_samples = 4;
     f.settings.reflections = false;
     f.settings.clouds = false;
     f.settings.geometry_prepass = false;
@@ -1277,36 +1321,58 @@ fn water_msaa_exit_matches_only_overlapping_terrain_samples() -> Result<()> {
     for v in &mut side {
         v.normal = 0x7fff7fff;
     }
+    let side = r.upload_mesh(&side)?;
     let exit = Draw::new(
-        r.upload_mesh(&side)?,
+        side,
         Vec3::new(-1. + 0.5 * pitch * 0.04, 0., -0.04),
         Layer::Water,
     );
     let id = r.upload_mesh(&quad())?;
-    for direction in [-1., 1.] {
-        let mut wall = Draw::new(
-            id,
-            Vec3::new(direction + 0.5 * pitch * 8., 0., -8.),
-            Layer::Opaque,
-        );
-        wall.tint = Vec3::new(1., 0.1, 0.05);
-        f.draws = vec![wall];
-        f.camera_water = [[0.; 2]; 4];
-        let dry = center(&mut r, &f)?[0];
-        f.camera_water = [[-1., 1.]; 4];
-        let wet = center(&mut r, &f)?[0];
-        assert!(dry.saturating_sub(wet) > 30, "{dry} vs {wet}");
-        f.draws.push(exit);
-        let actual = center(&mut r, &f)?[0];
-        let expected = if direction < 0. && !r.backend().water_exit_fallback() {
-            dry
-        } else {
-            wet
-        };
-        assert!(
-            actual.abs_diff(expected) <= 3,
-            "direction={direction}, {actual} vs {expected} (wet={wet}, dry={dry})"
-        );
+    for samples in [2, 4, 8] {
+        if r.capabilities().msaa_samples & samples == 0 {
+            continue;
+        }
+        f.settings.msaa_samples = samples;
+        for direction in [-1., 1.] {
+            let mut wall = Draw::new(
+                id,
+                Vec3::new(direction + 0.5 * pitch * 8., 0., -8.),
+                Layer::Opaque,
+            );
+            wall.tint = Vec3::new(1., 0.1, 0.05);
+            f.draws = vec![wall];
+            f.camera_water = [[0.; 2]; 4];
+            let dry = center(&mut r, &f)?[0];
+            f.camera_water = [[-1., 1.]; 4];
+            let wet = center(&mut r, &f)?[0];
+            assert!(dry.saturating_sub(wet) > 30, "{dry} vs {wet}");
+            f.draws.push(exit);
+            let actual = center(&mut r, &f)?[0];
+            assert_eq!(r.backend().effective_samples(), Some(samples.into()));
+            let expected = if direction < 0. && !r.backend().water_exit_fallback() {
+                dry
+            } else {
+                wet
+            };
+            assert!(
+                actual.abs_diff(expected) <= 3,
+                "direction={direction}, {actual} vs {expected} (wet={wet}, dry={dry})"
+            );
+            if direction > 0. {
+                // The right samples now also have an exit, but behind the
+                // wall. Only the left samples see the near exit.
+                f.draws.push(Draw::new(
+                    side,
+                    Vec3::new(1. + 0.5 * pitch * 12., 0., -12.),
+                    Layer::Water,
+                ));
+                let mixed = center(&mut r, &f)?[0];
+                assert!(
+                    mixed.abs_diff(wet) <= 3,
+                    "{samples}x mixed={mixed}, wet={wet}, dry={dry}"
+                );
+            }
+        }
     }
     Ok(())
 }

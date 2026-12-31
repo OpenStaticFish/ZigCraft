@@ -1,24 +1,18 @@
 #version 450
 
 layout(set = 0, binding = 0) uniform sampler2DMS exits;
-layout(location = 0) out vec2 depthCoverage;
+layout(location = 0) out vec4 depths;
 
 void main() {
     ivec2 pixel = ivec2(gl_FragCoord.xy);
     int samples = textureSamples(exits);
-    float nearest = 0.0;
-    uint mask = 0u;
-    int hits = 0;
-    for (int i = 0; i < samples; ++i) {
-        float raw = texelFetch(exits, pixel, i).r;
-        // Reverse Z: never average an exit with a gap or a farther face.
-        nearest = max(nearest, raw);
-        if (raw > 0.0) {
-            if (samples <= 16) mask |= 1u << i;
-            else ++hits;
-        }
+    // Copy before the scene reuses depth. Keep every sample, including
+    // gaps: two exits at a step can straddle the same opaque fragment.
+    int rows = (samples + 3) / 4;
+    int first = (pixel.y % rows) * 4;
+    pixel.y /= rows;
+    depths = vec4(0.0);
+    for (int i = 0; i < min(samples, 4); ++i) {
+        depths[i] = texelFetch(exits, pixel, first + i).r;
     }
-    // Store an exact integer in float32 for all game settings. Backend-only
-    // 32x/64x modes exceed its mantissa and retain whole-pixel coverage.
-    depthCoverage = vec2(nearest, samples <= 16 ? float(mask) : float(hits) / float(samples));
 }

@@ -15,19 +15,17 @@ float waterViewDepth(float raw) {
     return planes.x * planes.y / (planes.x + raw * (planes.y - planes.x));
 }
 
-// Only exits on this primitive's samples count. A silhouette can cover
-// just the wet half or just the dry half of the same pixel.
-vec2 waterExitHit(sampler2D image, ivec2 pixel) {
-    vec2 hit = texelFetch(image, pixel, 0).rg;
-    if (global.horizon_color.w == 1.0) {
-        hit.y = float(hit.x > 0.0);
-    } else if (global.horizon_color.w <= 16.0) {
-        uint covered = uint(gl_SampleMaskIn[0]);
-        uint overlap = uint(hit.y) & covered;
-        if (overlap == 0u) return vec2(0.0);
-        hit.y = float(bitCount(overlap)) / float(bitCount(covered));
-    }
-    return hit;
+// Each scene row occupies ceil(samples / 4) rows in the exit image.
+// A single-sample D32 view uses just the first lane.
+vec4 waterExitDepths(sampler2D image, int first, int samples) {
+    ivec2 pixel = ivec2(gl_FragCoord.xy);
+    pixel.y = pixel.y * ((samples + 3) / 4) + first / 4;
+    return texelFetch(image, pixel, 0);
+}
+
+bool waterSampleCovered(int index, int samples) {
+    // Backend-only 64x exceeds the single mask word available here.
+    return samples > 32 || (uint(gl_SampleMaskIn[0]) & (1u << (index & 31))) != 0u;
 }
 
 // Only use local columns for entry within two near-plane distances.

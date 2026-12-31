@@ -193,7 +193,7 @@ impl Program {
         use Program::*;
         match self {
             Shadow | WaterDepth | WaterExit => &[],
-            WaterExitResolve => &[EXIT_COVERAGE],
+            WaterExitResolve => &[FLOAT4],
             Geometry => &[UNORM, VELOCITY],
             Cloud => &[HDR, HDR],
             Ssao(_) | Blur => &[AO],

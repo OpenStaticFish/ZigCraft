@@ -16,16 +16,25 @@ struct WaterPath {
 WaterPath waterPath(vec3 ray, float view_z, bool horizon) {
     WaterPath path = WaterPath(waterEntryWeight(ray, view_z, false), 1.0);
     if (path.entry == 0.0 || global.horizon_color.w == 0.0) return path;
-    vec2 hit = waterExitHit(uWaterExit, ivec2(gl_FragCoord.xy));
-    if (hit.x == 0.0) return path;
-    float exit_z = waterViewDepth(hit.x);
-    if (horizon) {
-        // Fill behind the distant underside before its alpha starts to fade.
-        float fade = streamEdge(ray.xz * (exit_z / view_z), STREAM_FADE_START * global.fog_color.w);
-        path.coverage = mix(1.0, fade, hit.y);
-    } else if (exit_z < view_z * 0.99999) {
-        path.coverage = 1.0 - hit.y;
+    int samples = int(global.horizon_color.w);
+    float covered = 0.0;
+    float dry = 0.0;
+    for (int first = 0; first < samples; first += 4) {
+        vec4 depths = waterExitDepths(uWaterExit, first, samples);
+        for (int i = 0; i < min(samples, 4); ++i) {
+            if (!waterSampleCovered(first + i, samples)) continue;
+            covered += 1.0;
+            if (depths[i] == 0.0) continue;
+            float exit_z = waterViewDepth(depths[i]);
+            if (horizon) {
+                // Fill behind the distant underside before its alpha starts to fade.
+                dry += 1.0 - streamEdge(ray.xz * (exit_z / view_z), STREAM_FADE_START * global.fog_color.w);
+            } else if (exit_z < view_z * 0.99999) {
+                dry += 1.0;
+            }
+        }
     }
+    path.coverage = 1.0 - dry / max(covered, 1.0);
     return path;
 }
 

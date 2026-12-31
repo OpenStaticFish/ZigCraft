@@ -225,7 +225,6 @@ impl Drop for Buffer {
 }
 
 pub const DEPTH: vk::Format = vk::Format::D32_SFLOAT;
-pub const EXIT_COVERAGE: vk::Format = vk::Format::R32G32_SFLOAT;
 pub const HDR: vk::Format = vk::Format::R16G16B16A16_SFLOAT;
 pub const DISPLAY: vk::Format = vk::Format::R8G8B8A8_SRGB;
 pub const UNORM: vk::Format = vk::Format::R8G8B8A8_UNORM;

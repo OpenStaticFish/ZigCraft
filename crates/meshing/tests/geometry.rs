@@ -87,6 +87,36 @@ fn dry_cutouts_leave_the_water_boundary_intact() {
 }
 
 #[test]
+fn water_and_foliage_own_both_faces_even_across_a_seam() {
+    for (west, east) in [(B::LEAVES, B::WATER), (B::WATER, B::LEAVES)] {
+        let mut a = Chunk::new(ChunkPos::default());
+        let mut b = Chunk::new(ChunkPos::new(1, 0));
+        a.set_block(15, 8, 3, west);
+        b.set_block(0, 8, 3, east);
+        let left = Mesh::build(
+            &a,
+            Neighbors {
+                east: Some(&b),
+                ..Default::default()
+            },
+            &TILES,
+        );
+        let right = Mesh::build(
+            &b,
+            Neighbors {
+                west: Some(&a),
+                ..Default::default()
+            },
+            &TILES,
+        );
+        for (id, mesh) in [(west, left), (east, right)] {
+            let counts = (mesh.fluid.len(), mesh.cutout.len());
+            assert_eq!(counts, if id == B::WATER { (36, 0) } else { (0, 36) });
+        }
+    }
+}
+
+#[test]
 fn plants_only_extend_the_fluid_mesh_when_submerged() {
     let mut chunk = Chunk::new(ChunkPos::default());
     chunk.set_block(2, 4, 5, B::WATER);

@@ -20,22 +20,32 @@ float waterThickness(bool exiting, float eye_distance, out float bank_distance) 
             bank_distance = thickness;
         }
     }
-    if (global.horizon_color.w > 0.0) {
-        vec2 hit = waterExitHit(uWaterExit, pixel);
-        float raw = hit.x;
-        if (raw > 0.0 && raw < gl_FragCoord.z) {
+    int samples = int(global.horizon_color.w);
+    float covered = 0.0;
+    float shorter = 0.0;
+    float transmitted = 0.0;
+    for (int first = 0; first < samples; first += 4) {
+        vec4 depths = waterExitDepths(uWaterExit, first, samples);
+        for (int i = 0; i < min(samples, 4); ++i) {
+            if (!waterSampleCovered(first + i, samples)) continue;
+            covered += 1.0;
+            float raw = depths[i];
+            if (raw <= 0.0 || raw >= gl_FragCoord.z) continue;
             float span = max(waterViewDepth(raw) - surface_z, 0.0) * ray_scale;
             // A wall beyond the exposed side is dry, even if the gap is
             // shorter than the foam radius. Only a nearer bank can foam.
             if (span < bank_distance) bank_distance = open_depth;
-            // Resolve partial silhouettes in transmission space. Never
-            // turn an uncertain water/air edge into a bright bank.
-            if (hit.y < 1.0 && span < thickness) {
-                float t = mix(waterTransmission(thickness), waterTransmission(span), hit.y);
-                return -log(max(t, 1e-6)) / WATER_ABSORPTION;
+            if (span < thickness) {
+                if (samples == 1) return span;
+                shorter += 1.0;
+                transmitted += waterTransmission(span);
             }
-            thickness = min(thickness, span);
         }
+    }
+    // Resolve the covered paths in transmission space, not depth space.
+    if (shorter > 0.0) {
+        transmitted += (covered - shorter) * waterTransmission(thickness);
+        return -log(max(transmitted / covered, 1e-6)) / WATER_ABSORPTION;
     }
     return thickness;
 }

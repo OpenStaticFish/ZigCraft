@@ -271,14 +271,27 @@ impl Targets {
             }
             OptionalTarget::WaterExit => {
                 if self.water_exit.is_none() {
+                    let mut size = self.key.size;
                     let format = if self.key.samples == Samples::TYPE_1 {
                         DEPTH
                     } else {
-                        EXIT_COVERAGE
+                        // Four independent reverse-Z depths per texel. Keep
+                        // higher sample groups in consecutive rows.
+                        let rows = self.key.samples.as_raw().div_ceil(4);
+                        let limit = gpu
+                            .caps
+                            .max_texture_size
+                            .min(gpu.limits.max_framebuffer_height)
+                            .min(gpu.limits.max_viewport_dimensions[1]);
+                        if size[1] > limit / rows {
+                            return Err(RenderError::Unsupported("water exit sample rows"));
+                        }
+                        size[1] *= rows;
+                        FLOAT4
                     };
                     self.water_exit = Some(Image::new_with_limit(
                         gpu,
-                        ImageInfo::target(self.key.size, format),
+                        ImageInfo::target(size, format),
                         options.water_exit_budget,
                     )?);
                 }
