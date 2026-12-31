@@ -61,6 +61,8 @@ pub struct InputFrame {
     pub minimized: bool,
     pub quit: bool,
     held: HashSet<ButtonId>,
+    muted: HashSet<ButtonId>,
+    mute_stick: bool,
     interrupted: bool,
 }
 
@@ -77,6 +79,8 @@ impl Default for InputFrame {
             minimized: false,
             quit: false,
             held: HashSet::new(),
+            muted: HashSet::new(),
+            mute_stick: false,
             interrupted: false,
         }
     }
@@ -101,6 +105,8 @@ impl InputFrame {
     fn interrupt(&mut self) {
         self.interrupted = true;
         self.held.clear();
+        self.muted.clear();
+        self.mute_stick = false;
         self.events.clear();
         self.scroll = Vec2::ZERO;
         self.delta = Vec2::ZERO;
@@ -108,7 +114,14 @@ impl InputFrame {
         self.right_stick = Vec2::ZERO;
     }
     pub fn held(&self, button: ButtonId) -> bool {
-        self.held.contains(&button)
+        self.held.contains(&button) && !self.muted.contains(&button)
+    }
+    /// Returning from a modal map must not turn a held pan into walking,
+    /// or recenter into jumping. Preserve physical state for pad edge detection.
+    pub fn consume_held(&mut self) {
+        self.muted.extend(&self.held);
+        self.mute_stick |= self.left_stick != Vec2::ZERO;
+        self.left_stick = Vec2::ZERO;
     }
     pub fn pressed(&self, key: ButtonId) -> bool {
         self.presses().any(|b| b == key)
@@ -153,6 +166,7 @@ impl InputFrame {
                     self.held.insert(*button);
                 } else {
                     self.held.remove(button);
+                    self.muted.remove(button);
                 }
                 self.pointer = *pointer;
             }
@@ -232,13 +246,19 @@ impl InputFrame {
                 );
             }
             Event::MouseWheel {
-                x, y, direction, ..
+                x,
+                y,
+                direction,
+                mouse_x,
+                mouse_y,
+                ..
             } => {
                 let factor = if direction == MouseWheelDirection::Flipped {
                     -1.
                 } else {
                     1.
                 };
+                self.push(InputEvent::Pointer(Vec2::new(mouse_x, mouse_y) * scale));
                 self.push(InputEvent::Scroll(Vec2::new(x, y) * factor));
             }
             _ => {}
@@ -250,6 +270,10 @@ impl InputFrame {
         let pad = pad.filter(|_| self.focused && !self.minimized);
         let axis = |a| pad.map_or(0., |p| p.axis(a) as f32 / 32767.);
         self.left_stick = deadzone(Vec2::new(axis(Axis::LeftX), -axis(Axis::LeftY)));
+        self.mute_stick &= self.left_stick != Vec2::ZERO;
+        if self.mute_stick {
+            self.left_stick = Vec2::ZERO;
+        }
         self.right_stick = deadzone(Vec2::new(axis(Axis::RightX), axis(Axis::RightY)));
         for (button, mapped) in [
             (Button::South, P::South),
@@ -274,7 +298,7 @@ impl InputFrame {
     }
     fn set_pad(&mut self, pad: PadButton, active: bool) {
         let id = ButtonId::Pad(pad);
-        if active != self.held(id) {
+        if active != self.held.contains(&id) {
             self.button(id, active);
         }
     }

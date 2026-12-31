@@ -323,6 +323,7 @@ impl Session<'_> {
             let events = h.platform.poll();
             if events.interrupted() {
                 self.play.game.release_input();
+                self.ui.map.interrupt();
             }
             if events.quit {
                 if bounded

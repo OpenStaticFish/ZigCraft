@@ -337,6 +337,9 @@ impl Interface {
         }
         if before != self.menu.screen || consume || captured != self.capture() {
             play.game.release_input();
+            if before == Screen::Map {
+                platform.input.consume_held();
+            }
             platform.input.events.clear();
             self.wants_text = false;
             consume = true;
@@ -433,6 +436,7 @@ impl Interface {
                 )
             };
             let input = wants_input.then_some(platform);
+            let extent = renderer.extent();
             self.gui
                 .draw(renderer, input, &mut frame.ui, scale, elapsed, |ctx| {
                     let play = &*view.play;
@@ -462,7 +466,7 @@ impl Interface {
                         }
                         Screen::Map => {
                             self.map
-                                .draw(ctx, play.game.eye(), play.game.player.forward())
+                                .draw(ctx, play.game.eye(), play.game.player.forward(), extent)
                         }
                         _ => {
                             if let Some(page) = &page {
@@ -590,6 +594,97 @@ impl Interface {
 mod tests {
     use super::*;
     use zc_renderer::recording::Recorder;
+
+    #[test]
+    fn map_input_never_reaches_gameplay_on_close_or_focus_loss() -> Result<()> {
+        use crate::{Paths, Presets, bindings::Bindings};
+        use zc_platform::{ButtonId, InputEvent};
+        use zc_world::WorldConfig;
+
+        let root = tempfile::tempdir()?;
+        let assets =
+            Assets::new(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets"));
+        let paths = Paths::discover(Some(root.path()));
+        let mut settings = Settings::default();
+        let presets = Presets::load(assets.path())?;
+        let menu = Menu::new(
+            &assets,
+            &paths,
+            &presets,
+            &settings,
+            Bindings::default(),
+            true,
+        );
+        let mut ui = Interface::new(menu, &assets, false)?;
+        ui.menu.screen = Screen::Playing;
+        let mut renderer = Renderer::new(Recorder {
+            size: [1280, 720],
+            ..Default::default()
+        });
+        let mut play = Play::open(
+            WorldConfig {
+                workers: 1,
+                render_distance: 1,
+                ..Default::default()
+            },
+            &settings,
+            [[0; 3]; 256],
+            None,
+        )?;
+        let mut platform = Platform::new(None, false)?;
+        let toggle = ButtonId::Key(109);
+        let pan = ButtonId::Key(100);
+        for hz in [20, 144] {
+            let mut tick = |platform: &mut Platform| -> Result<Input> {
+                let input = ui.input(
+                    &mut renderer,
+                    platform,
+                    &mut play,
+                    &mut settings,
+                    1. / hz as f64,
+                )?;
+                platform.input.begin();
+                Ok(input)
+            };
+            for frame in 0..6 {
+                let f = &mut platform.input;
+                match frame {
+                    0 | 4 => {
+                        f.button(toggle, true);
+                        f.button(toggle, false);
+                    }
+                    1 | 3 => {
+                        f.button(pan, true);
+                        f.push(InputEvent::Pointer(glam::Vec2::new(640., 360.)));
+                        f.button(ButtonId::Mouse(1), true);
+                        f.button(ButtonId::Mouse(3), true);
+                    }
+                    2 => {
+                        f.push(InputEvent::Focus(false));
+                        f.push(InputEvent::Focus(true));
+                    }
+                    _ => {}
+                }
+                let input = tick(&mut platform)?;
+                assert_eq!(input.controls.movement, glam::Vec2::ZERO);
+                assert!(input.commands.is_empty());
+            }
+            for button in [pan, ButtonId::Mouse(1), ButtonId::Mouse(3)] {
+                platform.input.button(button, false);
+            }
+            platform.input.button(pan, true);
+            platform.input.button(ButtonId::Mouse(1), true);
+            let resumed = tick(&mut platform)?;
+            assert_eq!(resumed.controls.movement, glam::Vec2::X);
+            assert!(matches!(
+                resumed.commands.as_slice(),
+                [zc_game::Command::Break]
+            ));
+            platform.input.button(pan, false);
+            platform.input.button(ButtonId::Mouse(1), false);
+        }
+        Ok(())
+    }
 
     #[test]
     fn close_request_retains_the_session_until_a_failed_save_can_be_retried() -> Result<()> {

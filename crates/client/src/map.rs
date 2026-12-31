@@ -1,6 +1,8 @@
 //! Map input in framebuffer coordinates. A slow map generation never blocks
 //! interaction. Pan and zoom reproject the last completed texture immediately.
 mod grid;
+mod navigation;
+mod raster;
 
 use crate::bindings::{Action, Bindings};
 use anyhow::Result;
@@ -40,8 +42,10 @@ pub struct Map {
     target_center: Vec2,
     target_zoom: f32,
     velocity: Vec2,
+    keyboard: Vec3,
     drag: Option<Vec2>,
-    loaded: Option<(MapView, MapPass)>,
+    pointer: Option<Vec2>,
+    rasters: raster::Rasters,
 }
 
 impl Default for Map {
@@ -52,8 +56,10 @@ impl Default for Map {
             target_center: Vec2::ZERO,
             target_zoom: 4.,
             velocity: Vec2::ZERO,
+            keyboard: Vec3::ZERO,
             drag: None,
-            loaded: None,
+            pointer: None,
+            rasters: raster::Rasters::default(),
         }
     }
 }
@@ -61,16 +67,14 @@ impl Default for Map {
 impl Map {
     pub fn open(&mut self, eye: Vec3) {
         self.center = bounded(Vec2::new(eye.x, eye.z));
-        self.target_center = self.center;
-        self.target_zoom = self.zoom;
-        self.velocity = Vec2::ZERO;
-        self.drag = None;
-        self.loaded = None;
+        self.interrupt();
+        self.pointer = None;
+        self.rasters = raster::Rasters::default();
     }
     pub fn close<B: Backend>(&mut self, world: &mut World, renderer: &mut Renderer<B>) {
-        self.loaded = None;
+        self.interrupt();
         world.cancel_map();
-        renderer.remove_texture(TextureId::MAP);
+        self.rasters.clear(renderer);
     }
     pub fn view(&self) -> MapView {
         Self::raster(self.center, self.zoom)
@@ -87,100 +91,12 @@ impl Map {
     pub fn ready(&self) -> bool {
         self.center == self.target_center
             && self.zoom == self.target_zoom
-            && self.loaded == Some((self.view(), MapPass::Full))
+            && self.rasters.detail == Some((self.view(), MapPass::Full))
     }
-    pub fn input(
-        &mut self,
-        inputs: &InputFrame,
-        bindings: &Bindings,
-        eye: Vec3,
-        [w, h]: [u32; 2],
-        dt: f32,
-    ) {
-        let dt = dt.clamp(0., 0.1);
-        let extent = Vec2::new(w as f32, h as f32);
-        let side = (extent.min_element() * SCREEN_FRACTION).max(1.);
-        let offset = inputs.pointer - extent * 0.5;
-        let over_map = offset.abs().max_element() <= side * 0.5;
-        let held = |action| f32::from(u8::from(bindings.held(inputs, action)));
-        let rate =
-            (held(Action::MapZoomIn) - held(Action::MapZoomOut)) * 2. * dt + inputs.scroll.y * 0.28;
-        self.target_zoom = (self.target_zoom * (-rate).exp()).clamp(0.05, MAX_ZOOM);
-        if inputs.scroll.y != 0. && over_map {
-            // Wheel input is immediate. Anchor the world point in the
-            // displayed view even if a keyboard animation is still running.
-            self.center =
-                bounded(self.center + offset * (self.zoom - self.target_zoom) * (MAP_UNITS / side));
-            self.zoom = self.target_zoom;
-            self.target_center = self.center;
-            self.velocity = Vec2::ZERO;
-        }
-        self.zoom = approach(
-            self.zoom,
-            self.target_zoom,
-            1. - (-30. * dt).exp(),
-            self.target_zoom * 0.0001,
-        );
-        let pixel = self.zoom * MAP_UNITS / side;
-        let left = ButtonId::Mouse(1);
-        if over_map && inputs.pressed(left) {
-            self.drag = Some(inputs.pointer);
-            self.target_center = self.center;
-            self.velocity = Vec2::ZERO;
-        }
-        if !inputs.held(left) {
-            self.drag = None;
-        }
-        if let Some(last) = self.drag {
-            let delta = (last - inputs.pointer) * pixel;
-            self.center = bounded(self.center + delta);
-            self.target_center = self.center;
-            let speed = (delta / dt.max(0.001)).clamp_length_max(900. * self.zoom);
-            self.velocity = self.velocity.lerp(speed, 1. - (-dt * 28.).exp());
-            self.drag = Some(inputs.pointer);
-        } else {
-            self.velocity *= (-dt * 12.).exp();
-            if self.velocity.length() < pixel {
-                self.velocity = Vec2::ZERO;
-            }
-            let pan = bindings.movement(inputs).clamp_length_max(1.) * Vec2::new(1., -1.);
-            self.target_center =
-                bounded(self.target_center + (self.velocity + pan * 320. * self.zoom) * dt);
-        }
-        if bindings.pressed(inputs, Action::MapCenter) {
-            self.target_center = bounded(Vec2::new(eye.x, eye.z));
-            self.drag = None;
-            self.velocity = Vec2::ZERO;
-        }
-        let step = 1. - (-35. * dt).exp();
-        self.center = Vec2::new(
-            approach(self.center.x, self.target_center.x, step, pixel * 0.1),
-            approach(self.center.y, self.target_center.y, step, pixel * 0.1),
-        );
-    }
-    pub fn update<B: Backend>(
-        &mut self,
-        world: &mut World,
-        renderer: &mut Renderer<B>,
-    ) -> Result<()> {
-        // Generate the destination once. Reproject the previous texture
-        // while the camera eases, without restarting the worker each frame.
-        world.request_map(Self::raster(self.target_center, self.target_zoom))?;
-        if let Some(image) = world.poll_map()? {
-            renderer.set_texture(
-                TextureId::MAP,
-                image.view.width,
-                image.view.height,
-                &image.rgba,
-            )?;
-            self.loaded = Some((image.view, image.pass));
-        }
-        Ok(())
-    }
-    pub fn draw(&self, ctx: &Context, eye: Vec3, forward: Vec3) {
+    pub fn draw(&self, ctx: &Context, eye: Vec3, forward: Vec3, extent: [u32; 2]) {
         let screen = ctx.content_rect();
-        let side = screen.size().min_elem() * SCREEN_FRACTION;
-        let square = Rect::from_center_size(screen.center(), vec2(side, side));
+        let square = navigation::Viewport::new(extent).square(ctx.pixels_per_point());
+        let side = square.width();
         let painter = ctx.layer_painter(LayerId::new(Order::Middle, "map".into()));
         painter.rect_filled(screen, 0, Color32::from_black_alpha(185));
         painter.rect_filled(square.expand(5.), 4, Color32::from_rgb(21, 35, 42));
@@ -190,26 +106,7 @@ impl Map {
             let [u, v] = view.map_point(x, z);
             square.min + vec2(u, v) * (side / SIZE as f32)
         };
-        if let Some((previous, _)) = self.loaded {
-            let rect = Rect::from_center_size(
-                anchor(previous.center_x, previous.center_z),
-                vec2(side, side) * (previous.scale / view.scale),
-            );
-            map.image(
-                egui::TextureId::User(TextureId::MAP.0.into()),
-                rect,
-                Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
-                Color32::WHITE,
-            );
-        } else {
-            painter.text(
-                square.center(),
-                Align2::CENTER_CENTER,
-                "Mapping terrain…",
-                FontId::proportional(17.),
-                Color32::LIGHT_GRAY,
-            );
-        }
+        self.rasters.draw(&map, square, view);
         grid::draw(&map, square, view);
         let point = anchor(eye.x, eye.z);
         if square.contains(point) {
@@ -264,6 +161,53 @@ mod tests {
     use super::*;
 
     #[test]
+    fn motion_trace() {
+        use zc_platform::InputEvent::{Pointer, Scroll};
+        for hz in [20, 144] {
+            let mut map = Map::default();
+            let eye = Vec3::new(-512., 80., -256.);
+            map.open(eye);
+            let mut f = InputFrame::default();
+            let tick = |m: &mut Map, f: &mut InputFrame| {
+                m.input(f, &Bindings::default(), eye, [1280, 720], 1. / hz as f32);
+                eprintln!(
+                    "{hz} x={} v={} zoom={} target={}",
+                    m.center.x, m.velocity.x, m.zoom, m.target_zoom
+                );
+                f.begin();
+            };
+            f.push(Pointer(Vec2::new(640., 360.)));
+            f.button(ButtonId::Mouse(1), true);
+            f.push(Pointer(Vec2::new(760., 360.)));
+            tick(&mut map, &mut f);
+            assert!((map.center.x + 699.546).abs() < 0.01);
+            f.push(Pointer(Vec2::new(560., 360.)));
+            tick(&mut map, &mut f);
+            assert!(map.velocity.x > 0.);
+            f.push(Pointer(Vec2::new(480., 360.)));
+            f.button(ButtonId::Mouse(1), false);
+            tick(&mut map, &mut f);
+            assert!((map.center.x + 261.939).abs() < 0.01);
+            tick(&mut map, &mut f);
+            assert!(map.velocity.x > 0.);
+            f.push(Scroll(Vec2::new(0., 0.025)));
+            tick(&mut map, &mut f);
+            assert_eq!(map.velocity, Vec2::ZERO);
+            f.button(ButtonId::Key(100), true);
+            f.button(ButtonId::Key(61), true);
+            tick(&mut map, &mut f);
+            assert!(map.target_center.x > map.center.x);
+            let zoom = map.zoom;
+            f.button(ButtonId::Key(100), false);
+            f.button(ButtonId::Key(61), false);
+            f.button(ButtonId::Key(32), true);
+            tick(&mut map, &mut f);
+            assert_eq!(map.target_center, Vec2::new(eye.x, eye.z));
+            assert_eq!(map.target_zoom, zoom);
+        }
+    }
+
+    #[test]
     fn keys_ease_toward_one_raster_and_recenter_settles_exactly() {
         let mut map = Map::default();
         let mut input = InputFrame::default();
@@ -277,7 +221,7 @@ mod tests {
         assert!(map.target_zoom < map.zoom && map.zoom < 4.);
         assert!(0. < map.center.x && map.center.x < map.target_center.x);
         let destination = Map::raster(map.target_center, map.target_zoom);
-        map.loaded = Some((destination, MapPass::Full));
+        map.rasters.detail = Some((destination, MapPass::Full));
         assert!(!map.ready());
         input = InputFrame::default();
         for _ in 0..30 {
