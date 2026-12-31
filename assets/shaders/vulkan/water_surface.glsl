@@ -17,6 +17,8 @@ vec3 waterMaterial(vec2 p) {
     // footprints independently; neither restarts at a greedy quad edge.
     AtlasUV a = atlasUV(vTileID, mat2(167, -47, 53, 103) * p / 1024.0);
     AtlasUV b = atlasUV(vTileID, mat2(97, 251, -173, 139) * p / 1024.0);
+    // Redundant instances still supply derivatives for neighboring pixels.
+    if (gl_SampleMask[0] == 0) return vec3(0.0);
     float taps = min(global.render_flags.x, 2.0);
     vec3 color = mix(atlasSample(uTexture, a, taps).rgb, atlasSample(uTexture, b, taps).rgb, 0.43);
     // Without mipmaps, fade unresolved detail to a stable estimate of the
@@ -35,13 +37,10 @@ vec3 waterMaterial(vec2 p) {
     return color;
 }
 
-vec3 waterSurface(vec3 face, float seconds, float depth, out vec3 material) {
+vec3 waterSurface(vec3 face, float seconds, float column, out vec3 material) {
     vec3 origin = mod(global.cam_pos.xyz + 512.0, 1024.0) - 512.0;
     vec3 world = vFragPosWorld + origin;
     vec2 p = world.xz;
-    // Project the depth gap onto the vertical so looking along a shallow
-    // shelf doesn't turn it into open sea. Side walls retain their normals.
-    float column = depth * abs(vFragPosWorld.y) / max(-vViewDepth, 0.001);
     float swell = smoothstep(1.0, 7.0, column);
     float strength = mix(0.18, 1.0, swell) * face.y;
 

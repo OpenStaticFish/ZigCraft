@@ -865,6 +865,1054 @@ fn water_mirror_follows_sun_direction_and_clear_sky_transmission_without_a_pass(
 
 #[test]
 #[ignore = "requires Vulkan and validation layers"]
+fn water_depth_tracks_the_scaled_pixel_and_stops_at_the_exit_surface() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.reflections = false;
+    f.settings.resolution_scale = 0.75;
+    f.camera.near = 0.4;
+    f.camera.far = 48.;
+    f.camera.forward = Vec3::NEG_Y;
+    f.camera.up = Vec3::NEG_Z;
+    // A black bed matches the clear color. Moving it can change the result
+    // only through depth; its top edge crosses the middle of the image.
+    let mut plane = quad();
+    for v in &mut plane {
+        let [x, y, _] = v.pos;
+        v.pos = [x * 10., 0., -y * 10.];
+        v.normal = 0x7fff0000;
+    }
+    let mesh = r.upload_mesh(&plane)?;
+    let mut bed = Draw::new(mesh, Vec3::new(0., -3., 10.), Layer::Opaque);
+    bed.tint = Vec3::ZERO;
+    f.draws = vec![Draw::new(mesh, Vec3::NEG_Y * 2., Layer::Water), bed];
+    let partial = capture(&mut r, &f)?;
+    f.draws[1].model = Mat4::from_translation(Vec3::NEG_Y * 3.);
+    let full = capture(&mut r, &f)?;
+    f.draws.pop();
+    let clear = capture(&mut r, &f)?;
+    for x in [5, 160, 314] {
+        assert_eq!(pixel(&partial, x, 40), pixel(&clear, x, 40));
+        assert_eq!(pixel(&partial, x, 140), pixel(&full, x, 140));
+        assert_ne!(pixel(&partial, x, 140), pixel(&clear, x, 140));
+    }
+
+    // No prepass and the reference projection both bind a dummy image.
+    f.settings.geometry_prepass = false;
+    let fallback = center(&mut r, &f)?;
+    assert_ne!(fallback, pixel(&full, 160, 90)[..3]);
+    f.settings.geometry_prepass = true;
+    f.settings.projection_mode = ProjectionMode::Reference;
+    assert_eq!(fallback, center(&mut r, &f)?);
+
+    // Look up from below. A bank beyond the exit is air distance; moving
+    // the eye farther below the surface, however, must increase absorption.
+    f.settings.projection_mode = ProjectionMode::Standard;
+    f.camera.forward = Vec3::Y;
+    f.camera.position.y = -3.;
+    f.camera_water = [[-14., -2.]; 4];
+    let sky = center(&mut r, &f)?;
+    bed.model = Mat4::from_translation(Vec3::NEG_Y);
+    f.draws.push(bed);
+    assert_eq!(center(&mut r, &f)?, sky);
+    f.camera.position.y = -12.;
+    assert_ne!(center(&mut r, &f)?, sky);
+
+    // Looking down across the waterline, the near plane clips the surface
+    // before the eye enters water. The bed must not flash back to dry black.
+    f.camera.forward = Vec3::NEG_Y;
+    f.camera.near = 0.03;
+    f.camera_water = [[-7., -2.]; 4];
+    f.draws[1].model = Mat4::from_translation(Vec3::NEG_Y * 7.);
+    f.camera.position.y = -1.99;
+    let clipped = center(&mut r, &f)?;
+    f.camera.position.y = -2.01;
+    let submerged = center(&mut r, &f)?;
+    f.settings.water = false;
+    let dry = center(&mut r, &f)?;
+    assert!(submerged[2] > dry[2] + 20);
+    assert!(clipped[2].abs_diff(submerged[2]) < 3);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn water_oblique_entry_stops_at_the_side_without_foaming_on_air() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.reflections = false;
+    f.sky.sun_dir = Vec3::Y; // no highlight on the black vertical wall
+    f.camera.position.y = 1.;
+    f.camera.forward = Vec3::new(0., -0.5, -1.);
+    // The central ray enters Y=0 near Z=-2 and leaves through Z=-2.1.
+    let mut top = quad();
+    let mut side = quad();
+    let mut wall = quad();
+    for v in &mut top {
+        v.pos = [v.pos[0], 0., v.pos[1] - 1.1];
+        v.normal = 0x7fff0000;
+    }
+    for v in &mut side {
+        v.pos = [v.pos[0], (v.pos[1] - 1.) * 0.5, -2.1];
+        v.normal = 0x7fff7fff;
+    }
+    for v in &mut wall {
+        v.pos[0] *= 10.;
+        v.pos[1] *= 10.;
+    }
+    let mut backdrop = Draw::new(r.upload_mesh(&wall)?, Vec3::NEG_Z * 8., Layer::Opaque);
+    backdrop.tint = Vec3::ZERO;
+    f.draws = vec![
+        Draw::new(r.upload_mesh(&top)?, Vec3::ZERO, Layer::Water),
+        Draw::new(r.upload_mesh(&side)?, Vec3::ZERO, Layer::Water),
+        backdrop,
+    ];
+    let far = capture(&mut r, &f)?;
+    // The air in front of the entry cannot be absorbed a second time by
+    // the back face. Changing only that face's tint must be invisible.
+    f.draws[1].tint = Vec3::ZERO;
+    assert_eq!(center(&mut r, &f)?, pixel(&far, 160, 90)[..3]);
+    f.draws[1].tint = Vec3::ONE;
+    f.draws[2].model = Mat4::from_translation(Vec3::NEG_Z * 2.18);
+    let close = capture(&mut r, &f)?;
+    f.draws.pop();
+    let clear = capture(&mut r, &f)?;
+    for x in 135..185 {
+        assert_eq!(pixel(&far, x, 90), pixel(&close, x, 90), "air gap at {x}");
+        assert_eq!(pixel(&clear, x, 90), pixel(&close, x, 90), "sky at {x}");
+    }
+    // A real bank before the exit must still change absorption and foam.
+    backdrop.model = Mat4::from_translation(Vec3::NEG_Z * 2.04);
+    f.draws.push(backdrop);
+    let bank = capture(&mut r, &f)?;
+    assert!((135..185).any(|x| pixel(&bank, x, 90)[1] > pixel(&far, x, 90)[1] + 10));
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn water_hands_a_lit_bed_to_terrain_at_the_near_plane() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.reflections = false;
+    f.camera.forward = Vec3::NEG_Y;
+    f.camera.up = Vec3::NEG_Z;
+    f.camera.near = 0.03;
+    f.camera_water = [[-1., 0.]; 4];
+    let mut plane = quad();
+    for v in &mut plane {
+        let [x, y, _] = v.pos;
+        v.pos = [x * 4., 0., -y * 4.];
+        v.normal = 0x7fff0000;
+    }
+    let mesh = r.upload_mesh(&plane)?;
+    let mut bed = Draw::new(mesh, Vec3::NEG_Y, Layer::Opaque);
+    bed.tint = Vec3::new(1., 0.6, 0.25);
+    f.draws = vec![Draw::new(mesh, Vec3::ZERO, Layer::Water), bed];
+    for prepass in [true, false] {
+        f.settings.geometry_prepass = prepass;
+        f.camera.position.y = 0.031;
+        let visible = center(&mut r, &f)?;
+        f.camera.position.y = 0.029;
+        let clipped = center(&mut r, &f)?;
+        assert!(clipped[0] > 80, "unlit bed: {clipped:?}");
+        for i in 0..3 {
+            assert!(
+                visible[i].abs_diff(clipped[i]) <= 3,
+                "{visible:?} -> {clipped:?}"
+            );
+        }
+    }
+    // Dry eye on either side of a pool edge. Only rays whose near point
+    // crosses into water should be immersed when the water quad is clipped.
+    for (x, wet_column, wet_pixel, dry_pixel) in [(-0.005, 1, 240, 80), (0.005, 0, 80, 240)] {
+        f.camera.position = Vec3::new(x, 0.01, 0.5);
+        f.camera_water = [[0.; 2]; 4];
+        let dry = capture(&mut r, &f)?;
+        f.camera_water[wet_column] = [-1., 0.];
+        let edge = capture(&mut r, &f)?;
+        assert_eq!(pixel(&edge, dry_pixel, 90), pixel(&dry, dry_pixel, 90));
+        assert_ne!(pixel(&edge, wet_pixel, 90), pixel(&dry, wet_pixel, 90));
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn water_side_entry_converges_on_the_lit_wall_before_clipping() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.reflections = false;
+    f.camera.near = 0.03;
+    // Looking down -Z from dry air at a vertical face on the Z=0 boundary.
+    // The pool occupies the two negative-Z columns around the eye.
+    let pool = [[-1., 1.], [-1., 1.], [0.; 2], [0.; 2]];
+    let mesh = r.upload_mesh(&quad())?;
+    let mut exit = quad();
+    for v in &mut exit {
+        v.normal = 0x7fff7fff; // octahedral -Z
+    }
+    let exit = r.upload_mesh(&exit)?;
+    let mut wall = Draw::new(mesh, Vec3::NEG_Z, Layer::Opaque);
+    wall.tint = Vec3::new(1., 0.6, 0.25);
+    for prepass in [true, false] {
+        f.camera_water = pool;
+        f.draws = vec![Draw::new(mesh, Vec3::ZERO, Layer::Water), wall];
+        f.settings.geometry_prepass = prepass;
+        f.camera.position.z = 0.031;
+        let visible = center(&mut r, &f)?;
+        f.camera.position.z = 0.029;
+        let clipped = center(&mut r, &f)?;
+        f.settings.water = false;
+        let dry = center(&mut r, &f)?;
+        f.settings.water = true;
+        assert!(dry[0] > 80 && dry != clipped, "{dry:?} vs {clipped:?}");
+        for i in 0..3 {
+            assert!(
+                visible[i].abs_diff(clipped[i]) <= 3,
+                "{visible:?} -> {clipped:?}"
+            );
+        }
+        // Reverse the interface. The same wall is now outside the pool:
+        // its distance beyond the exit must not be treated as submerged.
+        f.camera_water.rotate_left(2);
+        f.draws[0] = Draw::new(exit, Vec3::ZERO, Layer::Water);
+        f.camera.position.z = 0.031;
+        let exiting = center(&mut r, &f)?;
+        for i in 0..3 {
+            assert!(exiting[i].abs_diff(dry[i]) <= 3, "{exiting:?} vs {dry:?}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn water_exit_budget_preserves_local_shading_and_recovers_after_resize() -> Result<()> {
+    // 320x180 D32 exceeds the budget. At quarter scale the image fits.
+    let mut r = Renderer::new(Vulkan::new(
+        None,
+        VulkanOptions {
+            water_exit_budget: 160 * 1024,
+            ..options()
+        },
+    )?);
+    let mut f = Frame {
+        capture: true,
+        ..Default::default()
+    };
+    f.settings.shadows = false;
+    f.settings.reflections = false;
+    f.settings.geometry_prepass = false;
+    f.settings.fog = false;
+    f.settings.sky = false;
+    f.camera.near = 0.03;
+    f.sky.sun_dir = Vec3::Z;
+    let mut wall = Draw::new(r.upload_mesh(&quad())?, Vec3::NEG_Z * 3., Layer::Opaque);
+    wall.tint = Vec3::new(1., 0.6, 0.25);
+    f.draws.push(wall);
+    let dry = r.render(&f)?;
+    let mut side = quad();
+    for v in &mut side {
+        v.normal = 0x7fff7fff;
+    }
+    f.draws.push(Draw::new(
+        r.upload_mesh(&side)?,
+        Vec3::NEG_Z * 0.031,
+        Layer::Water,
+    ));
+    f.camera_water = [[-1., 1.]; 4];
+    let fallback = r.render(&f)?;
+    assert!(fallback.rendered);
+    assert_eq!(fallback.stats.texture_count, dry.stats.texture_count);
+    let wet = fallback.capture.unwrap();
+    assert_ne!(pixel(&wet, 160, 90), pixel(&dry.capture.unwrap(), 160, 90));
+    assert_eq!(changed_pixels(&wet, &capture(&mut r, &f)?), 0);
+
+    // After resizing, the exit just past the near plane should keep the
+    // distant wall dry. Wait for the previous generation before counting.
+    f.settings.resolution_scale = 0.25;
+    capture(&mut r, &f)?;
+    let recovered = r.render(&f)?;
+    assert_eq!(recovered.stats.texture_count, dry.stats.texture_count + 1);
+    let exit = pixel(&recovered.capture.unwrap(), 160, 90);
+    f.settings.water = false;
+    let wall = center(&mut r, &f)?;
+    for i in 0..3 {
+        assert!(exit[i].abs_diff(wall[i]) <= 3, "{exit:?} vs {wall:?}");
+    }
+    // A missing resolve target must not reduce the scene sample count.
+    if r.capabilities().msaa_samples & 4 != 0 {
+        f.settings.clouds = false;
+        f.settings.msaa_samples = 4;
+        f.settings.resolution_scale = 1.;
+        f.settings.water = true;
+        let wet = center(&mut r, &f)?;
+        assert!(r.backend().water_exit_fallback());
+        assert_eq!(r.backend().effective_samples(), Some(4));
+        f.camera_water = [[0.; 2]; 4];
+        assert_ne!(wet, center(&mut r, &f)?);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn water_sampled_depth_failure_keeps_msaa_before_and_after_water_appears() -> Result<()> {
+    let mut r = Renderer::new(Vulkan::new(
+        None,
+        VulkanOptions {
+            water_sampled_depth_budget: 0,
+            ..options()
+        },
+    )?);
+    if r.capabilities().msaa_samples & 4 == 0 {
+        return Ok(());
+    }
+    let mut f = Frame {
+        capture: true,
+        ..Default::default()
+    };
+    f.settings.clouds = false;
+    f.settings.water = true;
+    f.settings.msaa_samples = 4;
+    f.settings.geometry_prepass = false;
+    f.settings.reflections = false;
+    f.settings.shadows = false;
+    f.settings.fog = false;
+    f.sky.sun_dir = Vec3::Z;
+    let id = r.upload_mesh(&quad())?;
+    f.draws.push(Draw::new(id, Vec3::NEG_Z * 6., Layer::Opaque));
+    let dry = center(&mut r, &f)?;
+    assert_eq!(r.backend().effective_samples(), Some(4));
+    assert!(r.backend().water_exit_fallback());
+    let mut side = quad();
+    for v in &mut side {
+        v.normal = 0x7fff7fff;
+    }
+    f.draws.push(Draw::new(
+        r.upload_mesh(&side)?,
+        Vec3::NEG_Z * 0.04,
+        Layer::Water,
+    ));
+    assert_eq!(center(&mut r, &f)?, dry);
+    f.camera_water = [[-1., 1.]; 4];
+    let wet = center(&mut r, &f)?;
+    assert_ne!(wet, dry);
+    assert_eq!(wet, center(&mut r, &f)?);
+    assert!(r.backend().water_exit_fallback());
+    assert_eq!(r.backend().effective_samples(), Some(4));
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn water_planted_edge_and_lava_use_distinct_mesh_boundaries() -> Result<()> {
+    use zc_meshing::{Mesh, Neighbors};
+    use zc_voxel::{BlockId, Chunk, ChunkPos};
+    let (mut r, mut f) = fixture()?;
+    f.settings.reflections = false;
+    f.camera.near = 0.03;
+    let mut chunk = Chunk::new(ChunkPos::default());
+    chunk.set_block(2, 15, 2, BlockId::KELP);
+    chunk.set_block(2, 16, 2, BlockId::WATER);
+    chunk.set_block(4, 15, 2, BlockId::WATER);
+    chunk.set_block(4, 15, 1, BlockId::TORCH);
+    chunk.set_block(6, 15, 2, BlockId::LAVA);
+    let mesh = Mesh::build(&chunk, Neighbors::default(), &[[0; 3]; 256]);
+    let fluids = r.upload_mesh(bytemuck::cast_slice(&mesh.fluid))?;
+    f.draws.push(Draw::new(fluids, Vec3::ZERO, Layer::Water));
+    let mut wall = Draw::new(r.upload_mesh(&quad())?, Vec3::ZERO, Layer::Opaque);
+    wall.tint = Vec3::new(1., 0.3, 0.1);
+    // Isolate the fluid stream, as seen through a gap in the cutout.
+    for (x, top) in [(2.5, 17.), (4.5, 16.)] {
+        f.camera.position = Vec3::new(x, 15.5, 2.04);
+        wall.model = Mat4::from_translation(Vec3::new(x, 15.5, -4.));
+        f.draws.push(wall);
+        f.camera_water = [[0.; 2]; 4];
+        let dry = center(&mut r, &f)?;
+        f.camera_water = [[15., top]; 4];
+        let exit = center(&mut r, &f)?;
+        for i in 0..3 {
+            assert!(dry[i].abs_diff(exit[i]) <= 3, "{x}: {dry:?} vs {exit:?}");
+        }
+        f.draws.pop();
+    }
+
+    // The same draw contains lava. Its back face must stay visible from
+    // inside, and changing the water entry mask must not change its alpha.
+    f.camera.position = Vec3::new(6.5, 15.5, 2.5);
+    f.camera.forward = Vec3::Y;
+    f.camera.up = Vec3::Z;
+    f.camera_water = [[0.; 2]; 4];
+    let lava = center(&mut r, &f)?;
+    f.settings.water = false;
+    assert_ne!(lava, center(&mut r, &f)?);
+    f.settings.water = true;
+    f.camera_water = [[15., 17.]; 4];
+    assert_eq!(lava, center(&mut r, &f)?);
+    // If the lava face wrote water exit depth, the wall would stay dry
+    // and both captures would match even with submerged terrain enabled.
+    f.camera.forward = Vec3::NEG_Z;
+    f.camera.up = Vec3::Y;
+    wall.model = Mat4::from_translation(Vec3::new(6.5, 15.5, -4.));
+    f.draws.push(wall);
+    let wet_backdrop = center(&mut r, &f)?;
+    f.camera_water = [[0.; 2]; 4];
+    assert_ne!(wet_backdrop, center(&mut r, &f)?);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn water_exits_through_leaf_holes_on_both_sides() -> Result<()> {
+    use zc_meshing::{Mesh, Neighbors};
+    use zc_voxel::{BlockId, Chunk, ChunkPos};
+    let (mut r, mut f) = fixture()?;
+    f.settings.reflections = false;
+    f.settings.textures = true;
+    let mut chunk = Chunk::new(ChunkPos::default());
+    chunk.set_block(2, 4, 5, BlockId::WATER);
+    chunk.set_block(2, 4, 4, BlockId::LEAVES);
+    chunk.set_block(2, 4, 6, BlockId::LEAVES);
+    let mut tiles = [[0; 3]; 256];
+    tiles[BlockId::LEAVES.0 as usize] = [17; 3];
+    let mesh = Mesh::build(
+        &chunk,
+        Neighbors::default(),
+        &zc_meshing::terrain_tiles(tiles),
+    );
+    let leaves = r.upload_mesh(bytemuck::cast_slice(&mesh.cutout))?;
+    let fluid = r.upload_mesh(bytemuck::cast_slice(&mesh.fluid))?;
+    let mut atlas = [255; 16 * 16 * 4];
+    atlas[17 * 4 + 3] = 0;
+    r.set_texture(TextureId::ATLAS, 16, 16, &atlas)?;
+    let mut wall = Draw::new(r.upload_mesh(&quad())?, Vec3::ZERO, Layer::Opaque);
+    wall.tint = Vec3::new(1., 0.3, 0.1);
+    for direction in [Vec3::NEG_Z, Vec3::Z] {
+        f.camera.forward = direction;
+        f.camera.position = Vec3::new(2.5, 4.5, 5.5) + direction * 0.46;
+        wall.model = Mat4::from_translation(f.camera.position + direction * 6.);
+        f.draws = vec![wall];
+        f.camera_water = [[0.; 2]; 4];
+        let dry = center(&mut r, &f)?;
+        f.camera_water = [[4., 5.]; 4];
+        assert_ne!(dry, center(&mut r, &f)?);
+        f.draws.push(Draw::new(leaves, Vec3::ZERO, Layer::Opaque));
+        f.draws.push(Draw::new(fluid, Vec3::ZERO, Layer::Water));
+        let hole = center(&mut r, &f)?;
+        for i in 0..3 {
+            assert!(
+                dry[i].abs_diff(hole[i]) <= 3,
+                "{direction}: {dry:?} vs {hole:?}"
+            );
+        }
+    }
+    // Fill that same hole. The water color pass must yield to the leaf
+    // even far enough from the near plane for the exit to be visible.
+    atlas[17 * 4 + 3] = 255;
+    r.set_texture(TextureId::ATLAS, 16, 16, &atlas)?;
+    f.camera.position = Vec3::new(2.5, 4.5, 5.5);
+    for samples in [1, 4] {
+        f.settings.msaa_samples = samples;
+        for direction in [Vec3::NEG_Z, Vec3::Z, Vec3::new(0.5, 0.1, -1.).normalize()] {
+            f.camera.forward = direction;
+            f.draws = vec![Draw::new(leaves, Vec3::ZERO, Layer::Opaque)];
+            let leaf = center(&mut r, &f)?;
+            f.draws.push(Draw::new(fluid, Vec3::ZERO, Layer::Water));
+            let boundary = center(&mut r, &f)?;
+            assert_eq!(leaf, boundary, "{samples}x opaque leaf at {direction}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn water_msaa_sloped_receiver_matches_a_geometrically_clipped_exit() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    let supported = r.backend().sampled_depth_counts() & (2 | 4 | 8 | 16);
+    if !r.backend().standard_sample_locations() || supported == 0 {
+        eprintln!("Skipping sloped receiver: no standard sampled MSAA depth layout");
+        return Ok(());
+    }
+    f.settings.reflections = false;
+    f.settings.clouds = false;
+    f.settings.geometry_prepass = false;
+    let mut slope = quad();
+    let mut side = quad();
+    for v in &mut slope {
+        v.pos[2] = -0.75 * v.pos[0];
+    }
+    for v in &mut side {
+        v.normal = 0x7fff7fff;
+    }
+    let slope = r.upload_mesh(&slope)?;
+    let side = r.upload_mesh(&side)?;
+    let pitch = 4. * (f.camera.fov_y * 0.5).tan() / 90.;
+    // At the crossing the receiver and exit are both four blocks away.
+    // To the right the wall is behind the exit; for an entering water
+    // surface the valid spans are instead to the left.
+    for layer in [Layer::Opaque, Layer::Water] {
+        let terrain = layer == Layer::Opaque;
+        f.camera_water = if terrain {
+            [[-1., 1.]; 4]
+        } else {
+            [[0.; 2]; 4]
+        };
+        for samples in [2, 4, 8, 16] {
+            if supported & samples == 0 {
+                continue;
+            }
+            f.settings.msaa_samples = samples;
+            // Keep the clipping edge between sample columns, never on a tie.
+            let offsets = match samples {
+                2 => [0.125, 0.5, 0.875],
+                16 => [0.28125, 0.53125, 0.78125],
+                _ => [0.25, 0.5, 0.75],
+            };
+            let mut colors = Vec::new();
+            for offset in offsets {
+                let origin = Vec3::new(offset * pitch, 0., -4.);
+                let mut receiver = Draw::new(slope, origin, layer);
+                receiver.tint = Vec3::new(1., 0.1, 0.05);
+                f.draws = vec![receiver, Draw::new(side, Vec3::NEG_Z * 4., Layer::Water)];
+                let full = center(&mut r, &f)?;
+                assert_eq!(r.backend().effective_samples(), Some(samples.into()));
+                assert!(
+                    !r.backend().water_exit_fallback(),
+                    "{samples}x exit unavailable"
+                );
+                let shift = if terrain { Vec3::X } else { Vec3::NEG_X };
+                f.draws[1] = Draw::new(side, origin + shift, Layer::Water);
+                let clipped = center(&mut r, &f)?;
+                assert_eq!(full, clipped, "{samples}x {layer:?} at {offset}");
+                colors.push(full);
+            }
+            assert_eq!(colors.len(), offsets.len());
+            assert!(
+                colors.windows(2).all(|w| w[0] != w[1]),
+                "{samples}x {layer:?}: {colors:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn water_msaa_hidden_exits_do_not_tint_visible_samples() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    if !r.backend().standard_sample_locations() || r.backend().sampled_depth_counts() & 4 == 0 {
+        eprintln!("Skipping hidden exits: no standard 4x sampled depth");
+        return Ok(());
+    }
+    f.settings.msaa_samples = 4;
+    f.settings.reflections = false;
+    f.settings.clouds = false;
+    f.settings.geometry_prepass = false;
+    let id = r.upload_mesh(&quad())?;
+    let mut side = quad();
+    for v in &mut side {
+        v.normal = 0x7fff7fff;
+    }
+    let pitch = (f.camera.fov_y * 0.5).tan() / 90.;
+    // The bank and the more distant exit cover exactly the left samples.
+    // The wall spans the full pixel. Only its right samples survive.
+    let left = |z: f32| Vec3::new(-1. + pitch * z * 0.5, 0., -z);
+    let exit = Draw::new(r.upload_mesh(&side)?, left(4.), Layer::Water);
+    let mut wall = Draw::new(id, Vec3::NEG_Z * 8., Layer::Opaque);
+    wall.tint = Vec3::new(1., 0.1, 0.05);
+    let mut bank = Draw::new(id, left(2.), Layer::Opaque);
+    bank.tint = Vec3::new(0.1, 1., 0.3);
+    for receiver in [Layer::Opaque, Layer::Water] {
+        f.camera_water = if receiver == Layer::Opaque {
+            [[-1., 1.]; 4]
+        } else {
+            [[0.; 2]; 4]
+        };
+        for mut draws in [vec![wall, bank], vec![bank, wall]] {
+            if receiver == Layer::Water {
+                draws.push(Draw::new(id, Vec3::NEG_Z * 3., Layer::Water));
+            }
+            f.draws = draws;
+            let reference = center(&mut r, &f)?;
+            f.draws.push(exit);
+            let hidden = center(&mut r, &f)?;
+            assert_eq!(r.backend().effective_samples(), Some(4));
+            assert!(!r.backend().water_exit_fallback());
+            assert_eq!(hidden, reference, "{receiver:?} with hidden exit");
+            f.draws.last_mut().unwrap().model.w_axis.x += 2.;
+            assert_ne!(
+                center(&mut r, &f)?,
+                reference,
+                "{receiver:?} with exposed exit"
+            );
+        }
+    }
+    // The same occlusion applies to the submerged sky behind the bank.
+    f.settings.sky = true;
+    f.settings.fog = true;
+    f.sky.fog_end = 32.;
+    f.sky.fog_density = 0.;
+    f.sky.horizon_color = Vec3::new(0.9, 0.3, 0.05);
+    f.camera_water = [[-1., 1.]; 4];
+    f.draws = vec![bank];
+    let reference = center(&mut r, &f)?;
+    f.draws.push(exit);
+    assert_eq!(center(&mut r, &f)?, reference, "sky with hidden exit");
+    f.draws[1].model.w_axis.x += 2.;
+    assert_ne!(center(&mut r, &f)?, reference, "sky with exposed exit");
+
+    // Both exits precede the fading wall, but only the farther exit is
+    // inside the horizon transition. Offset the wall so its diagonal
+    // doesn't split the pixel into two separately shaded triangles.
+    wall.model = Mat4::from_translation(Vec3::new(0.4, 0., -29.));
+    let distant = Draw::new(exit.mesh, Vec3::NEG_Z * 16., Layer::Water);
+    for indirect in [false, true] {
+        f.settings.indirect = indirect;
+        wall.tint = Vec3::ONE;
+        for draws in [[wall, bank], [bank, wall]] {
+            f.draws = vec![draws[0], draws[1], distant];
+            let reference = center(&mut r, &f)?;
+            f.draws.push(exit);
+            assert_eq!(center(&mut r, &f)?, reference, "hidden fading exit");
+            f.draws[3].model.w_axis.x += 2.;
+            assert_ne!(center(&mut r, &f)?, reference, "exposed fading exit");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn water_msaa_clipped_side_hands_each_ray_to_the_bed() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    if !r.backend().standard_sample_locations() || r.backend().sampled_depth_counts() & 4 == 0 {
+        eprintln!("Skipping clipped side: no standard 4x sampled depth");
+        return Ok(());
+    }
+    f.settings.msaa_samples = 4;
+    f.settings.clouds = false;
+    f.settings.reflections = false;
+    f.camera.forward = Vec3::NEG_Y;
+    f.camera.up = Vec3::NEG_Z;
+    f.camera_water[1] = [-4., 0.];
+    let mut plane = quad();
+    for v in &mut plane {
+        let [x, y, _] = v.pos;
+        v.pos = [x * 4., 0., -y * 4.];
+        v.normal = 0x7fff0000;
+    }
+    let mesh = r.upload_mesh(&plane)?;
+    let mut bed = Draw::new(mesh, Vec3::NEG_Y * 4., Layer::Opaque);
+    bed.tint = Vec3::new(1., 0.1, 0.05);
+    f.draws = vec![Draw::new(mesh, Vec3::ZERO, Layer::Water), bed];
+    // Top is clipped. Sweep the X=0 side across the near plane. The four
+    // standard sample X positions are 1/8, 3/8, 5/8 and 7/8 of a pixel.
+    let pitch = f.camera.near * (0.5 * f.camera.fov_y).tan() / 90.;
+    let mut red = Vec::new();
+    for offset in [0.05, 0.30, 0.55, 0.85, 1.25, 1.9] {
+        f.camera.position = Vec3::new(-pitch * offset, 0.01, 0.5);
+        let clipped = center(&mut r, &f)?;
+        red.push(clipped[0]);
+        // An unrelated water face behind the bed turns the exit pass on.
+        // Near-plane coverage must be identical with or without that pass.
+        f.draws
+            .push(Draw::new(mesh, Vec3::NEG_Y * 5., Layer::Water));
+        assert_eq!(center(&mut r, &f)?, clipped);
+        f.draws.pop();
+        assert_eq!(r.backend().effective_samples(), Some(4));
+        assert!(!r.backend().water_exit_fallback());
+    }
+    assert!(red.windows(2).all(|pair| pair[0] < pair[1]), "{red:?}");
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn water_contact_stops_at_submerged_entity_before_fixed_bed() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    if !r.backend().supports_read_only_contacts() {
+        eprintln!("Skipping final scene contact: no STORE_OP_NONE");
+        return Ok(());
+    }
+    f.settings.reflections = false;
+    f.settings.clouds = false;
+    f.settings.geometry_prepass = true;
+    let mesh = r.upload_mesh(&quad())?;
+    let mut bed = Draw::new(mesh, Vec3::NEG_Z * 12., Layer::Opaque);
+    bed.tint = Vec3::ZERO;
+    let mut near = Draw::new(mesh, Vec3::NEG_Z * 3., Layer::Opaque);
+    near.tint = Vec3::ZERO;
+    f.draws = vec![Draw::new(mesh, Vec3::NEG_Z * 2., Layer::Water), bed];
+    let deep = center(&mut r, &f)?;
+    f.draws.push(near);
+    let shallow = center(&mut r, &f)?;
+    assert_ne!(deep, shallow);
+    f.draws[2].layer = Layer::Entity;
+    assert_eq!(center(&mut r, &f)?, shallow);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn water_msaa_bank_contact_tracks_samples_instead_of_pixel_center() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    if !r.backend().supports_read_only_contacts()
+        || !r.backend().standard_sample_locations()
+        || r.backend().sampled_depth_counts() & 4 == 0
+    {
+        eprintln!("Skipping bank contact: no STORE_OP_NONE or standard 4x sampled depth");
+        return Ok(());
+    }
+    f.settings.msaa_samples = 4;
+    f.settings.geometry_prepass = true;
+    f.settings.reflections = false;
+    f.settings.clouds = false;
+    f.camera.forward = Vec3::NEG_Y;
+    f.camera.up = Vec3::NEG_Z;
+    let mut plane = quad();
+    for v in &mut plane {
+        let [x, y, _] = v.pos;
+        v.pos = [x, 0., -y];
+        v.normal = 0x7fff0000;
+    }
+    let mesh = r.upload_mesh(&plane)?;
+    let pitch = (f.camera.fov_y * 0.5).tan() / 90.;
+    let bank = |edge: f32| {
+        let mut draw = Draw::new(
+            mesh,
+            Vec3::new(-1. + edge * pitch * 2.04, -2.04, 0.),
+            Layer::Opaque,
+        );
+        draw.tint = Vec3::ZERO;
+        draw
+    };
+    // A black bed matches the clear color. Moving its edge across the
+    // pixel center changes prepass depth but touches no 4x sample.
+    f.draws = vec![Draw::new(mesh, Vec3::NEG_Y * 2., Layer::Water)];
+    let open = center(&mut r, &f)?;
+    f.draws.push(bank(1.));
+    let full = center(&mut r, &f)?;
+    f.draws[1] = bank(0.55);
+    let partial = center(&mut r, &f)?;
+    f.draws[1] = bank(0.45);
+    assert_eq!(center(&mut r, &f)?, partial);
+    assert_eq!(r.backend().effective_samples(), Some(4));
+    assert!(!r.backend().water_exit_fallback());
+    assert_ne!(partial, open);
+    assert_ne!(partial, full);
+
+    // Only the right two samples contain water. A center-covering bank on
+    // the left must contribute neither foam nor absorption to either ray.
+    f.draws[0].model.w_axis.x = 1. + pitch;
+    f.draws.pop();
+    let exposed = center(&mut r, &f)?;
+    f.draws.push(bank(0.55));
+    assert_eq!(center(&mut r, &f)?, exposed);
+    f.draws[1] = bank(1.);
+    let contact = center(&mut r, &f)?;
+    assert_ne!(contact, exposed);
+
+    // Restore writable depth for the hand without losing scene color.
+    let hand = r.upload_mesh(&quad())?;
+    f.draws
+        .push(Draw::new(hand, Vec3::new(1.5, 0., -2.), Layer::Hand));
+    assert_eq!(center(&mut r, &f)?, contact);
+    f.draws[2].model.w_axis.x = 0.;
+    assert_ne!(center(&mut r, &f)?, contact);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn water_msaa_exit_matches_only_overlapping_terrain_samples() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.reflections = false;
+    f.settings.clouds = false;
+    f.settings.geometry_prepass = false;
+    let pitch = (f.camera.fov_y * 0.5).tan() / 90.;
+    // Both edges bisect pixel (160, 90). Put the wall on either the
+    // same samples as the exit or precisely the complementary samples.
+    let mut side = quad();
+    for v in &mut side {
+        v.normal = 0x7fff7fff;
+    }
+    let side = r.upload_mesh(&side)?;
+    let exit = Draw::new(
+        side,
+        Vec3::new(-1. + 0.5 * pitch * 0.04, 0., -0.04),
+        Layer::Water,
+    );
+    let id = r.upload_mesh(&quad())?;
+    for samples in [2, 4, 8] {
+        if r.capabilities().msaa_samples & samples == 0 {
+            continue;
+        }
+        f.settings.msaa_samples = samples;
+        for direction in [-1., 1.] {
+            let mut wall = Draw::new(
+                id,
+                Vec3::new(direction + 0.5 * pitch * 8., 0., -8.),
+                Layer::Opaque,
+            );
+            wall.tint = Vec3::new(1., 0.1, 0.05);
+            f.draws = vec![wall];
+            f.camera_water = [[0.; 2]; 4];
+            let dry = center(&mut r, &f)?[0];
+            f.camera_water = [[-1., 1.]; 4];
+            let wet = center(&mut r, &f)?[0];
+            assert!(dry.saturating_sub(wet) > 30, "{dry} vs {wet}");
+            f.draws.push(exit);
+            let actual = center(&mut r, &f)?[0];
+            assert_eq!(r.backend().effective_samples(), Some(samples.into()));
+            let expected = if direction < 0. && !r.backend().water_exit_fallback() {
+                dry
+            } else {
+                wet
+            };
+            assert!(
+                actual.abs_diff(expected) <= 3,
+                "direction={direction}, {actual} vs {expected} (wet={wet}, dry={dry})"
+            );
+            if direction > 0. {
+                // The right samples now also have an exit, but behind the
+                // wall. Only the left samples see the near exit.
+                f.draws.push(Draw::new(
+                    side,
+                    Vec3::new(1. + 0.5 * pitch * 12., 0., -12.),
+                    Layer::Water,
+                ));
+                let mixed = center(&mut r, &f)?[0];
+                assert!(
+                    mixed.abs_diff(wet) <= 3,
+                    "{samples}x mixed={mixed}, wet={wet}, dry={dry}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn water_msaa_oblique_exit_tracks_subpixel_coverage_over_a_dry_wall() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    if r.capabilities().msaa_samples & 4 == 0 {
+        return Ok(());
+    }
+    f.camera.near = 0.03;
+    f.settings.msaa_samples = 4;
+    f.settings.reflections = false;
+    f.settings.clouds = false;
+    let mut backdrop = quad();
+    for v in &mut backdrop {
+        v.pos[0] *= 8.;
+        v.pos[1] *= 8.;
+    }
+    let mut wall = Draw::new(r.upload_mesh(&backdrop)?, Vec3::NEG_Z * 6., Layer::Opaque);
+    wall.tint = Vec3::new(1., 0.1, 0.05);
+    let mut edge = quad();
+    for v in &mut edge {
+        v.pos[0] += 0.2 * v.pos[1] - 1.;
+        v.normal = 0x7fff7fff;
+    }
+    let edge = r.upload_mesh(&edge)?;
+    let z = 0.04;
+    let pitch = z * (f.camera.fov_y * 0.5).tan() / 90.;
+    // At this distance the interface itself is nearly transparent. The
+    // wall should become dry by quarters, not all at once at pixel center.
+    for distance in [6., 100.] {
+        wall.model = Mat4::from_translation(Vec3::NEG_Z * distance);
+        f.draws = vec![wall];
+        f.camera_water = [[0.; 2]; 4];
+        let dry = center(&mut r, &f)?[0];
+        f.camera_water = [[-1., 1.]; 4];
+        let wet = center(&mut r, &f)?[0];
+        assert!(dry.saturating_sub(wet) > 30, "{wet} vs {dry}");
+        let mut red = Vec::new();
+        for step in -2..=10 {
+            let pos = Vec3::new(step as f32 * pitch / 8., 0., -z);
+            f.draws = vec![wall, Draw::new(edge, pos, Layer::Water)];
+            red.push(center(&mut r, &f)?[0]);
+        }
+        assert_eq!(r.backend().effective_samples(), Some(4));
+        if r.backend().water_exit_fallback() {
+            assert!(red.iter().all(|v| v.abs_diff(wet) <= 3), "{red:?}");
+            return Ok(());
+        }
+        assert!(
+            red[0].abs_diff(wet) <= 3 && red[12].abs_diff(dry) <= 3,
+            "{red:?}"
+        );
+        assert!(
+            red.windows(2).all(|w| w[0].saturating_sub(w[1]) <= 2),
+            "{red:?}"
+        );
+        // Even against a fully saturated wet reference, an exit covering
+        // most of the pixel should look closer to dry than wet. Compare a
+        // range because tone mapping follows the linear-light blend.
+        assert!(
+            red.iter()
+                .any(|&v| v > wet.midpoint(dry) && dry.saturating_sub(v) > 3),
+            "distance={distance}, wet={wet}, dry={dry}, {red:?}"
+        );
+        let mut levels = vec![red[0]];
+        for value in &red {
+            if value.abs_diff(*levels.last().unwrap()) > 3 {
+                levels.push(*value);
+            }
+        }
+        assert!(levels.len() >= 4, "{red:?}");
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn water_channel_exit_keeps_the_sky_and_wall_dry_across_a_footprint_shift() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.camera.forward = Vec3::X;
+    f.camera.near = 0.03;
+    f.settings.reflections = false;
+    f.settings.sky = true;
+    f.settings.fog = true;
+    f.sky.fog_end = 32.;
+    f.sky.fog_density = 0.;
+    f.sky.sun_dir = Vec3::NEG_X;
+    f.sky.horizon_color = Vec3::new(0.9, 0.3, 0.05);
+    let mut face = quad();
+    for v in &mut face {
+        v.pos.swap(0, 2);
+        v.normal = 0x7fff; // +X, exiting
+    }
+    let exit = Draw::new(r.upload_mesh(&face)?, Vec3::X, Layer::Water);
+    for v in &mut face {
+        v.normal = 0x8001; // -X, facing the eye
+    }
+    let mut wall = Draw::new(r.upload_mesh(&face)?, Vec3::X * 4., Layer::Opaque);
+    wall.tint = Vec3::new(1., 0.6, 0.25);
+    for behind in [None, Some(wall)] {
+        f.settings.msaa_samples = if behind.is_some() { 4 } else { 1 };
+        f.settings.geometry_prepass = behind.is_some();
+        f.draws = vec![exit];
+        f.draws.extend(behind);
+        let mut samples = Vec::new();
+        for (x, column) in [(0.49, 1), (0.51, 0)] {
+            f.camera.position.x = x;
+            f.camera_water = [[0.; 2]; 4];
+            let dry = center(&mut r, &f)?;
+            // One channel at 0 <= X < 1. Only its local index changes.
+            f.camera_water[column] = [-1., 1.];
+            f.camera_water[column + 2] = [-1., 1.];
+            let wet = center(&mut r, &f)?;
+            assert_ne!(wet, dry, "exit face invisible at {x}");
+            if r.backend().water_exit_fallback() {
+                break;
+            }
+            samples.push(wet);
+            // Keep the same exit shading but remove the horizon fill or
+            // move the wall through dry air. Neither may change the pixel.
+            if behind.is_some() {
+                f.draws[1].model = Mat4::from_translation(Vec3::X * 8.);
+                assert_eq!(wet, center(&mut r, &f)?);
+                f.draws[1] = wall;
+            } else {
+                f.settings.fog = false;
+                assert_eq!(wet, center(&mut r, &f)?);
+                f.settings.fog = true;
+            }
+        }
+        if r.backend().water_exit_fallback() {
+            continue;
+        }
+        for i in 0..3 {
+            assert!(samples[0][i].abs_diff(samples[1][i]) <= 3, "{samples:?}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn water_stepped_pool_absorbs_until_the_actual_exit() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.camera.near = 0.03;
+    f.camera.position = Vec3::new(0., -0.2, 0.25);
+    f.camera.forward = Vec3::new(0., 0.4, -1.);
+    let mut wall = Draw::new(r.upload_mesh(&quad())?, Vec3::NEG_Z, Layer::Opaque);
+    wall.tint = Vec3::new(1., 0.6, 0.25);
+    // A far exit behind the wall must not suppress the nearer wet hit.
+    let mut exit = quad();
+    for v in &mut exit {
+        v.normal = 0x7fff7fff;
+    }
+    let exit = r.upload_mesh(&exit)?;
+    f.draws = vec![wall, Draw::new(exit, Vec3::NEG_Z * 2., Layer::Water)];
+    let dry = center(&mut r, &f)?;
+    f.camera_water = [[-1., 1.]; 4];
+    let wet = center(&mut r, &f)?;
+    assert!(dry[0] > 80 && dry != wet, "{dry:?} vs {wet:?}");
+    // Cross Z=0 below Y=0, then hit the wall above Y=0 in deeper water.
+    f.camera_water[2..].fill([-1., 0.]);
+    assert_eq!(center(&mut r, &f)?, wet);
+    // Open a dry gap at Z=0. Now there is a real outward face between
+    // the camera and wall, and the backdrop beyond it should stay dry.
+    f.camera_water[..2].fill([0.; 2]);
+    f.draws.push(Draw::new(exit, Vec3::ZERO, Layer::Water));
+    let separated = center(&mut r, &f)?;
+    f.draws[0].model = Mat4::from_translation(Vec3::NEG_Z * 1.5);
+    assert_eq!(separated, center(&mut r, &f)?);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn water_horizon_matches_the_submerged_stream_edge() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.sky = true;
+    f.settings.fog = true;
+    f.sky.fog_end = 32.;
+    f.sky.fog_density = 0.;
+    f.sky.horizon_color = Vec3::new(0.9, 0.3, 0.05);
+    let dry = capture(&mut r, &f)?;
+    f.camera_water = [[-8., 1.]; 4];
+    let open = capture(&mut r, &f)?;
+    let horizon = pixel(&open, 160, 90);
+    assert!(horizon[2] > horizon[0], "{horizon:?}");
+    assert_ne!(horizon, pixel(&dry, 160, 90));
+    let mut surface = quad();
+    for v in &mut surface {
+        v.pos = [v.pos[0] * 32., 1., v.pos[1] * 32.];
+        v.normal = 0x7fff0000;
+    }
+    f.draws.push(Draw::new(
+        r.upload_mesh(&surface)?,
+        Vec3::ZERO,
+        Layer::Water,
+    ));
+    let immersed = capture(&mut r, &f)?;
+    f.settings.fog = false;
+    let unfaded = capture(&mut r, &f)?;
+    f.settings.fog = true;
+    // A steep upward ray exits before the streaming fade. The visible
+    // interface alone will attenuate it, so leave its background intact.
+    assert_eq!(pixel(&immersed, 160, 45), pixel(&unfaded, 160, 45));
+    // At about 23 blocks the underside has begun to fade. Its backdrop
+    // must already be submerged, with no bright sunset leaking through.
+    let fading = pixel(&immersed, 160, 84);
+    let exposed = pixel(&dry, 160, 84);
+    assert!(fading[0] + 15 < exposed[0], "{fading:?} vs {exposed:?}");
+    f.draws.clear();
+    let mesh = r.upload_mesh(&quad())?;
+    f.draws
+        .push(Draw::new(mesh, Vec3::NEG_Z * 32., Layer::Opaque));
+    let edge = center(&mut r, &f)?;
+    for i in 0..3 {
+        assert!(edge[i].abs_diff(horizon[i]) <= 2, "{edge:?} vs {horizon:?}");
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
 fn water_waves_follow_world_positions_and_calm_in_shallows() -> Result<()> {
     let (mut r, mut f) = fixture()?;
     f.settings.reflections = false;
@@ -969,6 +2017,32 @@ fn water_pack_detail_survives_greedy_uv_changes() -> Result<()> {
             assert!(changed_pixels(&pattern, &filtered) > 500, "minified tile");
         }
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn water_reference_ignores_the_unmirrored_pass_when_the_camera_enters_a_pool() -> Result<()> {
+    let (mut r, mut f) = water_mirror()?;
+    f.settings.projection_mode = ProjectionMode::Reference;
+    f.settings.reflection_scissor = false;
+    f.settings.reflections = true;
+    let mut patch = Draw::new(
+        r.upload_mesh(&quad())?,
+        Vec3::new(0., 1., -10.),
+        Layer::Opaque,
+    );
+    patch.tint = Vec3::new(12., 0., 0.);
+    f.draws.push(patch);
+    let dry = capture(&mut r, &f)?;
+    f.camera_water = [[-1., 1.1]; 4];
+    let immersed = capture(&mut r, &f)?;
+    assert!(changed_pixels(&dry, &immersed) > 50);
+    // Reference draws an unmirrored pass but water uses sky only. There
+    // must be no extra tint from that pass in the final image.
+    f.settings.reflections = false;
+    let off = capture(&mut r, &f)?;
+    assert_eq!(changed_pixels(&off, &immersed), 0);
     Ok(())
 }
 
@@ -1783,7 +2857,7 @@ fn sky_no_sample_shading_uses_one_depth_at_a_sloping_water_crossing() -> Result<
 #[test]
 #[ignore = "requires Vulkan and validation layers"]
 fn sky_disabling_clouds_reclaims_wet_images_without_resizing() -> Result<()> {
-    for force_legacy in [false, true] {
+    for (force_legacy, samples) in [(false, 1), (true, 1), (false, 4), (true, 4)] {
         let mut r = Renderer::new(Vulkan::new(
             None,
             VulkanOptions {
@@ -1796,7 +2870,13 @@ fn sky_disabling_clouds_reclaims_wet_images_without_resizing() -> Result<()> {
             ..Default::default()
         };
         f.settings.shadows = false;
-        f.settings.msaa_samples = 1;
+        if samples == 4
+            && (!r.backend().supports_sample_shading()
+                || r.backend().dry_cloud_sample_mask() & 4 == 0)
+        {
+            continue;
+        }
+        f.settings.msaa_samples = samples;
         f.settings.water = true;
         f.settings.clouds = false;
         let id = r.upload_mesh(&quad())?;
@@ -1807,12 +2887,13 @@ fn sky_disabling_clouds_reclaims_wet_images_without_resizing() -> Result<()> {
         // Submit without readback so disabling must handle in-flight attachments.
         f.capture = false;
         let wet = r.render(&f)?;
+        assert_eq!(r.backend().effective_samples(), Some(samples.into()));
         assert_eq!(wet.stats.texture_count, base.stats.texture_count + 3);
         assert!(wet.stats.texture_bytes > base.stats.texture_bytes);
         f.settings.clouds = false;
         f.capture = true;
         let disabled = r.render(&f)?;
-        assert_eq!(r.backend().effective_samples(), Some(1));
+        assert_eq!(r.backend().effective_samples(), Some(samples.into()));
         assert_eq!(disabled.stats.texture_bytes, base.stats.texture_bytes);
         assert_eq!(disabled.stats.texture_count, base.stats.texture_count);
         let water = base.capture.unwrap();

@@ -4,12 +4,21 @@ use super::*;
 use ash::vk::{ImageUsageFlags as Usage, SampleCountFlags as Samples};
 use zc_render_api::{Commands, Pass};
 
+// Switching clouds off must retire their accumulators even when water
+// still requests the same sampled depth format and sample count.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SceneDepth {
+    Attachment,
+    Water,
+    Clouds,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Key {
     pub output: [u32; 2],
     pub size: [u32; 2],
     pub samples: Samples,
-    pub clouds: bool,
+    depth: SceneDepth,
     pub shadows: u32,
     pub grid: u32,
     pub ssao: bool,
@@ -75,15 +84,24 @@ impl Key {
         if shadows == 0 || shadows > gpu.caps.max_texture_size {
             return Err(RenderError::Invalid("invalid shadow resolution"));
         }
+        let samples = scene_samples(
+            requested,
+            gpu.caps.msaa_samples,
+            s.clouds.then_some(gpu.cloud_samples),
+        );
         Ok(Key {
             output,
             size: cmd.render_extent,
-            samples: scene_samples(
-                requested,
-                gpu.caps.msaa_samples,
-                s.clouds.then_some(gpu.cloud_samples),
-            ),
-            clouds: s.clouds,
+            samples,
+            depth: if s.clouds {
+                SceneDepth::Clouds
+            } else if s.water
+                && (samples != Samples::TYPE_1 || (gpu.store_none && s.water_uses_depth()))
+            {
+                SceneDepth::Water
+            } else {
+                SceneDepth::Attachment
+            },
             shadows,
             grid: if s.lpv { s.lpv_grid_size } else { 1 },
             ssao: s.ssao_active(),
@@ -97,6 +115,13 @@ impl Key {
             fxaa: s.fxaa && !s.taa_active(),
             bloom: s.bloom,
         })
+    }
+
+    pub fn differs_only_in_scale(self, previous: Key) -> bool {
+        self == Key {
+            size: self.size,
+            ..previous
+        }
     }
 
     pub fn shares_fixed_targets(self, previous: Key) -> bool {
@@ -187,11 +212,16 @@ pub struct Targets {
     pub key: Key,
     pub fixed: Rc<FixedTargets>,
     pub depth: Image,
+    pub sampled_depth: bool,
     pub msaa: Option<Image>,
     pub hdr: Image,
     pub normals: Image,
     pub velocity: Image,
     pub geometry_depth: Image,
+    // Allocate when water becomes visible and retain the view with the
+    // generation's framebuffers without resetting temporal history.
+    pub water_exit: Option<Image>,
+    pub water_exit_failed: bool,
     // Lazy and retained with this extent's framebuffer cache. Visibility
     // changes must not replace the scene targets or reset temporal history.
     pub clouds: Option<CloudTargets>,
@@ -216,8 +246,69 @@ pub struct CloudWater {
     pub water_depth: Image,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum OptionalTarget {
+    Clouds { water: bool },
+    WaterExit,
+}
+
 impl Targets {
-    pub fn ensure_clouds(&mut self, gpu: &Gpu, water: bool, budget: u64) -> Result<()> {
+    pub fn allocation_failed(&mut self, target: OptionalTarget) -> &mut bool {
+        match target {
+            OptionalTarget::Clouds { water } => {
+                &mut self.cloud_allocation_failed[usize::from(water)]
+            }
+            OptionalTarget::WaterExit => &mut self.water_exit_failed,
+        }
+    }
+
+    pub fn ensure_optional(
+        &mut self,
+        gpu: &Gpu,
+        target: OptionalTarget,
+        options: &VulkanOptions,
+    ) -> Result<()> {
+        match target {
+            OptionalTarget::Clouds { water } => {
+                self.ensure_clouds(gpu, water, options.cloud_budget)
+            }
+            OptionalTarget::WaterExit => {
+                if self.water_exit.is_none() {
+                    // The compiled shaders expose one 32-bit sample mask.
+                    // Keep 64x scene MSAA, but use local water shading.
+                    if self.key.samples == Samples::TYPE_64 {
+                        return Err(RenderError::Unsupported("water exit sample mask"));
+                    }
+                    let mut size = self.key.size;
+                    let format = if self.key.samples == Samples::TYPE_1 {
+                        DEPTH
+                    } else {
+                        // Four independent reverse-Z depths per texel. Keep
+                        // higher sample groups in consecutive rows.
+                        let rows = self.key.samples.as_raw().div_ceil(4);
+                        let limit = gpu
+                            .caps
+                            .max_texture_size
+                            .min(gpu.limits.max_framebuffer_height)
+                            .min(gpu.limits.max_viewport_dimensions[1]);
+                        if size[1] > limit / rows {
+                            return Err(RenderError::Unsupported("water exit sample rows"));
+                        }
+                        size[1] *= rows;
+                        FLOAT4
+                    };
+                    self.water_exit = Some(Image::new_with_limit(
+                        gpu,
+                        ImageInfo::target(size, format),
+                        options.water_exit_budget,
+                    )?);
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn ensure_clouds(&mut self, gpu: &Gpu, water: bool, budget: u64) -> Result<()> {
         let layer = |format, limit| {
             Image::new_with_limit(
                 gpu,
@@ -251,7 +342,39 @@ impl Targets {
         }
         Ok(())
     }
-    pub fn new(gpu: &Gpu, key: Key, previous: Option<&Self>) -> Result<Self> {
+
+    // Keep the requested key on fallback so a dry frame and subsequent
+    // wet frames reuse this generation without retrying the failed usage.
+    fn scene_depth(gpu: &Gpu, key: Key, water_budget: u64) -> Result<(Image, bool)> {
+        let sampled = ImageInfo {
+            samples: key.samples,
+            ..ImageInfo::target(key.size, DEPTH)
+        };
+        if key.depth == SceneDepth::Clouds {
+            return Ok((Image::new(gpu, sampled)?, false));
+        }
+        if key.depth == SceneDepth::Water && gpu.sampled_depth_counts.contains(key.samples) {
+            match Image::new_with_limit(gpu, sampled, water_budget) {
+                Ok(image) => return Ok((image, false)),
+                Err(error @ (RenderError::OutOfMemory | RenderError::Unsupported(_))) => {
+                    tracing::warn!(%error, "using attachment-only depth without water exits");
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        let depth = ImageInfo {
+            samples: key.samples,
+            ..ImageInfo::disposable(key.size, DEPTH)
+        };
+        Ok((Image::new(gpu, depth)?, key.depth == SceneDepth::Water))
+    }
+
+    pub fn new(
+        gpu: &Gpu,
+        key: Key,
+        previous: Option<&Self>,
+        water_depth_budget: u64,
+    ) -> Result<Self> {
         let size = key.size;
         let single = |enabled: bool| if enabled { size } else { [1, 1] };
         let geometry = single(key.geometry);
@@ -292,31 +415,34 @@ impl Targets {
         for image in &down[..down.len() - 1] {
             up.push(target(image.size(), HDR)?);
         }
+        // Allocate required images first, before trying optional depth usage.
+        let hdr = target(size, HDR)?;
+        let normals = geometry_output(UNORM, key.ssao)?;
+        let velocity = geometry_output(VELOCITY, key.taa)?;
+        let geometry_depth = target(geometry, DEPTH)?;
+        let ao = target(single(key.ssao), AO)?;
+        let blur = target(single(key.ssao), AO)?;
+        let taa = [target(single(key.taa), HDR)?, target(single(key.taa), HDR)?];
+        let (depth, depth_failed) = Self::scene_depth(gpu, key, water_depth_budget)?;
         Ok(Self {
             framebuffers: compat::Framebuffers::new(gpu),
             key,
             fixed,
-            depth: Image::new(
-                gpu,
-                ImageInfo {
-                    samples: key.samples,
-                    ..if key.clouds {
-                        ImageInfo::target(size, DEPTH)
-                    } else {
-                        ImageInfo::disposable(size, DEPTH)
-                    }
-                },
-            )?,
+            depth,
+            sampled_depth: key.depth != SceneDepth::Attachment && !depth_failed,
             msaa,
-            hdr: target(size, HDR)?,
-            normals: geometry_output(UNORM, key.ssao)?,
-            velocity: geometry_output(VELOCITY, key.taa)?,
-            geometry_depth: target(geometry, DEPTH)?,
+            hdr,
+            normals,
+            velocity,
+            geometry_depth,
+            water_exit: None,
+            // Only MSAA borrows scene depth to render outward crossings.
+            water_exit_failed: depth_failed && key.samples != Samples::TYPE_1,
             clouds: None,
             cloud_allocation_failed: [false; 2],
-            ao: target(single(key.ssao), AO)?,
-            blur: target(single(key.ssao), AO)?,
-            taa: [target(single(key.taa), HDR)?, target(single(key.taa), HDR)?],
+            ao,
+            blur,
+            taa,
             down,
             up,
             initialized: false,

@@ -21,6 +21,8 @@ pub type Matrix = [[f32; 4]; 4];
 pub struct Globals {
     pub view_proj: Matrix,
     pub view_proj_prev: Matrix,
+    /// Eye XYZ. Vulkan sets W to the water ray sample count (negative for
+    /// nonstandard positions), even when the water surface is fully clipped.
     pub cam_pos: [f32; 4],
     pub sun_dir: [f32; 4],
     pub sun_color: [f32; 4],
@@ -32,7 +34,7 @@ pub struct Globals {
     pub water_projection: [f32; 4],
     pub params: [f32; 4],
     pub lighting: [f32; 4],
-    /// Atlas tap limit, water animation seconds, post effects, reserved.
+    /// Atlas tap limit, water animation seconds, post effects, volume pass.
     pub render_flags: [f32; 4],
     pub shadow_params: [f32; 4],
     pub pbr_params: [f32; 4],
@@ -44,8 +46,12 @@ pub struct Globals {
     pub sky_color: [f32; 4],
     /// XYZ: world-space correction per clip W. W: moon intensity, negative if sky is off.
     pub sky_ray_offset: [f32; 4],
-    /// Sky background at the horizon, independent of local haze.
+    /// Horizon RGB, W is the exit depth sample count (zero if unavailable,
+    /// negative on devices without standard sample locations).
     pub horizon_color: [f32; 4],
+    /// Camera-relative bounds of the four near-plane water columns.
+    pub water_bottom: [f32; 4],
+    pub water_top: [f32; 4],
 }
 
 #[repr(C, align(16))]
@@ -85,7 +91,9 @@ const _: () = {
     assert!(offset_of!(Vertex, uv) == 20);
     assert!(offset_of!(Vertex, packed_meta) == 24);
     assert!(offset_of!(Vertex, blocklight) == 28);
-    assert!(size_of::<Globals>() == 400);
+    assert!(size_of::<Globals>() == 432);
+    assert!(offset_of!(Globals, water_bottom) == 400);
+    assert!(offset_of!(Globals, water_top) == 416);
     assert!(offset_of!(Globals, horizon_color) == 384);
     assert!(offset_of!(Globals, sky_ray_offset) == 368);
     assert!(offset_of!(Globals, sky_color) == 352);

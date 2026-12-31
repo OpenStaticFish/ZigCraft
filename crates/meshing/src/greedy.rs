@@ -8,6 +8,7 @@ use zc_voxel::{BlockId, Face, RenderPass, RenderShape};
 struct FaceKey {
     block: BlockId,
     face: Face,
+    shared_cutout: bool,
     light: [u8; 4],
     tint: [f32; 3],
 }
@@ -16,6 +17,7 @@ impl FaceKey {
     fn merges(self, other: &Self) -> bool {
         self.block == other.block
             && self.face == other.face
+            && self.shared_cutout == other.shared_cutout
             && (0..4).all(|i| self.light[i].abs_diff(other.light[i]) <= 1)
             && (0..3).all(|i| (self.tint[i] - other.tint[i]).abs() <= 0.02)
     }
@@ -55,38 +57,46 @@ impl Slice {
         p
     }
 
-    fn key(self, samples: &Samples<'_>, s: i32, u: i32, v: i32) -> Option<FaceKey> {
+    fn keys(self, samples: &Samples<'_>, s: i32, u: i32, v: i32) -> [Option<FaceKey>; 2] {
         let lo = self.cell(s - 1, u, v);
         let hi = self.cell(s, u, v);
-        let a = samples.block(lo);
-        let b = samples.block(hi);
+        let a = samples.volume(lo);
+        let b = samples.volume(hi);
         if a == b || (a.is_leaves() && b.is_leaves()) {
-            return None;
+            return [None; 2];
         }
         let emits = |id: BlockId, other: BlockId| {
             let def = id.def();
             let neighbor = other.def();
-            def.render_shape == RenderShape::Cube
-                && (def.is_solid || (def.is_fluid && (other == BlockId::AIR || neighbor.is_solid)))
-                && !neighbor.occludes(def)
+            // Rays can leave water through gaps in dry decorations. The
+            // volume lookup has already folded submerged plants into water.
+            let boundary = if id == BlockId::WATER {
+                !neighbor.is_fluid
+            } else {
+                def.is_solid || (def.is_fluid && (other == BlockId::AIR || neighbor.is_solid))
+            };
+            def.render_shape == RenderShape::Cube && boundary && !neighbor.occludes(def)
         };
-        let (block, face, cell, exposed) = if emits(a, b) {
-            // A boundary belongs only to the chunk containing its emitter.
-            if s == 0 {
-                return None;
-            }
-            (a, self.face, lo, hi)
-        } else if emits(b, a) && s < 16 {
-            (b, self.face.opposite(), hi, lo)
-        } else {
-            return None;
-        };
-        Some(FaceKey {
+        let key = |block, other: BlockId, face, cell: [i32; 3], exposed| FaceKey {
             block,
             face,
+            shared_cutout: block == BlockId::WATER
+                && other.def().render_pass == RenderPass::Cutout
+                && emits(other, block),
             light: channels(samples.light(exposed)),
             tint: samples.tint(cell[0], cell[2], block, face),
-        })
+        };
+        // A cutout cube and the water visible through its holes both own
+        // a face. Test section ownership independently for each emitter.
+        let mut keys = [None; 2];
+        let low = emits(a, b);
+        if low && s > 0 {
+            keys[usize::from(a == BlockId::WATER)] = Some(key(a, b, self.face, lo, hi));
+        }
+        if s < 16 && (!low || a == BlockId::WATER || b == BlockId::WATER) && emits(b, a) {
+            keys[usize::from(b == BlockId::WATER)] = Some(key(b, a, self.face.opposite(), hi, lo));
+        }
+        keys
     }
 
     fn emit(
@@ -136,7 +146,14 @@ impl Slice {
         let color = key.tint.map(|v| v * face.shade());
         let quad: [Vertex; 4] = std::array::from_fn(|i| {
             let [sky, r, g, b] = samples.smooth_light(points[i], face, key.light);
-            Vertex::new(points[i], color, normal, uv[i], tile, sky, [r, g, b], ao[i])
+            let mut vertex =
+                Vertex::new(points[i], color, normal, uv[i], tile, sky, [r, g, b], ao[i]);
+            if key.block == BlockId::LAVA {
+                vertex.blocklight |= Vertex::LAVA_FLAG;
+            } else if key.shared_cutout {
+                vertex.blocklight |= Vertex::SHARED_CUTOUT_FLAG;
+            }
+            vertex
         });
         let order = if ao[0] + ao[2] < ao[1] + ao[3] {
             [1, 2, 3, 1, 3, 0]
@@ -147,7 +164,7 @@ impl Slice {
     }
 }
 
-/// A mask per plane covers all six faces in three scans. Include the final
+/// Separate water and terrain masks cover all six faces in three scans. Include the final
 /// boundary at 16 so the last row of each section can emit its positive face.
 pub(crate) fn section(
     mesh: &mut Mesh,
@@ -156,46 +173,50 @@ pub(crate) fn section(
     y0: i32,
     opaque: bool,
 ) {
-    let mut mask = [None; 256];
+    let mut masks = [[None; 256]; 2];
     for axis in [Face::Top, Face::East, Face::South] {
         let slice = Slice::new(axis, y0);
         for s in 0..=16 {
             if opaque && s != 0 && s != 16 {
                 continue;
             }
-            let mut any = false;
-            for (i, entry) in mask.iter_mut().enumerate() {
-                *entry = slice.key(samples, s, (i % 16) as i32, (i / 16) as i32);
-                any |= entry.is_some();
+            let [terrain, water] = &mut masks;
+            let mut any = [false; 2];
+            for (i, (dry, wet)) in terrain.iter_mut().zip(water).enumerate() {
+                [*dry, *wet] = slice.keys(samples, s, (i % 16) as i32, (i / 16) as i32);
+                any[0] |= dry.is_some();
+                any[1] |= wet.is_some();
             }
-            if !any {
-                continue;
-            }
-            for index in 0..256 {
-                let Some(key) = mask[index] else {
+            for (mask, populated) in masks.iter_mut().zip(any) {
+                if !populated {
                     continue;
-                };
-                let u = index % 16;
-                let v = index / 16;
-                let mut w = 1;
-                while u + w < 16 && mask[index + w].as_ref().is_some_and(|b| key.merges(b)) {
-                    w += 1;
                 }
-                let mut h = 1;
-                while v + h < 16
-                    && (0..w).all(|dx| {
-                        mask[index + h * 16 + dx]
-                            .as_ref()
-                            .is_some_and(|b| key.merges(b))
-                    })
-                {
-                    h += 1;
-                }
-                let a = slice.cell(s, u as i32, v as i32);
-                let b = slice.cell(s, (u + w) as i32, (v + h) as i32);
-                slice.emit(mesh, samples, tiles, key, a, b);
-                for dy in 0..h {
-                    mask[index + dy * 16..index + dy * 16 + w].fill(None);
+                for index in 0..256 {
+                    let Some(key) = mask[index] else {
+                        continue;
+                    };
+                    let u = index % 16;
+                    let v = index / 16;
+                    let mut w = 1;
+                    while u + w < 16 && mask[index + w].as_ref().is_some_and(|b| key.merges(b)) {
+                        w += 1;
+                    }
+                    let mut h = 1;
+                    while v + h < 16
+                        && (0..w).all(|dx| {
+                            mask[index + h * 16 + dx]
+                                .as_ref()
+                                .is_some_and(|b| key.merges(b))
+                        })
+                    {
+                        h += 1;
+                    }
+                    let a = slice.cell(s, u as i32, v as i32);
+                    let b = slice.cell(s, (u + w) as i32, (v + h) as i32);
+                    slice.emit(mesh, samples, tiles, key, a, b);
+                    for dy in 0..h {
+                        mask[index + dy * 16..index + dy * 16 + w].fill(None);
+                    }
                 }
             }
         }

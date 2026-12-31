@@ -10,6 +10,7 @@ pub enum Resource {
     Geometry,
     Occlusion,
     Reflection,
+    WaterExitDepth,
     CloudLayer,
     Scene,
     History,
@@ -33,11 +34,18 @@ pub fn requirements(pass: Pass) -> Requirements {
         Pass::Geometry => (&[Indirect], &[Geometry]),
         Pass::Ssao => (&[Geometry], &[Occlusion]),
         Pass::Reflection => (&[Radiance, Shadows, Occlusion], &[Reflection]),
-        Pass::Sky => (&[Shadows], &[Scene]),
+        Pass::WaterExit => (&[], &[WaterExitDepth]),
+        Pass::Sky => (&[Shadows, WaterExitDepth], &[Scene]),
         Pass::CloudLayer => (&[Scene], &[CloudLayer]),
         Pass::Cloud | Pass::CloudBehindWater => (&[Scene, CloudLayer], &[Scene]),
-        Pass::Opaque | Pass::Entity => (&[Indirect, Shadows, Radiance, Occlusion], &[Scene]),
-        Pass::Water => (&[Geometry, Reflection, Scene, Shadows], &[Scene]),
+        Pass::Opaque | Pass::Entity => (
+            &[Indirect, Shadows, Radiance, Occlusion, WaterExitDepth],
+            &[Scene],
+        ),
+        Pass::Water => (
+            &[Geometry, Reflection, WaterExitDepth, Scene, Shadows],
+            &[Scene],
+        ),
         Pass::Outline | Pass::Hand => (&[Scene], &[Scene]),
         Pass::Taa => (&[Scene, Geometry, History], &[Temporal]),
         Pass::Bloom => (&[Scene, Temporal], &[Bloom]),
@@ -64,7 +72,14 @@ pub fn validate(passes: &[Pass]) -> Result<()> {
     available[Geometry as usize] =
         !produced[Geometry as usize] && !passes.iter().any(|p| matches!(p, Pass::Taa | Pass::Ssao));
     for optional in [
-        Indirect, Radiance, Shadows, Occlusion, Reflection, Bloom, Temporal,
+        Indirect,
+        Radiance,
+        Shadows,
+        Occlusion,
+        Reflection,
+        WaterExitDepth,
+        Bloom,
+        Temporal,
     ] {
         available[optional as usize] = !produced[optional as usize];
     }
@@ -107,6 +122,8 @@ pub fn schedule(frame: &Frame, visible: &[usize]) -> impl Iterator<Item = Pass> 
         geometry.then_some(Pass::Geometry),
         s.ssao_active().then_some(Pass::Ssao),
         (water && s.reflections).then_some(Pass::Reflection),
+        // A dry eye can still see both the top and exposed side of a pool.
+        water.then_some(Pass::WaterExit),
         s.sky.then_some(Pass::Sky),
         // Also establishes a clear for a frame with only UI.
         Some(Pass::Opaque),
@@ -150,6 +167,7 @@ mod tests {
         }
         let water_only = build(&frame, &[0]);
         assert!(water_only.contains(&Pass::Water));
+        assert!(water_only.contains(&Pass::WaterExit));
         assert_eq!(build(&frame, &[0, 1]), water_only);
         frame.settings.clouds = true;
         assert!(build(&frame, &[0, 1]).contains(&Pass::CloudBehindWater));
@@ -165,6 +183,9 @@ mod tests {
         for passes in [
             [Pass::Ssao, Pass::Geometry],
             [Pass::Opaque, Pass::Culling],
+            [Pass::Opaque, Pass::WaterExit],
+            [Pass::Sky, Pass::WaterExit],
+            [Pass::Water, Pass::WaterExit],
             [Pass::Compose, Pass::Bloom],
             [Pass::Ui, Pass::Compose],
             [Pass::Taa, Pass::Compose],
@@ -189,6 +210,7 @@ mod tests {
         }
         frame.ui.rect([0., 0., 1., 1.], [1.; 4]);
         frame.capture = true;
+        frame.camera_water[0] = [-1., 1.];
         for mask in 0..1024 {
             let flag = |bit: usize| mask & (1 << bit) != 0;
             let s = Settings {
@@ -214,6 +236,8 @@ mod tests {
             );
             assert_eq!(passes.contains(&Pass::Culling), s.indirect && s.gpu_culling);
             assert_eq!(passes.contains(&Pass::Reflection), s.water && s.reflections);
+            assert_eq!(passes.contains(&Pass::WaterExit), s.water);
+            assert!(passes.len() <= 24);
             let cascades = [
                 Pass::Shadow(0),
                 Pass::Shadow(1),

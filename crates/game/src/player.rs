@@ -23,13 +23,10 @@ fn ankle(feet: Vec3) -> BlockPos {
 // Both generators leave water above aquatic decorations, including stacked
 // kelp. Follow the column so the same plants placed on land stay dry.
 fn water_at(mut pos: BlockPos, block: impl Fn(BlockPos) -> Option<BlockId>) -> Option<bool> {
-    use BlockId as B;
     while pos.local().is_some() {
         match block(pos)? {
-            B::WATER => return Some(true),
-            B::SEAGRASS | B::TALL_SEAGRASS | B::KELP | B::SEAWEED | B::CORAL_FAN => {
-                pos = pos.neighbor(Face::Top);
-            }
+            BlockId::WATER => return Some(true),
+            plant if plant.is_aquatic_plant() => pos = pos.neighbor(Face::Top),
             _ => return Some(false),
         }
     }

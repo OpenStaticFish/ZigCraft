@@ -1,4 +1,4 @@
-use zc_meshing::{Mesh, Neighbors, Tiles};
+use zc_meshing::{Mesh, Neighbors, Tiles, Vertex};
 use zc_voxel::{Biome, BlockId as B, Chunk, ChunkPos, PackedLight};
 
 const TILES: Tiles = [[5, 6, 7]; 256];
@@ -72,13 +72,93 @@ fn leaf_projection_wraps_across_sections_and_culls_mixed_interiors() {
 }
 
 #[test]
-fn water_ignores_underwater_vegetation() {
+fn dry_cutouts_leave_the_water_boundary_intact() {
+    let mut chunk = Chunk::new(ChunkPos::default());
+    chunk.set_block(2, 4, 5, B::WATER);
+    let bare = Mesh::build(&chunk, Neighbors::default(), &TILES);
+    chunk.set_block(2, 4, 6, B::TORCH);
+    chunk.set_block(2, 4, 4, B::FLOWER_RED);
+    let decorated = Mesh::build(&chunk, Neighbors::default(), &TILES);
+    assert_eq!(decorated.cutout.len(), 24);
+    assert_eq!(decorated.fluid, bare.fluid);
+    chunk.set_block(2, 4, 5, B::LAVA);
+    let lava = Mesh::build(&chunk, Neighbors::default(), &TILES);
+    assert_eq!(lava.fluid.len(), 4 * 6);
+}
+
+#[test]
+fn water_and_foliage_own_both_faces_even_across_a_seam() {
+    for (west, east) in [(B::LEAVES, B::WATER), (B::WATER, B::LEAVES)] {
+        let mut a = Chunk::new(ChunkPos::default());
+        let mut b = Chunk::new(ChunkPos::new(1, 0));
+        a.set_block(15, 8, 3, west);
+        b.set_block(0, 8, 3, east);
+        let left = Mesh::build(
+            &a,
+            Neighbors {
+                east: Some(&b),
+                ..Default::default()
+            },
+            &TILES,
+        );
+        let right = Mesh::build(
+            &b,
+            Neighbors {
+                west: Some(&a),
+                ..Default::default()
+            },
+            &TILES,
+        );
+        for (id, mesh) in [(west, left), (east, right)] {
+            let counts = (mesh.fluid.len(), mesh.cutout.len());
+            assert_eq!(counts, if id == B::WATER { (36, 0) } else { (0, 36) });
+            if id == B::WATER {
+                let seam = if west == id { 16. } else { 0. };
+                for quad in mesh.fluid.as_chunks::<6>().0 {
+                    let shared = quad.iter().all(|v| v.pos[0] == seam);
+                    for v in quad {
+                        assert_eq!(v.blocklight & Vertex::SHARED_CUTOUT_FLAG != 0, shared);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn water_color_bias_stops_at_the_last_leaf() {
+    let mut chunk = Chunk::new(ChunkPos::default());
+    chunk.set_block(2, 4, 5, B::WATER);
+    chunk.set_block(3, 4, 5, B::WATER);
+    chunk.set_block(2, 4, 4, B::LEAVES);
+    let mesh = Mesh::build(&chunk, Neighbors::default(), &TILES);
+    let mut faces = 0;
+    for quad in mesh.fluid.as_chunks::<6>().0 {
+        if quad.iter().all(|v| v.pos[2] == 5.) {
+            faces += 1;
+            let shared = quad.iter().all(|v| v.pos[0] <= 3.);
+            for v in quad {
+                assert_eq!(v.blocklight & Vertex::SHARED_CUTOUT_FLAG != 0, shared);
+            }
+        }
+    }
+    assert_eq!(faces, 2);
+}
+
+#[test]
+fn plants_only_extend_the_fluid_mesh_when_submerged() {
     let mut chunk = Chunk::new(ChunkPos::default());
     chunk.set_block(2, 4, 5, B::WATER);
     chunk.set_block(2, 4, 6, B::SEAGRASS);
     let mesh = Mesh::build(&chunk, Neighbors::default(), &TILES);
-    assert_eq!(mesh.fluid.len(), 30);
+    assert_eq!(mesh.fluid.len(), 36);
     assert_eq!(mesh.fluid_bounds(), Some(([2., 4., 5.], [3., 5., 6.])));
+    chunk.set_block(2, 5, 6, B::WATER);
+    let planted = Mesh::build(&chunk, Neighbors::default(), &TILES);
+    assert!(!planted.cutout.is_empty());
+    chunk.set_block(2, 4, 6, B::WATER);
+    let filled = Mesh::build(&chunk, Neighbors::default(), &TILES);
+    assert_eq!(planted.fluid, filled.fluid);
 }
 
 #[test]

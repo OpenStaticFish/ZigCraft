@@ -147,6 +147,40 @@ fn legacy_lighting_hashes_match_zig_016() {
 }
 
 #[test]
+fn draining_a_kelp_stack_updates_lower_sections_and_the_neighbor_bank() {
+    let mut world = World::new(flat()).unwrap();
+    world.load_square(CENTER, 1).unwrap();
+    for y in 79..101 {
+        world.set_block(15, y, 4, B::KELP).unwrap();
+    }
+    world.set_block(16, 79, 4, B::WATER).unwrap();
+    world.set_block(15, 101, 4, B::WATER).unwrap();
+    world.settle_loaded().unwrap();
+    let wet = world.drain_meshes();
+    let fluid = |changes: &[zc_world::MeshChange], pos| {
+        changes
+            .iter()
+            .find(|m| m.pos == pos)
+            .unwrap()
+            .mesh
+            .as_ref()
+            .unwrap()
+            .fluid
+            .clone()
+    };
+    assert!(fluid(&wet, CENTER).iter().any(|v| v.pos[1] == 79.));
+    assert_eq!(fluid(&wet, EAST).len(), 30);
+
+    // Break the stack without changing the cap or attenuation of the
+    // edited cell. Lower sections cannot rely on a lighting invalidation.
+    world.set_block(15, 99, 4, B::AIR).unwrap();
+    world.settle_loaded().unwrap();
+    let dry = world.drain_meshes();
+    assert!(fluid(&dry, CENTER).iter().all(|v| v.pos[1] >= 100.));
+    assert_eq!(fluid(&dry, EAST).len(), 36);
+}
+
+#[test]
 fn crossing_a_seam_edits_both_meshes_and_reloads_by_directory() {
     let root = tempdir().unwrap();
     let catalog = Catalog::new(root.path());

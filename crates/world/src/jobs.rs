@@ -2,7 +2,7 @@
 //! A separate pair of bounded channels per World prevents results from being
 //! delivered to another session after a return to the title screen.
 
-use super::{Error, Result, edits::Overrides, lighting};
+use super::{Error, Result, WaterMask, edits::Overrides, lighting};
 use crossbeam_channel::{Receiver, Sender, TryRecvError, bounded};
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::{
@@ -72,14 +72,15 @@ pub(super) struct MeshInputs {
     pub center: Arc<Chunk>,
     pub neighbors: [Option<Arc<Chunk>>; 4],
     pub previous: Option<Arc<Mesh>>,
+    pub water: Option<WaterMask>,
     pub tiles: Arc<Tiles>,
     pub dirty: u16,
 }
 
 impl MeshInputs {
-    fn build(self, cancelled: impl Fn() -> bool) -> Option<Mesh> {
+    fn build(self, cancelled: impl Fn() -> bool) -> Option<Output> {
         let [north, south, east, west] = self.neighbors.each_ref().map(|chunk| chunk.as_deref());
-        Mesh::rebuild_cancellable(
+        let mesh = Mesh::rebuild_cancellable(
             &self.center,
             Neighbors {
                 north,
@@ -91,7 +92,11 @@ impl MeshInputs {
             self.previous.as_deref(),
             self.dirty,
             cancelled,
-        )
+        )?;
+        let water = self
+            .water
+            .unwrap_or_else(|| WaterMask::from_chunk(&self.center));
+        Some(Output::Built(Arc::new(mesh), water))
     }
 }
 
@@ -102,7 +107,7 @@ pub(super) enum Work {
 
 pub(super) enum Output {
     Loaded(Loaded),
-    Built(Arc<Mesh>),
+    Built(Arc<Mesh>, WaterMask),
     Cancelled,
 }
 
@@ -173,9 +178,7 @@ impl Pool {
                                 )
                                 .map(|loaded| loaded.map_or(Output::Cancelled, Output::Loaded)),
                                 Work::Mesh(inputs) => {
-                                    Ok(inputs.build(cancelled).map_or(Output::Cancelled, |mesh| {
-                                        Output::Built(Arc::new(mesh))
-                                    }))
+                                    Ok(inputs.build(cancelled).unwrap_or(Output::Cancelled))
                                 }
                             }
                         }))

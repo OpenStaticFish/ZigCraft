@@ -17,6 +17,8 @@ layout(location = 6) out vec3 vBlockLight;
 layout(location = 7) out vec3 vFragPosWorld;
 layout(location = 8) out float vViewDepth;
 layout(location = 9) out vec4 vClipPos;
+layout(location = 10) flat out uint vLava;
+layout(location = 11) flat out int vSample;
 
 layout(set = 0, binding = 0) uniform GlobalUniforms {
     mat4 view_proj;
@@ -90,6 +92,9 @@ void main() {
 
     gl_Position = clipPos;
     gl_Position.y = -gl_Position.y;
+    // Vertex::SHARED_CUTOUT_FLAG: bias only the reverse-Z color test.
+    // The optical path and exit pass still meet the exact voxel boundary.
+    if ((aBlockLight & (1u << 25)) != 0u) gl_Position.z *= 0.9999;
 
     vClipPos = vec4(clipPos.x, -clipPos.y, clipPos.z, clipPos.w);
 
@@ -109,6 +114,13 @@ void main() {
     vNormal = decodedNormal;
     vTexCoord = aTexCoord;
     vTileID = int(tile_id_u16);
+    vLava = (aBlockLight >> 24u) & 1u; // Vertex::LAVA_FLAG
+    vSample = gl_InstanceIndex;
+    // Only the material is guaranteed constant across all three vertices.
+    // A shading normal need not be perpendicular to the rasterized plane.
+    // Test facing per fragment so no sample instance clips part of a face.
+    if (vSample > 0 && vLava != 0u)
+        gl_Position = vec4(0.0, 0.0, -1.0, 1.0);
     vDistance = length(worldPos.xyz);
     vSkyLight = skylight;
     vBlockLight = blocklight;

@@ -386,6 +386,9 @@ pub struct Light {
 #[derive(Debug, Default, Clone)]
 pub struct Frame {
     pub camera: Camera,
+    /// World-space water Y intervals around the nearest XZ grid corner.
+    /// Order: (-X,-Z), (+X,-Z), (-X,+Z), (+X,+Z); empty intervals are dry.
+    pub camera_water: [[f32; 2]; 4],
     pub sky: Sky,
     /// Simulation seconds modulo 512, independent of sky time and camera history.
     pub water_seconds: f32,
@@ -496,6 +499,7 @@ pub enum Pass {
     Geometry,
     Ssao,
     Reflection,
+    WaterExit,
     CloudLayer,
     Sky,
     Cloud,

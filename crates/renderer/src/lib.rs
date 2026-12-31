@@ -395,10 +395,17 @@ fn globals(
     let grid = s.lpv_grid_size as f32;
     let lpv_origin = lpv_origin(origin, s.lpv_grid_size, cell);
     let flag = |v: bool| f32::from(v);
+    let water = if s.water {
+        frame.camera_water
+    } else {
+        [[0.; 2]; 4]
+    };
     Globals {
         view_proj: view.view_proj.to_cols_array_2d(),
         view_proj_prev: previous.to_cols_array_2d(),
         cam_pos: origin.extend(1.).to_array(),
+        water_bottom: water.map(|[bottom, _]| bottom - origin.y),
+        water_top: water.map(|[_, top]| top - origin.y),
         sun_dir: sun.extend(0.).to_array(),
         sun_color: sky.sun_color.extend(1.).to_array(),
         fog_color: sky.fog_color.extend(sky.fog_end).to_array(),
@@ -453,7 +460,7 @@ fn globals(
         ],
         lpv_params: [flag(s.lpv), s.lpv_intensity, cell, grid],
         lpv_origin: lpv_origin.extend(0.).to_array(),
-        horizon_color: sky.horizon_color.extend(1.).to_array(),
+        horizon_color: sky.horizon_color.extend(0.).to_array(),
         sky_color: sky.sky_color.extend(1. - sky.overcast).to_array(),
         // Projection column Z holds the negated NDC jitter. Undo it in
         // camera space and rotate back to the unjittered world ray.

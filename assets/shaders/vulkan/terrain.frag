@@ -40,6 +40,8 @@ layout(set = 0, binding = 0) uniform GlobalUniforms {
     vec4 sky_color;
     vec4 sky_ray_offset;
     vec4 horizon_color;
+    vec4 water_bottom;
+    vec4 water_top;
 } global;
 #include "edge_fog.glsl"
 
@@ -115,6 +117,7 @@ layout(set = 0, binding = 4) uniform sampler2DArray uShadowMapsRegular;
 layout(push_constant) uniform ModelUniforms {
     mat4 model;
     vec4 color_override;
+    float sample_index;
 } model_data;
 
 // Poisson Disk for PCF (16-sample)
@@ -516,6 +519,7 @@ vec4 computeVolumetric(vec3 rayStart, vec3 rayEnd, float dither) {
 }
 
 void main() {
+    vec2 receiverSlope = waterReceiverSlope();
     // Evaluate before divergent branches or cutout discard. Packed lighting
     // normals lose enough precision to tilt a grazing diagonal receiver.
     vec3 plane = cross(dFdx(vFragPosWorld), dFdy(vFragPosWorld));
@@ -533,6 +537,16 @@ void main() {
     float textureDetail = 1.0 - smoothstep(TEXTURE_FADE_START, TEXTURE_FADE_END, viewDistance);
 
     AtlasUV uv = cutoutUV(vTileID, vTexCoord);
+
+    mat3 grid = waterRayGrid(vFragPosWorld * gl_FragCoord.w);
+    int index = int(model_data.sample_index);
+    bool fading = global.params.z > 0.5 && global.water_top != global.water_bottom
+               && streamEdge(vFragPosWorld.xz, global.fog_color.w) > 0.0;
+    vec2 weights;
+    int mask = terrainWaterMask(grid, vViewDepth, receiverSlope, fading, index, weights);
+    float entry = weights.x;
+    if (mask == 0) discard;
+    gl_SampleMask[0] = mask;
 
     // The mirrored eye is below the water. Don't let the bed or submerged
     // banks occlude the reflected sky and above-water geometry.
@@ -612,7 +626,15 @@ void main() {
         float rawFog = clamp(1.0 - exp(-viewDistance * global.params.y), 0.0, 1.0);
         float fogFactor = rawFog * rawFog * 0.72 * atmosphericVisibility;
         color = mirrorPlane < 0.0 ? mix(color, global.fog_color.rgb, fogFactor)
-                                  : edgeFog(color, vFragPosWorld, fogFactor, skyRay, skyPixel);
+                                  : edgeFog(color, vFragPosWorld, fogFactor, skyRay, skyPixel, weights.y);
+    }
+
+    if (entry > 0.0) {
+        float transmission = waterTransmission(viewDistance * entry);
+        float light_level = clamp(global.lighting.x + vSkyLight * global.params.w * 0.25, 0.1, 1.0);
+        float edge = global.params.z > 0.5 ? streamEdge(vFragPosWorld.xz, global.fog_color.w) : 0.0;
+        float absorption = (1.0 - transmission) * (1.0 - edge);
+        color = mix(color, waterTint(transmission) * light_level, absorption);
     }
 
     float debugChannel = global.viewport_size.w;

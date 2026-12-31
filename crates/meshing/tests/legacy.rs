@@ -1,6 +1,6 @@
 //! Each row was recorded with the original Zig 0.16 CPU mesher (6346dc24).
 //! Fields are block ID followed by count and CRC32 of each packed pass.
-use zc_meshing::{Mesh, Neighbors};
+use zc_meshing::{Mesh, Neighbors, Vertex};
 use zc_voxel::{BlockId, Chunk, ChunkPos, PackedLight};
 
 #[test]
@@ -20,7 +20,16 @@ fn zig_packed_geometry_matches_all_block_shapes() {
         let fields: Vec<_> = row.split_ascii_whitespace().collect();
         let id = BlockId(fields[0].parse().unwrap());
         chunk.set_block(3, 5, 7, id);
-        let mesh = Mesh::build(&chunk, Neighbors::default(), &[[7; 3]; 256]);
+        let mut mesh = Mesh::build(&chunk, Neighbors::default(), &[[7; 3]; 256]);
+        // Zig left the fluid material bit unused. Check its new value
+        // separately, then compare all original geometry and lighting bytes.
+        for vertex in &mut mesh.fluid {
+            assert_eq!(
+                vertex.blocklight & Vertex::LAVA_FLAG != 0,
+                id == BlockId::LAVA
+            );
+            vertex.blocklight &= !Vertex::LAVA_FLAG;
+        }
         for (n, vertices) in [mesh.solid, mesh.cutout, mesh.fluid].iter().enumerate() {
             let count: usize = fields[1 + n * 2].parse().unwrap();
             let crc = u32::from_str_radix(fields[2 + n * 2], 16).unwrap();

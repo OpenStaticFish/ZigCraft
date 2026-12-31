@@ -15,6 +15,7 @@ use vk::{
 struct Key {
     colors: [vk::Format; 2],
     depth: bool,
+    depth_layout: Layout,
     resolve: bool,
     samples: Samples,
     load: Load,
@@ -31,6 +32,7 @@ impl Key {
         Self {
             colors,
             depth,
+            depth_layout: Layout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
             resolve: false,
             samples,
             load: Load::CLEAR,
@@ -80,7 +82,7 @@ impl Key {
             depth = attach(
                 DEPTH,
                 self.samples,
-                Layout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                self.depth_layout,
                 self.depth_load,
                 self.stores[2],
             );
@@ -212,6 +214,7 @@ impl Framebuffers {
             clears[colors.len()] = binding.clear_value;
             key.stores[2] = binding.store_op;
             key.depth_load = binding.load_op;
+            key.depth_layout = binding.image_layout;
         }
         let clear_count = colors.len() + usize::from(depth.is_some());
         let resolve = colors

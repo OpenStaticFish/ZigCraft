@@ -624,6 +624,12 @@ fn scope(layout: Layout) -> (vk::PipelineStageFlags2, vk::AccessFlags2) {
             S::EARLY_FRAGMENT_TESTS | S::LATE_FRAGMENT_TESTS,
             A::DEPTH_STENCIL_ATTACHMENT_WRITE | A::DEPTH_STENCIL_ATTACHMENT_READ,
         ),
+        // Water reads the same samples as the fixed-function depth test.
+        // STORE_OP_NONE guarantees no store access at the end of the pass.
+        Layout::DEPTH_STENCIL_READ_ONLY_OPTIMAL => (
+            S::EARLY_FRAGMENT_TESTS | S::LATE_FRAGMENT_TESTS | S::FRAGMENT_SHADER,
+            A::DEPTH_STENCIL_ATTACHMENT_READ | A::SHADER_SAMPLED_READ,
+        ),
         Layout::TRANSFER_SRC_OPTIMAL => (S::TRANSFER, A::TRANSFER_READ),
         Layout::TRANSFER_DST_OPTIMAL => (S::TRANSFER, A::TRANSFER_WRITE),
         Layout::SHADER_READ_ONLY_OPTIMAL => (

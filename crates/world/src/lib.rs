@@ -11,6 +11,7 @@ mod lpv;
 mod map;
 mod persistence;
 mod stream;
+mod water;
 
 pub use diagnostics::{
     BoundaryReport, ChunkReport, ChunkState, DiagnosticRegion, RegionParseError,
@@ -25,6 +26,7 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use std::time::Instant;
+pub use water::WaterMask;
 use zc_meshing::{Mesh, Tiles};
 use zc_voxel::{
     BlockId, BlockPos, CHUNK_AREA, Chunk, ChunkPos, GeneratorId, LocalPos, PackedLight,
@@ -121,6 +123,7 @@ pub struct MeshChange {
     /// together. A standalone upload or removal anchors itself.
     pub upload_group: ChunkPos,
     pub mesh: Option<Arc<Mesh>>,
+    pub water: WaterMask,
     pub revision: u64,
     session: u64,
 }
@@ -137,6 +140,8 @@ struct Resident {
     sun: Box<[lighting::SunColumn; CHUNK_AREA]>,
     surface: map::Surface,
     mesh: Option<Arc<Mesh>>,
+    water: WaterMask,
+    mesh_content: u64,
     mesh_revision: u64,
     dirty: u16,
     revision: Revision,
@@ -154,6 +159,8 @@ impl Resident {
             sun: loaded.sun,
             surface: loaded.surface,
             mesh: None,
+            water: WaterMask::default(),
+            mesh_content: 0,
             mesh_revision: 0,
             dirty: u16::MAX,
             revision: Revision {
@@ -415,7 +422,15 @@ impl World {
         entry.persisted = self.store.is_some();
         entry.save_needed = entry.persisted;
         entry.save_failed = false;
-        self.invalidate(key, local, section_mask(local.y));
+        // Changing the cap can fill or drain an entire stack of plants.
+        // Invalidate the same sections on both sides of a chunk seam.
+        let mut mask = section_mask(local.y);
+        let mut below = i;
+        while below >= CHUNK_AREA && chunk.blocks[below - CHUNK_AREA].is_aquatic_plant() {
+            below -= CHUNK_AREA;
+            mask |= section_mask((below / CHUNK_AREA) as u8);
+        }
+        self.invalidate(key, local, mask);
         if old.def().is_opaque() != block.def().is_opaque()
             || old.def().light_emission != block.def().light_emission
             || old.light_attenuation() != block.light_attenuation()

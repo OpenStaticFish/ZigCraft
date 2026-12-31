@@ -119,7 +119,7 @@ impl GpuPassMs {
                 Pass::Sky => &mut totals.sky,
                 Pass::CloudLayer | Pass::Cloud | Pass::CloudBehindWater => &mut totals.cloud,
                 Pass::Opaque => &mut totals.opaque,
-                Pass::Water => &mut totals.water,
+                Pass::WaterExit | Pass::Water => &mut totals.water,
                 Pass::Entity => &mut totals.entity,
                 Pass::Outline => &mut totals.outline,
                 Pass::Hand => &mut totals.hand,

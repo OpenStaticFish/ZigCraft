@@ -275,7 +275,7 @@ impl World {
                 self.light_queue.discard(*p);
                 let entry = self.chunks.remove(p).unwrap();
                 if let Some(mesh) = entry.mesh {
-                    self.mesh_bytes -= mesh.allocated_bytes();
+                    self.mesh_bytes -= mesh.allocated_bytes() + entry.water.bytes();
                 }
                 entry.chunk
             })
@@ -322,6 +322,9 @@ impl World {
                     center: entry.chunk.clone(),
                     neighbors: neighbors.map(|p| self.chunks.get(&p).map(|c| c.chunk.clone())),
                     previous: entry.mesh.clone(),
+                    // Lighting and neighbor revisions cannot change local occupancy.
+                    water: (entry.mesh.is_some() && entry.mesh_content == entry.revision.content)
+                        .then(|| entry.water.clone()),
                     tiles: self.tiles.clone(),
                     dirty: entry.dirty,
                 };
@@ -374,7 +377,7 @@ impl World {
                 self.map_revision += 1;
                 self.geometry_revision += 1;
             }
-            Output::Built(mesh) => {
+            Output::Built(mesh, water) => {
                 // Missing neighbors are part of the input. An arrival,
                 // eviction, replacement, edit or atlas change discards it.
                 if ticket.inputs != Some(self.inputs(pos))
@@ -383,20 +386,17 @@ impl World {
                     self.discarded += 1;
                     return Ok(());
                 }
-                let current = self
-                    .chunks
-                    .get(&pos)
-                    .unwrap()
-                    .mesh
-                    .as_ref()
-                    .map_or(0, |m| m.allocated_bytes());
+                let entry = &self.chunks[&pos];
+                let current =
+                    entry.mesh.as_ref().map_or(0, |m| m.allocated_bytes()) + entry.water.bytes();
+                let replacement = mesh.allocated_bytes() + water.bytes();
                 let reserved = self
                     .tasks
                     .values()
                     .filter(|task| task.inputs.is_none())
                     .count()
                     * BASE_BYTES;
-                if self.resident_bytes() - current + mesh.allocated_bytes() + reserved
+                if self.resident_bytes() - current + replacement + reserved
                     > self.config.memory_budget_bytes
                 {
                     if self.can_reclaim() {
@@ -405,9 +405,11 @@ impl World {
                     }
                     return Err(Error::Capacity);
                 }
-                self.mesh_bytes = self.mesh_bytes - current + mesh.allocated_bytes();
+                self.mesh_bytes = self.mesh_bytes - current + replacement;
                 let entry = self.chunks.get_mut(&pos).unwrap();
                 entry.mesh = Some(mesh);
+                entry.water = water;
+                entry.mesh_content = entry.revision.content;
                 entry.mesh_revision = done.token;
                 entry.dirty = 0;
                 self.changed.insert(pos);
@@ -607,7 +609,7 @@ impl World {
         let mut out = Vec::new();
         let mut used = 0;
         for (pos, upload_group) in self.upload_order(bytes) {
-            let (mesh, revision) = if let Some(entry) = self.chunks.get(&pos) {
+            let (mesh, water, revision) = if let Some(entry) = self.chunks.get(&pos) {
                 if entry.dirty != 0 || !self.light_queue.settled(pos) {
                     continue;
                 }
@@ -619,16 +621,17 @@ impl World {
                 }
                 used += mesh.bytes();
                 self.published.insert(pos);
-                (Some(mesh.clone()), entry.mesh_revision)
+                (Some(mesh.clone()), entry.water.clone(), entry.mesh_revision)
             } else {
                 self.published.remove(&pos);
-                (None, 0)
+                (None, Default::default(), 0)
             };
             self.changed.remove(&pos);
             out.push(MeshChange {
                 pos,
                 upload_group,
                 mesh,
+                water,
                 revision,
                 session: self.session,
             });

@@ -18,9 +18,12 @@ pub enum Program {
     CloudDry,
     CloudComposite,
     WaterDepth,
+    WaterExit,
+    WaterExitResolve,
     Terrain,
     Wireframe,
     Water,
+    WaterMs,
     Outline,
     Hand,
     Ssao(u8),
@@ -50,10 +53,10 @@ impl Program {
         use Program::*;
         match self {
             Shadow => &[(1, TEX), (5, SSBO)],
-            Sky => &[(0, UBO), (2, UBO), (3, TEX)],
+            Sky => &[(0, UBO), (2, UBO), (3, TEX), (14, TEX)],
             CloudComposite => &[(0, TEX), (1, TEX), (2, TEX)],
             Geometry => &[(0, UBO), (1, TEX), (5, SSBO), (6, TEX)],
-            Outline | WaterDepth => &[(0, UBO), (5, SSBO)],
+            Outline | WaterDepth | WaterExit => &[(0, UBO), (5, SSBO)],
             CloudDry => &[(0, UBO), (2, TEX), (5, SSBO)],
             Cloud => &[(0, UBO), (1, TEX), (2, TEX), (5, SSBO)],
             Terrain | Reflection | Hand | Wireframe => &[
@@ -71,10 +74,19 @@ impl Program {
                 (11, TEX),
                 (12, TEX),
                 (13, TEX),
+                (14, TEX),
             ],
-            Water => &[(0, UBO), (1, TEX), (5, SSBO), (14, TEX), (15, TEX)],
+            Water | WaterMs => &[
+                (0, UBO),
+                (1, TEX),
+                (5, SSBO),
+                (14, TEX),
+                (15, TEX),
+                (16, TEX),
+                (17, TEX),
+            ],
             Ssao(_) => &[(0, TEX), (1, TEX), (2, TEX), (3, UBO)],
-            Blur | Down | Fxaa | Ui | ShadowPreview => &[(0, TEX)],
+            Blur | Down | Fxaa | Ui | ShadowPreview | WaterExitResolve => &[(0, TEX)],
             Up => &[(0, TEX), (1, TEX)],
             Taa => &[(0, TEX), (1, TEX), (2, TEX)],
             Compose => &[(0, TEX), (1, UBO), (2, TEX), (3, TEX)],
@@ -136,6 +148,11 @@ impl Program {
             Outline => (shader!("outline.vert"), shader!("outline.frag")),
             Sky => (shader!("sky.vert"), shader!("sky.frag")),
             WaterDepth => (shader!("water_depth.vert"), shader!("water_depth.frag")),
+            WaterExit => (shader!("water_exit.vert"), shader!("water_depth.frag")),
+            WaterExitResolve => (
+                shader!("post_process.vert"),
+                shader!("water_exit_resolve.frag"),
+            ),
             CloudComposite if samples != vk::SampleCountFlags::TYPE_1 && gpu.sample_shading => (
                 shader!("post_process.vert"),
                 shader!("cloud_composite_sample.frag"),
@@ -149,6 +166,7 @@ impl Program {
                 shader!("cloud_composite.frag"),
             ),
             Water => (shader!("water.vert"), shader!("water.frag")),
+            WaterMs => (shader!("water.vert"), shader!("water_ms.frag")),
             Shadow => (shader!("shadow.vert"), shader!("shadow.frag")),
             ShadowPreview => (shader!("debug_shadow.vert"), shader!("debug_shadow.frag")),
             Ui => (shader!("ui_rml.vert"), shader!("ui_rml_tex.frag")),
@@ -177,7 +195,8 @@ impl Program {
     fn colors(self, gpu: &Gpu) -> &'static [Format] {
         use Program::*;
         match self {
-            Shadow | WaterDepth => &[],
+            Shadow | WaterDepth | WaterExit => &[],
+            WaterExitResolve => &[FLOAT4],
             Geometry => &[UNORM, VELOCITY],
             Cloud => &[HDR, HDR],
             Ssao(_) | Blur => &[AO],
@@ -196,10 +215,12 @@ impl Program {
                 | Reflection
                 | Sky
                 | WaterDepth
+                | WaterExit
                 | CloudComposite
                 | Terrain
                 | Wireframe
                 | Water
+                | WaterMs
                 | Outline
                 | Hand
         )
@@ -215,7 +236,9 @@ impl Program {
                 | Terrain
                 | Wireframe
                 | Water
+                | WaterMs
                 | WaterDepth
+                | WaterExit
                 | Outline
                 | Hand
         ) {
@@ -237,6 +260,11 @@ impl Program {
             ],
             Outline => &[(0, F::R32G32B32_SFLOAT), (12, F::R32_UINT)],
             WaterDepth => &[(0, F::R32G32B32_SFLOAT)],
+            WaterExit => &[
+                (0, F::R32G32B32_SFLOAT),
+                (16, F::R32_UINT),
+                (28, F::R32_UINT),
+            ],
             Shadow | Geometry => &[
                 (0, F::R32G32B32_SFLOAT),
                 (16, F::R32_UINT),
@@ -249,7 +277,7 @@ impl Program {
                 (16, F::R32_UINT),
                 (28, F::R32_UINT),
             ],
-            Terrain | Hand | Reflection | Wireframe | Water => &[
+            Terrain | Hand | Reflection | Wireframe | Water | WaterMs => &[
                 (0, F::R32G32B32_SFLOAT),
                 (12, F::R32_UINT),
                 (16, F::R32_UINT),
@@ -370,7 +398,10 @@ impl Pipeline {
                     let resolve = samples != vk::SampleCountFlags::TYPE_1
                         && !matches!(
                             program,
-                            Program::Cloud | Program::CloudDry | Program::WaterDepth
+                            Program::Cloud
+                                | Program::CloudDry
+                                | Program::WaterDepth
+                                | Program::WaterExit
                         );
                     passes.pipeline(
                         &gpu.raw,
@@ -453,13 +484,13 @@ impl Pipeline {
                 kind.depth()
                     && !matches!(
                         kind,
-                        Sky | Outline | Water | Cloud | CloudDry | CloudComposite
+                        Sky | Outline | Water | WaterMs | Cloud | CloudDry | CloudComposite
                     ),
             )
             .depth_compare_op(vk::CompareOp::GREATER_OR_EQUAL);
         let attachment = vk::PipelineColorBlendAttachmentState::default()
             .color_write_mask(vk::ColorComponentFlags::RGBA)
-            .blend_enable(matches!(kind, Ui | Water | CloudComposite))
+            .blend_enable(matches!(kind, Ui | Water | WaterMs | CloudComposite))
             .src_color_blend_factor(vk::BlendFactor::SRC_ALPHA)
             .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
             .src_alpha_blend_factor(vk::BlendFactor::ONE)

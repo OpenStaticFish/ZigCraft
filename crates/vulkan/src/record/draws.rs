@@ -64,26 +64,35 @@ impl Recording<'_> {
             && matches!(program, Program::Geometry | Program::Shadow)
         {
             self.tex(TextureId::WHITE, Sampler::Nearest)
-        } else if program == Program::Water {
+        } else if matches!(program, Program::Water | Program::WaterMs) {
             self.tex(TextureId::ATLAS, atlas)
         } else {
             self.sampled(self.resources.textures.cutout_atlas(), atlas)
         };
         let instances = B(self.uniforms.instances);
-        let globals = B(match program {
-            Program::Hand => self.uniforms.hand,
-            Program::Reflection if !reference => self.uniforms.reflection,
-            _ => self.uniforms.scene,
-        });
+        let globals = B(self.uniforms.globals(program));
+        // Reflections are recorded before the main camera's exit depth.
+        // Never bind a retained image unless this frame has written it.
+        let water_exit = || {
+            if !matches!(program, Program::Reflection | Program::Hand)
+                && self.commands.passes.contains(&Pass::WaterExit)
+            {
+                self.sampled(t.water_exit.as_ref().unwrap(), Sampler::Nearest)
+            } else {
+                self.tex(TextureId::WHITE, Sampler::Nearest)
+            }
+        };
         let normal = self.tex(TextureId::NORMAL, atlas);
         let shadows = B(self.uniforms.shadows);
         let cmp = self.sampled(&t.fixed.shadow, Sampler::Shadow);
         let environment = self.tex(TextureId::ENVIRONMENT, env);
         match program {
             Program::Shadow => set(&[diffuse, instances]),
-            Program::Sky => set(&[globals, shadows, cmp]),
+            Program::Sky => set(&[globals, shadows, cmp, water_exit()]),
             Program::Geometry => set(&[globals, diffuse, instances, normal]),
-            Program::Outline | Program::WaterDepth => set(&[globals, instances]),
+            Program::Outline | Program::WaterDepth | Program::WaterExit => {
+                set(&[globals, instances])
+            }
             Program::CloudDry => {
                 set(&[globals, self.sampled(&t.depth, Sampler::Nearest), instances])
             }
@@ -102,17 +111,32 @@ impl Recording<'_> {
                 self.sampled(&t.depth, Sampler::Nearest),
                 instances,
             ]),
-            Program::Water => set(&[
-                globals,
-                diffuse,
-                instances,
-                self.sampled(&t.fixed.reflection, Sampler::Linear),
-                if !settings.water_uses_depth() {
+            Program::Water | Program::WaterMs => {
+                let prepass = if !settings.water_uses_depth() {
                     self.tex(TextureId::WHITE, Sampler::Nearest)
                 } else {
                     self.sampled(&t.geometry_depth, Sampler::Nearest)
-                },
-            ]),
+                };
+                let reflection = self.sampled(&t.fixed.reflection, Sampler::Linear);
+                let contact = if sample_scene_depth(&self.gpu, self.commands, t) {
+                    Binding::Image(
+                        t.depth
+                            .descriptor(self.resources.samplers.get(Sampler::Nearest))
+                            .image_layout(Layout::DEPTH_STENCIL_READ_ONLY_OPTIMAL),
+                    )
+                } else {
+                    prepass
+                };
+                set(&[
+                    globals,
+                    diffuse,
+                    instances,
+                    reflection,
+                    prepass,
+                    water_exit(),
+                    contact,
+                ])
+            }
             _ => {
                 let [r, g, b] = t.fixed.radiance[self.lpv]
                     .each_ref()
@@ -132,6 +156,7 @@ impl Recording<'_> {
                     r,
                     g,
                     b,
+                    water_exit(),
                 ])
             }
         }
@@ -164,6 +189,27 @@ impl Recording<'_> {
         }
         if t.key.taa {
             t.velocity.sampled(self.cmd);
+        }
+        Ok(())
+    }
+
+    pub(super) fn water_exit(&mut self) -> Result<()> {
+        let t = self.resources.targets;
+        let exit = t.water_exit.as_ref().unwrap();
+        // The scene has not started yet. Borrow its matching sample grid
+        // until the first sky/opaque pass clears depth again.
+        let depth = if t.msaa.is_some() { &t.depth } else { exit };
+        self.begin(&[], Some((depth, None)), None, false)?;
+        self.draw(Program::WaterExit, Layer::Water, None)?;
+        self.end();
+        depth.sampled(self.cmd);
+        if t.msaa.is_some() {
+            self.fullscreen(
+                Program::WaterExitResolve,
+                exit,
+                &[self.sampled(depth, Sampler::Nearest)],
+                &[],
+            )?;
         }
         Ok(())
     }
@@ -271,9 +317,14 @@ impl Recording<'_> {
         self.bind_scene(Program::Sky)?;
         let p = self.pipeline(Program::Sky);
         p.push(self.cmd, &self.commands.sky);
+        let instances = if self.commands.frame.settings.fog {
+            self.water_samples(true)
+        } else {
+            1
+        };
         // SAFETY: The sky shader uses gl_VertexIndex for a fullscreen triangle.
         unsafe {
-            self.gpu.raw.cmd_draw(self.cmd, 3, 1, 0, 0);
+            self.gpu.raw.cmd_draw(self.cmd, 3, instances, 0, 0);
         }
         self.stats.draw_calls += 1;
         Ok(())
@@ -298,11 +349,44 @@ impl Recording<'_> {
         self.draw(Program::Hand, Layer::Hand, None)
     }
 
+    // Only entering surfaces need the exit grid when the near plane is dry.
+    fn water_samples(&self, near_only: bool) -> u32 {
+        let scene = &self.commands.scene;
+        let count = self.resources.targets.key.samples.as_raw();
+        if count <= 32
+            && (scene.water_top != scene.water_bottom
+                || (!near_only && self.commands.passes.contains(&Pass::WaterExit)))
+        {
+            count
+        } else {
+            1
+        }
+    }
+
     pub(super) fn draw(
         &mut self,
         program: Program,
         layer: Layer,
         cascade: Option<usize>,
+    ) -> Result<()> {
+        let mut draws = 1;
+        if matches!(program, Program::Terrain | Program::Wireframe) {
+            // A clipped side can give every slot a different entry weight
+            // even without stream fade.
+            draws = self.water_samples(true);
+        }
+        for index in 0..draws {
+            self.draw_masked(program, layer, cascade, index)?;
+        }
+        Ok(())
+    }
+
+    fn draw_masked(
+        &mut self,
+        program: Program,
+        layer: Layer,
+        cascade: Option<usize>,
+        sample_index: u32,
     ) -> Result<()> {
         let commands = self.commands;
         let indices = if let Some(i) = cascade {
@@ -314,10 +398,12 @@ impl Recording<'_> {
         };
         self.bind_scene(program)?;
         let p = self.pipeline(program);
-        // Without sample-rate shading, dry clouds use one masked instance
-        // per depth sample. Cloud models are direct draws, not SSBO indices.
+        // Clouds and water use direct draws, leaving the instance index
+        // available for selecting a sample without sample-rate shading.
         let instances = if program == Program::CloudDry && !self.gpu.sample_shading {
             self.resources.targets.key.samples.as_raw()
+        } else if matches!(program, Program::Water | Program::WaterMs) {
+            self.water_samples(false)
         } else {
             1
         };
@@ -327,7 +413,7 @@ impl Recording<'_> {
             .iter()
             .find(|b| b.matches(program, layer, cascade));
         let (mut calls, mut vertices) = if let Some(batch) = batch {
-            self.indirect(batch, p)
+            self.indirect(batch, p, sample_index)
         } else {
             (0, 0)
         };
@@ -354,9 +440,21 @@ impl Recording<'_> {
                     && commands.frame.settings.projection_mode == ProjectionMode::Standard;
                 draw.tint.extend(if local { 2. } else { 1. }).to_array()
             };
-            let mut push = [0f32; 20];
+            let mut push = [0f32; 21];
             push[..16].copy_from_slice(&model.to_cols_array());
             push[16..20].copy_from_slice(&color);
+            push[20] = if program == Program::Water {
+                // Without STORE_OP_NONE the prepass is reliable only at
+                // 1x and without entities. Lava always keeps the prepass.
+                f32::from(
+                    commands.frame.settings.water_uses_depth()
+                        && self.resources.targets.msaa.is_none()
+                        && (!commands.passes.contains(&Pass::Entity)
+                            || sample_scene_depth(&self.gpu, commands, self.resources.targets)),
+                )
+            } else {
+                sample_index as f32
+            };
             p.push(self.cmd, &push);
             // SAFETY: Every slice is exclusively allocated inside this page,
             // retained to frame retirement and encoded with the checked ABI.

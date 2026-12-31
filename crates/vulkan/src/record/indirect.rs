@@ -164,11 +164,17 @@ impl Recording<'_> {
         Ok(())
     }
 
-    pub(super) fn indirect(&self, batch: &Batch, pipeline: &Pipeline) -> (u32, u64) {
-        let mut push = [0f32; 20];
+    pub(super) fn indirect(
+        &self,
+        batch: &Batch,
+        pipeline: &Pipeline,
+        sample_index: u32,
+    ) -> (u32, u64) {
+        let mut push = [0f32; 21];
+        push[20] = sample_index as f32;
         if let Some(i) = batch.cascade {
             push[..16].copy_from_slice(bytemuck::cast_slice(&self.commands.shadows.matrices[i]));
-            push[16..].copy_from_slice(&[0., -1., i as f32, self.commands.shadows.texel_size[i]]);
+            push[16..20].copy_from_slice(&[0., -1., i as f32, self.commands.shadows.texel_size[i]]);
         } else {
             push[..16].copy_from_slice(&Mat4::IDENTITY.to_cols_array());
             push[19] = -1.;

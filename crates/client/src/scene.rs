@@ -9,12 +9,48 @@ use std::collections::{BTreeMap, HashMap};
 use zc_environment::clouds::{CloudField, CloudSettings};
 use zc_meshing::{Mesh, Vertex};
 use zc_renderer::{Backend, Camera, Draw, Frame, Layer, Light, MeshId, RenderError, Renderer, Sky};
-use zc_voxel::{BlockId, ChunkPos};
-use zc_world::{LpvGrid, World};
+use zc_voxel::{BlockId, BlockPos, ChunkPos, Face};
+use zc_world::{LpvGrid, WaterMask, World};
+
+// Sample the half-block neighbourhood of the eye. Even when the eye is
+// dry, the 3 cm near plane can enter a pool across a voxel edge or corner.
+fn camera_water(eye: Vec3, wet: impl Fn(BlockPos) -> bool) -> [[f32; 2]; 4] {
+    let start = BlockPos::from_point(eye - Vec3::splat(0.5));
+    std::array::from_fn(|i| {
+        let mut pos = start;
+        if i & 1 != 0 {
+            pos = pos.neighbor(Face::East);
+        }
+        if i & 2 != 0 {
+            pos = pos.neighbor(Face::South);
+        }
+        if !wet(pos) {
+            pos = pos.neighbor(Face::Top);
+            if !wet(pos) {
+                return [0.; 2];
+            }
+        }
+        let mut bottom = pos;
+        while wet(bottom.neighbor(Face::Bottom)) {
+            bottom.y -= 1;
+        }
+        while wet(pos.neighbor(Face::Top)) {
+            pos.y += 1;
+        }
+        [bottom.y as f32, (pos.y + 1) as f32]
+    })
+}
+
+// Occupancy changes only when the whole seam group has uploaded successfully.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PublishedChunk {
+    parts: Vec<(MeshId, Layer)>,
+    water: WaterMask,
+}
 
 #[derive(Default)]
 pub struct Scene {
-    chunks: BTreeMap<ChunkPos, Vec<(MeshId, Layer)>>,
+    chunks: BTreeMap<ChunkPos, PublishedChunk>,
     items: HashMap<BlockId, MeshId>,
     outline: Option<MeshId>,
     clouds: CloudLayer,
@@ -147,7 +183,15 @@ impl Scene {
         self.chunks.len()
     }
     pub fn chunk_parts(&self, pos: ChunkPos) -> &[(MeshId, Layer)] {
-        self.chunks.get(&pos).map_or(&[], Vec::as_slice)
+        self.chunks.get(&pos).map_or(&[], |chunk| &chunk.parts)
+    }
+
+    fn published_water(&self, eye: Vec3) -> [[f32; 2]; 4] {
+        camera_water(eye, |pos| {
+            self.chunks
+                .get(&pos.chunk())
+                .is_some_and(|chunk| chunk.water.contains(pos))
+        })
     }
 
     /// Stage each seam group before replacing any visible handles. A failed
@@ -177,12 +221,13 @@ impl Scene {
                     continue;
                 };
                 match upload_chunk(renderer, mesh) {
-                    Ok(handles) => {
+                    Ok(parts) => {
                         uploaded += mesh.bytes();
-                        staged.push((change.pos, handles));
+                        let water = change.water.clone();
+                        staged.push((change.pos, PublishedChunk { parts, water }));
                     }
                     Err(err) => {
-                        for (id, _) in staged.drain(..).flat_map(|(_, handles)| handles) {
+                        for (id, _) in staged.drain(..).flat_map(|(_, chunk)| chunk.parts) {
                             renderer.remove_mesh(id);
                         }
                         for change in retry {
@@ -194,7 +239,7 @@ impl Scene {
             }
             for change in group {
                 if let Some(old) = self.chunks.remove(&change.pos) {
-                    for (id, _) in old {
+                    for (id, _) in old.parts {
                         renderer.remove_mesh(id);
                     }
                 }
@@ -246,10 +291,10 @@ impl Scene {
     }
 
     fn append_terrain(&self, frame: &mut Frame) {
-        for (pos, parts) in &self.chunks {
+        for (pos, chunk) in &self.chunks {
             let (x, z) = pos.origin();
             let offset = Vec3::new(x as f32, 0., z as f32);
-            for &(mesh, layer) in parts {
+            for &(mesh, layer) in &chunk.parts {
                 if layer != Layer::Water || frame.settings.water {
                     frame.draws.push(Draw::new(mesh, offset, layer));
                 }
@@ -270,6 +315,7 @@ impl Scene {
         let snapshot = game.environment.snapshot();
         let sky = snapshot.sky;
         let mut frame = Frame {
+            camera_water: self.published_water(eye),
             water_seconds: (game.elapsed_seconds() % 512.) as f32,
             camera: Camera {
                 position: eye,
@@ -373,8 +419,8 @@ impl Scene {
         }
     }
     pub fn clear<B: Backend>(&mut self, renderer: &mut Renderer<B>) {
-        for (_, parts) in std::mem::take(&mut self.chunks) {
-            for (id, _) in parts {
+        for (_, chunk) in std::mem::take(&mut self.chunks) {
+            for (id, _) in chunk.parts {
                 renderer.remove_mesh(id);
             }
         }
@@ -393,10 +439,28 @@ impl Scene {
 mod tests {
     use super::*;
     use zc_renderer::recording::Recorder;
-    use zc_voxel::GeneratorId;
+    use zc_voxel::{CHUNK_VOLUME, Chunk, GeneratorId};
     use zc_world::WorldConfig;
 
     const CENTER: ChunkPos = ChunkPos::new(0, 0);
+
+    #[test]
+    fn camera_water_tracks_adjacent_pool_through_plants_at_negative_coordinates() {
+        let mut chunk = Chunk::new(ChunkPos::new(-1, -2));
+        chunk.set_block(15, 89, 15, BlockId::KELP);
+        for y in 90..=92 {
+            chunk.set_block(15, y, 15, BlockId::WATER);
+        }
+        chunk.set_block(14, 89, 15, BlockId::SEAGRASS);
+        let water = WaterMask::from_chunk(&chunk);
+        assert!(!water.contains(BlockPos::new(-2, 89, -17)));
+        let levels = |y| camera_water(Vec3::new(0.01, y, -15.99), |pos| water.contains(pos));
+        assert_eq!(levels(89.1), [[89., 93.], [0.; 2], [0.; 2], [0.; 2]]);
+        assert_eq!(levels(93.01), [[89., 93.], [0.; 2], [0.; 2], [0.; 2]]);
+        assert_eq!(levels(94.), [[0.; 2]; 4]);
+        assert_eq!(camera_water(Vec3::ZERO, |_| false), [[0.; 2]; 4]);
+    }
+
     fn check_clearance(pose: Vec4) {
         for extent in [[360, 800], [800, 800], [1920, 1080], [3440, 1440]] {
             let aspect = extent[0] as f32 / extent[1] as f32;
@@ -535,6 +599,36 @@ mod tests {
     }
 
     #[test]
+    fn deferred_water_edits_retain_at_most_one_bit_per_published_voxel() -> Result<()> {
+        let mut world = flat();
+        let mut renderer = Renderer::new(Recorder::default());
+        let mut scene = Scene::new();
+        world.settle(CENTER)?;
+        let columns = [-8, 8, 24];
+        for x in columns {
+            world.set_block(x, 98, 8, BlockId::WATER)?;
+        }
+        world.settle(CENTER)?;
+        scene.sync(&mut renderer, &mut world, usize::MAX)?;
+        for x in columns {
+            world.set_block(x, 98, 8, BlockId::AIR)?;
+        }
+        world.settle(CENTER)?;
+        scene.sync(&mut renderer, &mut world, 0)?;
+        let retained: usize = scene.chunks.values().map(|c| c.water.bytes()).sum();
+        assert_eq!(retained, columns.len() * CHUNK_VOLUME / 8);
+        for x in columns {
+            assert_eq!(
+                scene.published_water(Vec3::new(x as f32, 98.2, 8.))[3],
+                [98., 99.]
+            );
+        }
+        scene.sync(&mut renderer, &mut world, usize::MAX)?;
+        assert!(scene.chunks.values().all(|c| c.water.bytes() == 0));
+        Ok(())
+    }
+
+    #[test]
     fn incomplete_chunk_upload_retains_previous_generation_and_requeues_the_rest() -> Result<()> {
         let mut world = flat();
         let mut renderer = Renderer::new(Recorder::default());
@@ -546,6 +640,8 @@ mod tests {
         assert!(!old_center.is_empty());
         world.set_block(0, 98, 0, BlockId::WATER)?;
         world.set_block(5, 99, 5, BlockId::LEAVES)?;
+        let eye = Vec3::new(0.1, 99.01, 0.1);
+        assert_eq!(scene.published_water(eye)[3], [0.; 2]);
         world.settle(CENTER)?;
         let pending = world.stats().upload_queue;
         assert!(pending > 1);
@@ -556,6 +652,7 @@ mod tests {
         ));
         assert_eq!(renderer.backend().meshes, previous);
         assert_eq!(scene.chunk_parts(CENTER), old_center);
+        assert_eq!(scene.published_water(eye)[3], [0.; 2]);
         assert_eq!(world.stats().upload_queue, pending);
         renderer.backend_mut().mesh_limit = None;
         scene.sync(&mut renderer, &mut world, usize::MAX)?;
@@ -566,6 +663,13 @@ mod tests {
                 .any(|(_, layer)| *layer == Layer::Water)
         );
         assert_eq!(world.stats().upload_queue, 0);
+        assert_eq!(scene.published_water(eye)[3], [98., 99.]);
+        world.set_block(0, 98, 0, BlockId::AIR)?;
+        world.settle(CENTER)?;
+        scene.sync(&mut renderer, &mut world, 0)?;
+        assert_eq!(scene.published_water(eye)[3], [98., 99.]);
+        scene.sync(&mut renderer, &mut world, usize::MAX)?;
+        assert_eq!(scene.published_water(eye)[3], [0.; 2]);
         for (mesh, _) in old_center {
             assert!(!renderer.backend().meshes.contains(&mesh));
         }
