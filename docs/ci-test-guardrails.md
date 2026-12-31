@@ -183,6 +183,18 @@ stays pinned to stable. Look for the matching profile's log on failure.
   directory. Validation uses a separate Git index, vendored dependencies
   and network-disabled containers for formatting, the focused target and
   workspace tests. Publication requires the same validated tree.
+- [OpenCode review](../.github/workflows/opencode-pr.yml) runs from trusted
+  `dev` when DCO is requested for a PR (open, push, reopen or ready for review).
+  It accepts same-repository, non-draft human PRs to `dev` from trusted
+  actors. It reads the pinned diff as data and posts prose and a six-field
+  JSON verdict. Only critical and high priority findings block a complete
+  review. Medium and low findings, confidence and recommendation are advisory.
+  Missing, incomplete, invalid, failed or stale reviews cannot pass.
+  After successful inference, a separate job requests GitHub squash auto-merge
+  for the reviewed head while `ai-merge-gate` is pending, then rechecks head
+  and base before passing the gate. GitHub enforces `build`, `unit-test`,
+  thread resolution and all other branch rules. For recovery, dispatch
+  `opencode-pr.yml` on `dev` with `pr_number` and the full current `head_sha`.
 - [Workflow Validation](../.github/workflows/workflow-validation.yml)
   checks workflow syntax, routing, publication and proposal restrictions.
   It independently requires [GitHub cache access](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idcache-mode)

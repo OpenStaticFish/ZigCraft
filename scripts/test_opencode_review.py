@@ -1,0 +1,140 @@
+"""Exercise the trusted review script offline with fake GitHub and model CLIs."""
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+from opencode_verdict import decision
+
+HEAD, BASE = "a" * 40, "b" * 40
+REPO = "OpenStaticFish/Craftination"
+VERDICT = dict(reviewed_sha=HEAD, critical_issues=0, high_priority_issues=0,
+               medium_priority_issues=5, overall_confidence_score=1,
+               recommendation="MERGE WITH FIXES")
+
+
+class Verdict(unittest.TestCase):
+    def test_severity(self):
+        for recommendation in ("MERGE", "MERGE WITH FIXES", "DO NOT MERGE"):
+            verdict = dict(VERDICT, recommendation=recommendation)
+            self.assertEqual(decision(json.dumps(verdict), HEAD), "success")
+            for field in ("critical_issues", "high_priority_issues"):
+                self.assertEqual(decision(json.dumps({**verdict, field: 1}), HEAD), "failure")
+
+    def test_invalid(self):
+        text = json.dumps(VERDICT)
+        for bad in ("", "{}", text + text, '{"critical_issues":1,' + text[1:],
+                    text.replace("5,", "05,"), text.replace(HEAD, BASE)):
+            with self.assertRaises(ValueError):
+                decision(bad, HEAD)
+        for change in (dict(extra=1), dict(critical_issues=False), dict(high_priority_issues=-1),
+                       dict(medium_priority_issues=1.5), dict(overall_confidence_score=101),
+                       dict(recommendation="OK")):
+            with self.assertRaises(ValueError):
+                decision(json.dumps({**VERDICT, **change}), HEAD)
+
+
+GH = r"""#!/usr/bin/env bash
+set -eu
+echo "$*" >> "$FIX/log"
+case "$*" in
+  *collaborators*) echo '{"permission":"write"}' ;;
+  *'pulls?'*) jq -s . "$FIX/pr" ;;
+  *pulls/7) cat "$FIX/pr" ;;
+  *compare/*) echo 'diff --git a/a b/a' ;;
+  *per_page*) echo '[]' ;;
+  *issues/7/comments*) cp "${4#body=@}" "$FIX/comment" ;;
+  *statuses/*) ;;
+  'api graphql '*)
+    [[ ${RACE:-} != reject ]] || exit 1
+    if [[ ${RACE:-} == push ]]; then sed -i 's/aaaa/cccc/g' "$FIX/pr"; fi
+    echo '{"data":{"enablePullRequestAutoMerge":{"pullRequest":{"autoMergeRequest":{"mergeMethod":"SQUASH"}}}}}'
+    ;;
+  *) exit 2 ;;
+esac
+"""
+
+
+class Review(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.log = self.root / "log"
+        self.pr = dict(number=7, node_id="PR_7", state="open", draft=False, changed_files=1,
+                       user=dict(type="User", login="dev"), labels=[], auto_merge=None,
+                       base=dict(ref="dev", sha=BASE, repo=dict(full_name=REPO)),
+                       head=dict(sha=HEAD, repo=dict(full_name=REPO)))
+        self.event = dict(workflow_run=dict(head_sha=HEAD, head_branch="ci/topic",
+                          event="pull_request", path=".github/workflows/dco.yml",
+                          actor=self.pr["user"], head_repository=self.pr["head"]["repo"]),
+                          inputs=dict(pr_number="7", head_sha=HEAD))
+        for name, text in (("gh", GH), ("opencode-ci", '#!/bin/bash\ncat "$FIX/result"\n')):
+            path = self.root / name
+            path.write_text(text)
+            path.chmod(0o755)
+        self.result = f"Review prose\nReview complete: {HEAD}\n```json\n{json.dumps(VERDICT)}\n```\n"
+
+    def invoke(self, *args, ok=True, **env):
+        self.log.write_text("")
+        for name, obj in (("event", self.event), ("pr", self.pr)):
+            (self.root / name).write_text(json.dumps(obj))
+        (self.root / "result").write_text(self.result)
+        defaults = dict(PATH=f"{self.root}:{os.environ['PATH']}", FIX=str(self.root),
+                        GITHUB_EVENT_PATH=str(self.root / "event"), GITHUB_EVENT_NAME="workflow_run",
+                        GITHUB_REPOSITORY=REPO, GITHUB_ACTOR="dev", GITHUB_TRIGGERING_ACTOR="dev",
+                        GITHUB_SERVER_URL="https://github.com", GITHUB_RUN_ID="1", GITHUB_RUN_ATTEMPT="1",
+                        GITHUB_REF="refs/heads/dev", GITHUB_SHA=BASE, BOUND_PR="7",
+                        GITHUB_OUTPUT=str(self.root / "output"))
+        run = subprocess.run(["bash", "scripts/opencode_review.sh", *args],
+                             env={**defaults, **env}, capture_output=True, text=True)
+        self.assertEqual(run.returncode == 0, ok, run.stderr)
+        return self.log.read_text()
+
+    def test_review_and_publish(self):
+        self.assertIn("state=pending", self.invoke("pending"))
+        self.assertIn("number=7", (self.root / "output").read_text())
+        self.assertNotIn("graphql", self.invoke())
+        self.assertIn("Review prose", (self.root / "comment").read_text())
+        self.assertIn("review-result=success", (self.root / "output").read_text())
+        log = self.invoke("publish", REVIEW_RESULT="success")
+        for field in ("expectedHeadOid: $head", f"head={HEAD}", "mergeMethod: SQUASH", "id=PR_7"):
+            self.assertIn(field, log)
+        self.assertLess(log.index("enablePullRequestAutoMerge"), log.index("state=success"))
+        self.assertNotIn("/merge", log)
+        self.pr["auto_merge"] = dict(merge_method="squash")
+        self.assertNotIn("graphql", self.invoke("publish", REVIEW_RESULT="success"))
+
+    def test_incomplete_and_blocking(self):
+        original = self.result
+        for self.result in ("", original.replace("Review complete", "Partial"), original + "extra"):
+            self.assertNotIn("state=success", self.invoke(ok=False))
+        self.result = original.replace('"critical_issues": 0', '"critical_issues": 1')
+        self.assertIn("context=ai-merge-gate -f state=failure", self.invoke(ok=False))
+        self.assertFalse((self.root / "output").exists())
+
+    def test_eligibility_and_dispatch(self):
+        self.assertIn("state=pending", self.invoke("pending", GITHUB_EVENT_NAME="workflow_dispatch"))
+        for path, value in (("draft", True), ("user.type", "Bot"), ("head.repo.full_name", "fork"),
+                            ("base.ref", "other"), ("base.sha", HEAD), ("head.sha", BASE)):
+            obj = self.pr
+            *parts, key = path.split(".")
+            for part in parts:
+                obj = obj[part]
+            old, obj[key] = obj[key], value
+            self.assertNotIn("graphql", self.invoke("publish", ok=False, REVIEW_RESULT="success",
+                                                   GITHUB_EVENT_NAME="workflow_dispatch"))
+            obj[key] = old
+
+    def test_races_and_missing_output(self):
+        self.assertNotIn("graphql", self.invoke("publish", ok=False))
+        for race in ("push", "reject"):
+            log = self.invoke("publish", ok=False, REVIEW_RESULT="success", RACE=race)
+            self.assertNotIn("state=success", log)
+
+
+if __name__ == "__main__":
+    unittest.main()

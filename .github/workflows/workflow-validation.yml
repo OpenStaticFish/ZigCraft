@@ -101,6 +101,9 @@ jobs:
       - name: Test OpenCode discussion formatting
         run: python3 scripts/test_opencode_discussion_markdown.py
 
+      - name: Test OpenCode merge policy
+        run: python3 scripts/test_opencode_review.py
+
       - name: Test CI routing
         run: |
           devenv shell --profile unit -- python3 scripts/test_ci_changes.py
