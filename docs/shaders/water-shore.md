@@ -59,6 +59,8 @@ dry uniforms. The mesh and camera mask both treat an unbroken stack of
 aquatic plants below water as filled. The plants keep their cutouts, and
 the filled volume has the same boundary as ordinary water. Breaking a
 stack updates the affected sections below it on both sides of a chunk seam.
+Dry flowers and torches retain their cutouts and leave the water face
+intact, so rays through gaps in the decoration still exit the water.
 Lava shares the fluid draw but has a material flag above the RGB light
 bytes. It keeps its previous shading on both sides and writes no water exit.
 
@@ -78,16 +80,26 @@ Exit depth works with clouds and the opaque prepass disabled.
 
 At 1× the shaders read the exit depth directly. With MSAA the pass borrows
 the scene depth attachment before its first clear for the main scene. A
-fullscreen resolve stores the nearest reverse-Z hit and the fraction of
-covered samples. Terrain computes absorption over the full path for wet
+fullscreen resolve stores the nearest reverse-Z hit and a sample mask.
+Intersecting it with the current primitive's mask distinguishes two edges
+that cover the same samples from two that cover opposite halves of a pixel.
+Terrain computes absorption over the full path for wet
 samples, then blends wet and dry colors in linear space. For example, if
 three of four rays exit before a distant wall, only a quarter of the pixel
 gets the submerged tint. The sky uses the same coverage for its handoff.
 At a partial exit the surface blends transmission and suppresses uncertain foam.
-This is a conservative approximation: covered samples share the nearest
-depth, even if they hit different faces.
+Covered samples share the nearest depth, even if they hit different faces.
+The mask is exact through 16×, including every game setting. Backend-only
+32× and 64× modes store the whole-pixel fraction instead, so overlapping
+silhouettes in those modes can still mix wet and dry samples.
 
-The backend allocates the image on first use. On allocation failure due to
+When only water requests sampled scene depth, an unsupported or failed
+allocation falls back to attachment-only depth at the same MSAA count.
+The renderer remembers that exits are unavailable for that generation,
+even if the first frame had no water. Disabling clouds retires their
+accumulators even when the water pass still needs sampled depth.
+
+The backend allocates the exit image on first use. On allocation failure due to
 memory pressure it reclaims a retired generation if available and retries.
 If the image still cannot be allocated or the device cannot sample the
 chosen depth format at that sample count, the backend skips the pass, binds
@@ -129,10 +141,10 @@ planar reflection pass. Times are in milliseconds.
 
 | View | Whole frame | Water | WaterExit | Peak local MiB |
 | --- | ---: | ---: | ---: | ---: |
-| Above, Default | 9.470 → 9.586 | 0.338 → 0.352 | off → 0.094 | 368.04 → 384.06 |
-| Above, Low | 2.823 → 2.851 | 0.277 → 0.291 | off → 0.007 | 110.40 → 119.03 |
-| Immersed, Default | 13.849 → 14.049 | 0.184 → 0.224 | 0.017 → 0.119 | 541.59 → 548.98 |
-| Immersed, Low | 2.027 → 2.085 | 0.192 → 0.229 | 0.008 → 0.008 | 119.03 |
+| Above, Default | 9.470 → 9.594 | 0.338 → 0.356 | off → 0.092 | 368.04 → 384.06 |
+| Above, Low | 2.823 → 2.849 | 0.277 → 0.291 | off → 0.007 | 110.40 → 119.03 |
+| Immersed, Default | 13.849 → 14.098 | 0.184 → 0.223 | 0.017 → 0.117 | 541.59 → 548.98 |
+| Immersed, Low | 2.027 → 2.086 | 0.192 → 0.229 | 0.008 → 0.008 | 119.03 |
 
 The exit target stays with the scene targets. At 1080p the Default
 depth/coverage resolve adds 16.02 MiB on first use, including 7.39 MiB

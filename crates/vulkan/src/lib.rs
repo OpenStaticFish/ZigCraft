@@ -38,6 +38,8 @@ pub struct VulkanOptions {
     pub cloud_budget: u64,
     /// Maximum image allocation bytes for water exits in one target generation.
     pub water_exit_budget: u64,
+    /// Limit for sampled scene depth when only water requests sampling.
+    pub water_sampled_depth_budget: u64,
     pub mesh_budget: u64,
 }
 impl Default for VulkanOptions {
@@ -52,6 +54,7 @@ impl Default for VulkanOptions {
             force_legacy: false,
             cloud_budget: u64::MAX,
             water_exit_budget: u64::MAX,
+            water_sampled_depth_budget: u64::MAX,
             mesh_budget: 512 << 20,
         }
     }
@@ -312,25 +315,21 @@ impl Vulkan {
         let mut fence_wait_ms = self.retire(index)?;
         if previous != Some(key) {
             let other = 1 - index;
-            let scale_only = previous.is_some_and(|old| {
-                key == Key {
-                    size: key.size,
-                    ..old
-                }
-            });
+            let scale_only = previous.is_some_and(|old| key.differs_only_in_scale(old));
             if !scale_only {
                 // A quality change can be large. Reclaim attachments after
                 // their last render fence without stalling presentation.
                 fence_wait_ms += self.retire(other)?;
                 self.targets = None;
             }
-            let next = match Targets::new(&self.gpu, key, self.targets.as_deref()) {
+            let budget = self.options.water_sampled_depth_budget;
+            let next = match Targets::new(&self.gpu, key, self.targets.as_deref(), budget) {
                 Err(RenderError::OutOfMemory) if scale_only => {
                     // The old cloud images may leave too little room for even
                     // the new scene. Reclaim the old generation before retry.
                     fence_wait_ms += self.retire(other)?;
                     self.targets = None;
-                    Targets::new(&self.gpu, key, None)?
+                    Targets::new(&self.gpu, key, None, budget)?
                 }
                 result => result?,
             };

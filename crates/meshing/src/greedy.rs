@@ -66,9 +66,14 @@ impl Slice {
         let emits = |id: BlockId, other: BlockId| {
             let def = id.def();
             let neighbor = other.def();
-            def.render_shape == RenderShape::Cube
-                && (def.is_solid || (def.is_fluid && (other == BlockId::AIR || neighbor.is_solid)))
-                && !neighbor.occludes(def)
+            // Rays can leave water through gaps in dry decorations. The
+            // volume lookup has already folded submerged plants into water.
+            let boundary = if id == BlockId::WATER {
+                !neighbor.is_fluid
+            } else {
+                def.is_solid || (def.is_fluid && (other == BlockId::AIR || neighbor.is_solid))
+            };
+            def.render_shape == RenderShape::Cube && boundary && !neighbor.occludes(def)
         };
         let (block, face, cell, exposed) = if emits(a, b) {
             // A boundary belongs only to the chunk containing its emitter.

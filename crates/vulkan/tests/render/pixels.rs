@@ -1154,6 +1154,55 @@ fn water_exit_budget_preserves_local_shading_and_recovers_after_resize() -> Resu
 
 #[test]
 #[ignore = "requires Vulkan and validation layers"]
+fn water_sampled_depth_failure_keeps_msaa_before_and_after_water_appears() -> Result<()> {
+    let mut r = Renderer::new(Vulkan::new(
+        None,
+        VulkanOptions {
+            water_sampled_depth_budget: 0,
+            ..options()
+        },
+    )?);
+    if r.capabilities().msaa_samples & 4 == 0 {
+        return Ok(());
+    }
+    let mut f = Frame {
+        capture: true,
+        ..Default::default()
+    };
+    f.settings.clouds = false;
+    f.settings.water = true;
+    f.settings.msaa_samples = 4;
+    f.settings.geometry_prepass = false;
+    f.settings.reflections = false;
+    f.settings.shadows = false;
+    f.settings.fog = false;
+    f.sky.sun_dir = Vec3::Z;
+    let id = r.upload_mesh(&quad())?;
+    f.draws.push(Draw::new(id, Vec3::NEG_Z * 6., Layer::Opaque));
+    let dry = center(&mut r, &f)?;
+    assert_eq!(r.backend().effective_samples(), Some(4));
+    assert!(r.backend().water_exit_fallback());
+    let mut side = quad();
+    for v in &mut side {
+        v.normal = 0x7fff7fff;
+    }
+    f.draws.push(Draw::new(
+        r.upload_mesh(&side)?,
+        Vec3::NEG_Z * 0.04,
+        Layer::Water,
+    ));
+    assert_eq!(center(&mut r, &f)?, dry);
+    f.camera_water = [[-1., 1.]; 4];
+    let wet = center(&mut r, &f)?;
+    assert_ne!(wet, dry);
+    assert_eq!(wet, center(&mut r, &f)?);
+    assert!(r.backend().water_exit_fallback());
+    assert_eq!(r.backend().effective_samples(), Some(4));
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
 fn water_planted_edge_and_lava_use_distinct_mesh_boundaries() -> Result<()> {
     use zc_meshing::{Mesh, Neighbors};
     use zc_voxel::{BlockId, Chunk, ChunkPos};
@@ -1163,28 +1212,31 @@ fn water_planted_edge_and_lava_use_distinct_mesh_boundaries() -> Result<()> {
     let mut chunk = Chunk::new(ChunkPos::default());
     chunk.set_block(2, 15, 2, BlockId::KELP);
     chunk.set_block(2, 16, 2, BlockId::WATER);
+    chunk.set_block(4, 15, 2, BlockId::WATER);
+    chunk.set_block(4, 15, 1, BlockId::TORCH);
     chunk.set_block(6, 15, 2, BlockId::LAVA);
     let mesh = Mesh::build(&chunk, Neighbors::default(), &[[0; 3]; 256]);
     let fluids = r.upload_mesh(bytemuck::cast_slice(&mesh.fluid))?;
     f.draws.push(Draw::new(fluids, Vec3::ZERO, Layer::Water));
-    f.camera.position = Vec3::new(2.5, 15.5, 2.04);
-    let mut wall = Draw::new(
-        r.upload_mesh(&quad())?,
-        Vec3::new(2.5, 15.5, -4.),
-        Layer::Opaque,
-    );
+    let mut wall = Draw::new(r.upload_mesh(&quad())?, Vec3::ZERO, Layer::Opaque);
     wall.tint = Vec3::new(1., 0.3, 0.1);
-    f.draws.push(wall);
-    let dry = center(&mut r, &f)?;
-    f.camera_water = [[15., 17.]; 4];
-    let planted = center(&mut r, &f)?;
-    for i in 0..3 {
-        assert!(dry[i].abs_diff(planted[i]) <= 3, "{dry:?} vs {planted:?}");
+    // Isolate the fluid stream, as seen through a gap in the cutout.
+    for (x, top) in [(2.5, 17.), (4.5, 16.)] {
+        f.camera.position = Vec3::new(x, 15.5, 2.04);
+        wall.model = Mat4::from_translation(Vec3::new(x, 15.5, -4.));
+        f.draws.push(wall);
+        f.camera_water = [[0.; 2]; 4];
+        let dry = center(&mut r, &f)?;
+        f.camera_water = [[15., top]; 4];
+        let exit = center(&mut r, &f)?;
+        for i in 0..3 {
+            assert!(dry[i].abs_diff(exit[i]) <= 3, "{x}: {dry:?} vs {exit:?}");
+        }
+        f.draws.pop();
     }
 
     // The same draw contains lava. Its back face must stay visible from
     // inside, and changing the water entry mask must not change its alpha.
-    f.draws.pop();
     f.camera.position = Vec3::new(6.5, 15.5, 2.5);
     f.camera.forward = Vec3::Y;
     f.camera.up = Vec3::Z;
@@ -1204,6 +1256,58 @@ fn water_planted_edge_and_lava_use_distinct_mesh_boundaries() -> Result<()> {
     let wet_backdrop = center(&mut r, &f)?;
     f.camera_water = [[0.; 2]; 4];
     assert_ne!(wet_backdrop, center(&mut r, &f)?);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn water_msaa_exit_matches_only_overlapping_terrain_samples() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    if r.capabilities().msaa_samples & 4 == 0 {
+        return Ok(());
+    }
+    f.settings.msaa_samples = 4;
+    f.settings.reflections = false;
+    f.settings.clouds = false;
+    f.settings.geometry_prepass = false;
+    let pitch = (f.camera.fov_y * 0.5).tan() / 90.;
+    // Both edges bisect pixel (160, 90). Put the wall on either the
+    // same samples as the exit or precisely the complementary samples.
+    let mut side = quad();
+    for v in &mut side {
+        v.normal = 0x7fff7fff;
+    }
+    let exit = Draw::new(
+        r.upload_mesh(&side)?,
+        Vec3::new(-1. + 0.5 * pitch * 0.04, 0., -0.04),
+        Layer::Water,
+    );
+    let id = r.upload_mesh(&quad())?;
+    for direction in [-1., 1.] {
+        let mut wall = Draw::new(
+            id,
+            Vec3::new(direction + 0.5 * pitch * 8., 0., -8.),
+            Layer::Opaque,
+        );
+        wall.tint = Vec3::new(1., 0.1, 0.05);
+        f.draws = vec![wall];
+        f.camera_water = [[0.; 2]; 4];
+        let dry = center(&mut r, &f)?[0];
+        f.camera_water = [[-1., 1.]; 4];
+        let wet = center(&mut r, &f)?[0];
+        assert!(dry.saturating_sub(wet) > 30, "{dry} vs {wet}");
+        f.draws.push(exit);
+        let actual = center(&mut r, &f)?[0];
+        let expected = if direction < 0. && !r.backend().water_exit_fallback() {
+            dry
+        } else {
+            wet
+        };
+        assert!(
+            actual.abs_diff(expected) <= 3,
+            "direction={direction}, {actual} vs {expected} (wet={wet}, dry={dry})"
+        );
+    }
     Ok(())
 }
 
@@ -2373,7 +2477,7 @@ fn sky_no_sample_shading_uses_one_depth_at_a_sloping_water_crossing() -> Result<
 #[test]
 #[ignore = "requires Vulkan and validation layers"]
 fn sky_disabling_clouds_reclaims_wet_images_without_resizing() -> Result<()> {
-    for force_legacy in [false, true] {
+    for (force_legacy, samples) in [(false, 1), (true, 1), (false, 4), (true, 4)] {
         let mut r = Renderer::new(Vulkan::new(
             None,
             VulkanOptions {
@@ -2386,7 +2490,13 @@ fn sky_disabling_clouds_reclaims_wet_images_without_resizing() -> Result<()> {
             ..Default::default()
         };
         f.settings.shadows = false;
-        f.settings.msaa_samples = 1;
+        if samples == 4
+            && (!r.backend().supports_sample_shading()
+                || r.backend().dry_cloud_sample_mask() & 4 == 0)
+        {
+            continue;
+        }
+        f.settings.msaa_samples = samples;
         f.settings.water = true;
         f.settings.clouds = false;
         let id = r.upload_mesh(&quad())?;
@@ -2397,12 +2507,13 @@ fn sky_disabling_clouds_reclaims_wet_images_without_resizing() -> Result<()> {
         // Submit without readback so disabling must handle in-flight attachments.
         f.capture = false;
         let wet = r.render(&f)?;
+        assert_eq!(r.backend().effective_samples(), Some(samples.into()));
         assert_eq!(wet.stats.texture_count, base.stats.texture_count + 3);
         assert!(wet.stats.texture_bytes > base.stats.texture_bytes);
         f.settings.clouds = false;
         f.capture = true;
         let disabled = r.render(&f)?;
-        assert_eq!(r.backend().effective_samples(), Some(1));
+        assert_eq!(r.backend().effective_samples(), Some(samples.into()));
         assert_eq!(disabled.stats.texture_bytes, base.stats.texture_bytes);
         assert_eq!(disabled.stats.texture_count, base.stats.texture_count);
         let water = base.capture.unwrap();

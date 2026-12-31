@@ -72,6 +72,21 @@ fn leaf_projection_wraps_across_sections_and_culls_mixed_interiors() {
 }
 
 #[test]
+fn dry_cutouts_leave_the_water_boundary_intact() {
+    let mut chunk = Chunk::new(ChunkPos::default());
+    chunk.set_block(2, 4, 5, B::WATER);
+    let bare = Mesh::build(&chunk, Neighbors::default(), &TILES);
+    chunk.set_block(2, 4, 6, B::TORCH);
+    chunk.set_block(2, 4, 4, B::FLOWER_RED);
+    let decorated = Mesh::build(&chunk, Neighbors::default(), &TILES);
+    assert_eq!(decorated.cutout.len(), 24);
+    assert_eq!(decorated.fluid, bare.fluid);
+    chunk.set_block(2, 4, 5, B::LAVA);
+    let lava = Mesh::build(&chunk, Neighbors::default(), &TILES);
+    assert_eq!(lava.fluid.len(), 4 * 6);
+}
+
+#[test]
 fn plants_only_extend_the_fluid_mesh_when_submerged() {
     let mut chunk = Chunk::new(ChunkPos::default());
     chunk.set_block(2, 4, 5, B::WATER);

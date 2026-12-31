@@ -15,11 +15,18 @@ float waterViewDepth(float raw) {
     return planes.x * planes.y / (planes.x + raw * (planes.y - planes.x));
 }
 
-// A 1x depth view has no G channel. The MSAA resolve carries both the
-// nearest reverse-Z depth and the fraction of samples that saw an exit.
+// Only exits on this primitive's samples count. A silhouette can cover
+// just the wet half or just the dry half of the same pixel.
 vec2 waterExitHit(sampler2D image, ivec2 pixel) {
     vec2 hit = texelFetch(image, pixel, 0).rg;
-    if (global.horizon_color.w == 1.0) hit.y = float(hit.x > 0.0);
+    if (global.horizon_color.w == 1.0) {
+        hit.y = float(hit.x > 0.0);
+    } else if (global.horizon_color.w <= 16.0) {
+        uint covered = uint(gl_SampleMaskIn[0]);
+        uint overlap = uint(hit.y) & covered;
+        if (overlap == 0u) return vec2(0.0);
+        hit.y = float(bitCount(overlap)) / float(bitCount(covered));
+    }
     return hit;
 }
 
