@@ -12,6 +12,21 @@ pub use vertex::Vertex;
 
 pub type Tiles = [[u16; 3]; 256];
 
+/// World vertices use bit 8 above the 16×16 atlas index for foliage.
+/// UI and held items keep plain tile indices. See atlas.glsl.
+pub const LEAF_TILE: u16 = 1 << 8;
+
+pub fn terrain_tiles(mut tiles: Tiles) -> Tiles {
+    for block in BlockId::ALL {
+        if block.is_leaves() {
+            for tile in &mut tiles[block.0 as usize] {
+                *tile |= LEAF_TILE;
+            }
+        }
+    }
+    tiles
+}
+
 #[derive(Default, Debug)]
 pub struct Mesh {
     pub solid: Vec<Vertex>,

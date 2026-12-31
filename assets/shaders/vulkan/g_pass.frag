@@ -39,8 +39,8 @@ layout(set = 0, binding = 0) uniform GlobalUniforms {
 
 void main() {
     vec3 N = normalize(vNormal);
-    AtlasUV uv = atlasUV(vTileID, vTexCoord);
-    if (atlasPoint(uTexture, uv).a < 0.1) discard;
+    AtlasUV uv = cutoutUV(vTileID, vTexCoord);
+    atlasCutout(uTexture, uv, vTileID);
 
     if (global.lighting.z > 0.5 && global.pbr_params.x > 1.5) {
         vec3 normalMapValue = atlasSample(uNormalMap, uv, global.render_flags.x).rgb * 2.0 - 1.0;

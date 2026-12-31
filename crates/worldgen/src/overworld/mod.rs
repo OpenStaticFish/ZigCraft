@@ -86,12 +86,12 @@ const OFFSETS: [(i32, i32); 9] = [
 
 impl Overworld {
     pub(crate) fn generate(&self, chunk: &mut zc_voxel::Chunk, blend_edges: bool) {
-        self.fill(chunk, self.revision == OverworldRevision::V4 || blend_edges);
+        let columns = self.fill(chunk, self.revision != OverworldRevision::V3 || blend_edges);
         if self.options.caves {
             self.caves.carve(chunk, self.sea());
         }
         if self.options.decorations {
-            self.decorate(chunk);
+            self.decorate(chunk, &columns);
         }
     }
     pub fn new(seed: u64, options: GeneratorOptions, revision: OverworldRevision) -> Self {
@@ -128,7 +128,7 @@ impl Overworld {
 
     pub(crate) fn sample(&self, x: f32, z: f32, r: u8) -> Sample {
         let controls = Controls::blended(self.region_seed(), x.floor() as i32, z.floor() as i32);
-        if self.revision == OverworldRevision::V4 {
+        if self.revision != OverworldRevision::V3 {
             return self.terrain(x, z, r, controls, None);
         }
         let modifier = if r >= 2 {

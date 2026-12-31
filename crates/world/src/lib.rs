@@ -299,6 +299,7 @@ impl World {
     }
 
     pub fn set_tiles(&mut self, tiles: Tiles) {
+        let tiles = zc_meshing::terrain_tiles(tiles);
         if *self.tiles == tiles {
             return;
         }

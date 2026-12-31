@@ -98,8 +98,10 @@ impl Play {
 fn find_spawn(world: &World, x: i32, z: i32) -> Vec3 {
     // Prefer the recorded point and the nearest gently sloping patch. Use the
     // loaded surface so existing structures and edits cannot bury a player.
-    let check_ground =
-        world.generator().overworld_revision() == Some(zc_voxel::OverworldRevision::V4);
+    let check_ground = world
+        .generator()
+        .overworld_revision()
+        .is_some_and(|revision| revision != zc_voxel::OverworldRevision::V3);
     let surface = |x: i32, z: i32| {
         let (mut block, height) = world.surface(x, z)?;
         let mut y = i32::from(height);

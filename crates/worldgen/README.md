@@ -13,7 +13,7 @@ The following indices, keys, display names and terrain revisions are stable.
 
 | Index | Key | Name | Revision | Aliases |
 | --- | --- | --- | --- | --- |
-| 0 | `zigcraft:overworld` | Overworld | 4 (3 for legacy saves) | normal, overworld |
+| 0 | `zigcraft:overworld` | Overworld | 5 (3 and 4 for existing saves) | normal, overworld |
 | 1 | `zigcraft:flat` | Flat World | 1 | flat |
 | 2 | `zigcraft:shadow-test` | Shadow Test Scene | 1 | test, shadow-test, lighting-test |
 | 3 | `zigcraft:overworld-v2` | Overworld V2 | 3 | overworld-v2, v2, v7 |
@@ -22,13 +22,21 @@ When adding a generator, append its identity in `zc-voxel`, implement the
 terrain and query paths in a dedicated module, and add fixtures. Keep old
 implementations available for saves that reference them. Changing the height
 equations or random sequence requires a distinct persisted revision. New
-normal worlds put all `level.dat` fields, including `overworld_revision: 4`,
+normal worlds put all `level.dat` fields, including `overworld_revision: 5`,
 inside `craftination_v2`. Older readers require a top-level `seed` and
 reject this envelope before opening a writer. A top-level seed always
 selects original metadata (revision 3 for normal worlds), preserving all
 extensions, even keys named `overworld_revision` or `craftination_v2`.
 Only the seedless envelope defines a revision; missing, null and unsupported
 revisions inside it fail to open.
+
+Revision 5 retains revision 4 terrain, caves and ores. Its trees use
+world-coordinate priority peaks with three blocks of exclusion. Each chunk
+also evaluates roots up to two blocks outside it and writes only the part of
+each crown it owns. Independent, smaller patches select ground cover and
+rocks; banks use the waterline on both sides of a chunk boundary. Existing
+revision 4 envelopes continue to write `4` and extend with the original
+row-major decoration stream. Revision 4 readers reject `5` as unsupported.
 
 Revision 4 shapes relief from continuous climate and region fields, then
 selects biomes and applies surfaces, caves, ores and decoration. Full-detail

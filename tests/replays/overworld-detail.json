@@ -1,0 +1,15 @@
+{
+  "steps": [
+    { "feet": [35.5, 70, 29.5], "angles": [12, -3], "ticks": 0, "capture": "forest.png" },
+    { "feet": [43.5, 96, 34.5], "angles": [-90, -89.9], "ticks": 0, "capture": "forest-above.png" },
+    { "feet": [-18.5, 69, -8.5], "angles": [-162, -9], "ticks": 0, "capture": "clearing.png" },
+    {
+      "feet": [-32.5, 98, -12.5],
+      "angles": [-90, -89.9],
+      "ticks": 0,
+      "capture": "clearing-above.png"
+    },
+    { "feet": [28.5, 67, 2.5], "angles": [24, -14], "ticks": 0, "capture": "shore.png" },
+    { "feet": [31.5, 83, 3.5], "angles": [-90, -89.9], "ticks": 0, "capture": "shore-above.png" }
+  ]
+}

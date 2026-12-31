@@ -23,7 +23,7 @@ void main() {
     gl_Position = terrainClip(global.view_proj, worldPos);
     vClipPosCurrent = gl_Position;
     vClipPosPrev = terrainClip(global.view_proj_prev, worldPos);
-    terrainBasis(aNormal, model, vNormal, vTangent, vBitangent);
-    vTexCoord = aTexCoord;
     vTileID = int(aPackedMeta & 0xFFFFu);
+    terrainBasis(aNormal, vTileID, model, vNormal, vTangent, vBitangent);
+    vTexCoord = aTexCoord;
 }
