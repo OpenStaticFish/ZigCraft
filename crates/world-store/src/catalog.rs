@@ -175,7 +175,9 @@ impl Level {
         }
         let overworld_revision = match (generator, revision) {
             (GeneratorId::Overworld, None) => OverworldRevision::V3,
-            (GeneratorId::Overworld, Some(4)) | (_, None) => OverworldRevision::V4,
+            (GeneratorId::Overworld, Some(4)) => OverworldRevision::V4,
+            (GeneratorId::Overworld, Some(5)) => OverworldRevision::V5,
+            (_, None) => OverworldRevision::default(),
             _ => return Err(Error::Metadata("unsupported Overworld revision")),
         };
         let name = meta.name.unwrap_or_else(|| {
@@ -208,7 +210,7 @@ impl Level {
             return Err(Error::Metadata("unsupported lighting algorithm"));
         }
         let versioned = self.generator == GeneratorId::Overworld
-            && self.overworld_revision == OverworldRevision::V4;
+            && self.overworld_revision != OverworldRevision::V3;
         let mut meta = Metadata {
             name: Some(self.name.clone()),
             seed: self.seed,

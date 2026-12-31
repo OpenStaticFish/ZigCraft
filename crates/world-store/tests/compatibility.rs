@@ -322,7 +322,8 @@ fn new_overworld_fails_the_pre_revision_writer_metadata_check() {
     assert_eq!(level.name, "renamed");
     assert_eq!(level.seed, 42);
     assert_eq!(level.generator, GeneratorId::Overworld);
-    assert_eq!(level.overworld_revision, zc_voxel::OverworldRevision::V4);
+    assert_eq!(level.overworld_revision, zc_voxel::OverworldRevision::V5);
+    assert_eq!(level.overworld_revision as u32, level.generator.version());
 }
 
 #[test]
@@ -349,7 +350,7 @@ fn malformed_overworld_revisions_cannot_open_a_writer() {
 fn future_overworld_revision_is_not_reinterpreted_as_legacy() {
     let dir = tempdir().unwrap();
     let file = dir.path().join("level.dat");
-    let future = br#"{"craftination_v2":{"seed":42,"generator_id":"zigcraft:overworld","overworld_revision":5}}"#;
+    let future = br#"{"craftination_v2":{"seed":42,"generator_id":"zigcraft:overworld","overworld_revision":6}}"#;
     fs::write(&file, future).unwrap();
     assert!(matches!(Level::read(dir.path()), Err(Error::Metadata(_))));
     assert_eq!(fs::read(file).unwrap(), future);

@@ -64,7 +64,7 @@ impl Overworld {
         let c = f.continentalness(x, z, r);
         let erosion = (f.erosion.sample(x, z, 360., 4 - r / 2) + 1.) * 0.5;
         let (temperature, humidity) = f.climate(x, z, r);
-        if self.revision == OverworldRevision::V4 {
+        if self.revision != OverworldRevision::V3 {
             let (height, river, ridge) = self.relief(x, z, r, controls, c, erosion);
             return Sample {
                 height: height as i32,

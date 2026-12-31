@@ -183,6 +183,10 @@ impl Overworld {
         None
     }
 
+    fn paints_edge(&self, x: i32, z: i32, blend: f32) -> bool {
+        self.fields.detail.perlin2(x as f32 * 0.02, z as f32 * 0.02) * 0.5 + 0.5 >= blend
+    }
+
     fn paint_edges(&self, chunk: &mut Chunk, depths: &mut [i32; CHUNK_AREA]) {
         let (ox, oz) = chunk.pos.origin();
         for z in (0..SIDE).step_by(4) {
@@ -198,17 +202,61 @@ impl Overworld {
                 for row in z..z + 4 {
                     for col in x..x + 4 {
                         let i = col + row * SIDE;
-                        let wx = ox.saturating_add(col as i32) as f32;
-                        let wz = oz.saturating_add(row as i32) as f32;
-                        let dither = self.fields.detail.perlin2(wx * 0.02, wz * 0.02) * 0.5 + 0.5;
+                        let wx = ox.saturating_add(col as i32);
+                        let wz = oz.saturating_add(row as i32);
                         depths[i] = biome_definition(edge).surface.depth;
-                        if dither >= blend {
+                        if self.paints_edge(wx, wz, blend) {
                             chunk.biomes[i] = edge;
                         }
                     }
                 }
             }
         }
+    }
+
+    /// Match `fill` even past the range where f32 distinguishes adjacent
+    /// blocks. Region controls use the original integer coordinates.
+    pub(super) fn margin_sample(&self, x: i32, z: i32) -> Sample {
+        let controls = Controls::blended(self.region_seed(), x, z);
+        self.terrain(x as f32, z as f32, 0, controls, None)
+    }
+
+    /// Replay just the *owner's* surface selection for a dry root in the
+    /// decoration margin. Biome slopes in revision 4 stop at chunk edges,
+    /// and transitions use the centre of a world-aligned 4×4 cell.
+    pub(super) fn remote_surface(&self, x: i32, z: i32, sample: Sample) -> (Biome, B) {
+        let local_slope = |x: i32, z: i32, h: i32| {
+            let mut slope = 0;
+            for (dx, dz) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+                let inside = |p: i32| (0..SIDE as i32).contains(&p);
+                if inside(x.rem_euclid(SIDE as i32) + dx) && inside(z.rem_euclid(SIDE as i32) + dz)
+                {
+                    let n = self.margin_sample(x + dx, z + dz);
+                    slope = slope.max((h - n.height).abs());
+                }
+            }
+            slope
+        };
+        let slope = local_slope(x, z, sample.height);
+        let mut biome = sample.biome(slope);
+        let (cx, cz) = ((x & !3) + 2, (z & !3) + 2);
+        let center = self.margin_sample(cx, cz);
+        let base = center.biome(local_slope(cx, cz, center.height));
+        if let Some((edge, blend)) = self.edge_at(cx, cz, base)
+            && self.paints_edge(x, z, blend)
+        {
+            biome = edge;
+        }
+        let surface = Surface {
+            height: sample.height,
+            sea: self.sea(),
+            underwater: false,
+            ocean: sample.ocean,
+            beach: self.beach_at(x, z, sample, slope),
+            biome,
+            depth: biome_definition(biome).surface.depth,
+        };
+        (biome, surface.at(sample.height))
     }
 
     fn beach_at(&self, x: i32, z: i32, sample: Sample, slope: i32) -> bool {
@@ -234,7 +282,7 @@ impl Overworld {
         })
     }
 
-    pub(super) fn fill(&self, chunk: &mut Chunk, blend_edges: bool) {
+    pub(super) fn fill(&self, chunk: &mut Chunk, blend_edges: bool) -> [Sample; CHUNK_AREA] {
         let (ox, oz) = chunk.pos.origin();
         let legacy = self.revision == OverworldRevision::V3;
         let grid = Controls::grid(self.region_seed(), ox, oz);
@@ -286,5 +334,35 @@ impl Overworld {
                 chunk.blocks[i + y as usize * CHUNK_AREA] = surface.at(y);
             }
         }
+        columns
     }
+}
+
+#[test]
+fn replayed_dry_roots_match_their_owners_painted_surface() {
+    use zc_voxel::ChunkPos;
+    let world = Overworld::new(42, Default::default(), OverworldRevision::V5);
+    let mut transitions = 0;
+    for z in -3..=1 {
+        for x in -3..=1 {
+            let mut chunk = Chunk::new(ChunkPos::new(x, z));
+            let (ox, oz) = chunk.pos.origin();
+            let columns = world.fill(&mut chunk, true);
+            for (i, &s) in columns.iter().enumerate() {
+                let (x, z) = (i % SIDE, i / SIDE);
+                if s.height < world.sea()
+                    || (2..SIDE - 2).contains(&x) && (2..SIDE - 2).contains(&z)
+                {
+                    continue;
+                }
+                let biome = chunk.biome(x, z);
+                transitions += usize::from(biome != s.biome(slope(&columns, SIDE, i)));
+                assert_eq!(
+                    world.remote_surface(ox + x as i32, oz + z as i32, s),
+                    (biome, chunk.block(x, s.height as usize, z)),
+                );
+            }
+        }
+    }
+    assert!(transitions > 0);
 }
