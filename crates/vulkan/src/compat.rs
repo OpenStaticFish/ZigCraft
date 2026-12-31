@@ -17,6 +17,7 @@ struct Key {
     depth: bool,
     samples: Samples,
     load: Load,
+    depth_load: Load,
     stores: [Store; 3],
 }
 
@@ -31,6 +32,7 @@ impl Key {
             depth,
             samples,
             load: Load::CLEAR,
+            depth_load: Load::CLEAR,
             stores: [Store::STORE; 3],
         }
     }
@@ -77,16 +79,15 @@ impl Key {
                 DEPTH,
                 self.samples,
                 Layout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-                Load::CLEAR,
+                self.depth_load,
                 self.stores[2],
             );
             subpass = subpass.depth_stencil_attachment(&depth);
         }
         let resolve;
-        if self.samples != Samples::TYPE_1 {
-            // Only the scene is multisampled. There is one resolve reference
-            // per color in a subpass, and the depth attachment is discarded.
-            assert_eq!(colors.len(), 1);
+        if self.samples != Samples::TYPE_1 && colors.len() == 1 {
+            // The scene resolves to HDR. The two cloud targets retain
+            // individual samples for compositing on either side of water.
             resolve = [attach(
                 self.colors[0],
                 Samples::TYPE_1,
@@ -205,9 +206,10 @@ impl Framebuffers {
             views[colors.len()] = binding.image_view;
             clears[colors.len()] = binding.clear_value;
             key.stores[2] = binding.store_op;
+            key.depth_load = binding.load_op;
         }
         let clear_count = colors.len() + usize::from(depth.is_some());
-        let resolve = samples != Samples::TYPE_1;
+        let resolve = samples != Samples::TYPE_1 && colors.len() == 1;
         if resolve {
             views[clear_count] = colors[0].resolve_image_view;
             assert_ne!(views[clear_count], vk::ImageView::null());

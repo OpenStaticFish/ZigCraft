@@ -36,7 +36,7 @@ impl Diagnostics {
             Pass::Cloud => c"Clouds",
             Pass::Opaque => c"Terrain",
             Pass::Water => c"Water",
-            Pass::WaterFront => c"Water in front of clouds",
+            Pass::CloudBehindWater => c"Clouds behind water",
             Pass::Entity => c"Entities",
             Pass::Outline => c"Selection",
             Pass::Hand => c"First-person mesh",

@@ -71,12 +71,13 @@ pub(super) fn prepare(
             ],
             Pass::Reflection => &[Reflection],
             Pass::Sky => &[Sky],
+            Pass::CloudLayer if commands.passes.contains(&Pass::Water) => &[WaterDepth, Cloud],
             Pass::CloudLayer => &[Cloud],
-            Pass::Cloud => &[CloudComposite],
+            Pass::Cloud | Pass::CloudBehindWater => &[CloudComposite],
             Pass::Entity => &[Terrain],
             Pass::Opaque if commands.frame.settings.wireframe && gpu.caps.wireframe => &[Wireframe],
             Pass::Opaque => &[Terrain],
-            Pass::Water | Pass::WaterFront => &[Water],
+            Pass::Water => &[Water],
             Pass::Outline => &[Outline],
             Pass::Hand => &[Hand],
             Pass::Taa => &[Taa],
@@ -183,13 +184,14 @@ impl Recording<'_> {
                     | Pass::Cloud
                     | Pass::Opaque
                     | Pass::Water
-                    | Pass::WaterFront
+                    | Pass::CloudBehindWater
                     | Pass::Entity
                     | Pass::Outline
                     | Pass::Hand
             )
         };
         let mut scene_active = false;
+        let mut resume_scene = false;
         let mut passes = self.commands.passes.iter().copied().peekable();
         while let Some(pass) = passes.next() {
             self.gpu.diagnostics.mark(self.cmd, pass);
@@ -200,7 +202,7 @@ impl Recording<'_> {
                     &[color],
                     Some((&t.depth, None)),
                     t.msaa.as_ref().map(|_| &t.hdr),
-                    false,
+                    resume_scene,
                 )?;
                 scene_active = true;
             }
@@ -210,7 +212,7 @@ impl Recording<'_> {
                 Pass::Reflection => self.reflection()?,
                 Pass::Sky => self.sky()?,
                 Pass::CloudLayer => self.cloud_layer()?,
-                Pass::Cloud => self.composite_clouds()?,
+                Pass::Cloud | Pass::CloudBehindWater => self.composite_clouds(pass)?,
                 Pass::Opaque => {
                     let wire = self.commands.frame.settings.wireframe && self.gpu.caps.wireframe;
                     self.draw(
@@ -224,7 +226,7 @@ impl Recording<'_> {
                     )?;
                 }
                 Pass::Entity => self.draw(Program::Terrain, Layer::Entity, None)?,
-                Pass::Water | Pass::WaterFront => self.water(pass)?,
+                Pass::Water => self.draw(Program::Water, Layer::Water, None)?,
                 Pass::Outline => self.draw(Program::Outline, Layer::Outline, None)?,
                 Pass::Hand => self.hand()?,
                 Pass::Compose => self.compose()?,
@@ -243,7 +245,10 @@ impl Recording<'_> {
                 // Account for the multisample resolve with the scene which
                 // produced it, before the subsequent post-processing pass.
                 self.end();
-                self.resources.targets.hdr.sampled(self.cmd);
+                resume_scene = passes.peek() == Some(&Pass::CloudLayer);
+                if !resume_scene {
+                    self.resources.targets.hdr.sampled(self.cmd);
+                }
                 scene_active = false;
             }
             self.slot.mark(pass);
@@ -273,19 +278,22 @@ impl Recording<'_> {
             .max_depth(1.);
         let mut bindings = [vk::RenderingAttachmentInfo::default(); 2];
         // The additive cloud targets start at zero optical thickness.
-        let clear_alpha = if self
+        let accumulating = self
             .resources
             .targets
             .clouds
             .as_ref()
-            .is_some_and(|layer| layer.color.view == primary.view)
-        {
-            0.
-        } else {
-            1.
-        };
+            .is_some_and(|layer| layer.front.view == primary.view);
+        let clear_alpha = if accumulating { 0. } else { 1. };
+        // Store the otherwise disposable scene attachments across the
+        // cloud pass. Both paths use ordinary (non-transient) memory.
+        let preserve_scene = depth
+            .is_some_and(|(d, _)| d.view == self.resources.targets.depth.view)
+            && self.commands.passes.contains(&Pass::CloudLayer);
         for (&image, attachment) in colors.iter().zip(&mut bindings) {
-            debug_assert!(!load || image.store_op == vk::AttachmentStoreOp::STORE);
+            debug_assert!(
+                !load || preserve_scene || image.store_op == vk::AttachmentStoreOp::STORE
+            );
             image.transition(self.cmd, Layout::COLOR_ATTACHMENT_OPTIMAL);
             *attachment = vk::RenderingAttachmentInfo::default()
                 .image_view(image.view)
@@ -295,7 +303,11 @@ impl Recording<'_> {
                 } else {
                     vk::AttachmentLoadOp::CLEAR
                 })
-                .store_op(image.store_op)
+                .store_op(if preserve_scene && !load {
+                    vk::AttachmentStoreOp::STORE
+                } else {
+                    image.store_op
+                })
                 .clear_value(vk::ClearValue {
                     color: vk::ClearColorValue {
                         float32: [0., 0., 0., clear_alpha],
@@ -324,8 +336,16 @@ impl Recording<'_> {
                 vk::RenderingAttachmentInfo::default()
                     .image_view(view)
                     .image_layout(Layout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
-                    .load_op(vk::AttachmentLoadOp::CLEAR)
-                    .store_op(image.store_op)
+                    .load_op(if preserve_scene && (load || accumulating) {
+                        vk::AttachmentLoadOp::LOAD
+                    } else {
+                        vk::AttachmentLoadOp::CLEAR
+                    })
+                    .store_op(if preserve_scene && !load {
+                        vk::AttachmentStoreOp::STORE
+                    } else {
+                        image.store_op
+                    })
                     .clear_value(vk::ClearValue {
                         depth_stencil: vk::ClearDepthStencilValue::default(),
                     }),

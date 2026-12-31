@@ -564,6 +564,74 @@ fn sky_cloud_overlap_is_order_independent_and_splits_water_by_depth() -> Result<
     assert_ne!(through_water, opaque);
     f.settings.clouds = false;
     assert_ne!(through_water, center(&mut r, &f)?);
+    f.settings.clouds = true;
+    f.draws[1].model = Mat4::from_translation(Vec3::NEG_Z * 5.);
+    f.draws.push(far);
+    for samples in [1, 4] {
+        f.settings.msaa_samples = samples;
+        f.draws[0] = near;
+        for layer in [Layer::Opaque, Layer::Entity] {
+            f.draws[1].layer = layer;
+            let both = center(&mut r, &f)?;
+            f.draws.pop();
+            assert_eq!(both, center(&mut r, &f)?, "hidden cloud behind {layer:?}");
+            f.draws[0].tint.x = 0.;
+            assert_ne!(both, center(&mut r, &f)?, "lost foreground cloud");
+            f.draws[0] = near;
+            f.draws.push(far);
+        }
+        f.draws[1].layer = Layer::Water;
+        f.draws[0].tint.x = 100. / 255.;
+        let start = center(&mut r, &f)?;
+        f.draws.pop();
+        assert_ne!(start, center(&mut r, &f)?, "lost rear cloud through water");
+        f.draws.push(far);
+        let mut previous = start;
+        for step in 1..=56 {
+            f.draws[0].tint.x = (100. + step as f32 * 0.25) / 255.;
+            let current = center(&mut r, &f)?;
+            for (a, b) in previous.into_iter().zip(current) {
+                assert!(
+                    a.abs_diff(b) <= 12,
+                    "water discontinuity at {step}: {previous:?} -> {current:?}"
+                );
+            }
+            previous = current;
+        }
+        assert_ne!(start, previous);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn sky_cloud_flight_keeps_the_far_boundary_visible_until_exit() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.clouds = true;
+    let clear = center(&mut r, &f)?;
+    let mut face = quad();
+    for v in &mut face {
+        v.blocklight = 0xffff_ff64;
+    }
+    let mut entry = Draw::new(r.upload_mesh(&face)?, Vec3::NEG_Z * 4., Layer::Cloud);
+    entry.tint = Vec3::new(0.6, 1. / 200., 1.);
+    for v in &mut face {
+        v.normal = 0x7fff_7fff;
+    }
+    let mut exit = Draw::new(r.upload_mesh(&face)?, Vec3::NEG_Z * 20., Layer::Cloud);
+    exit.tint = entry.tint;
+    f.draws.extend([entry, exit]);
+    let mut fly = |distance| {
+        f.camera.position = Vec3::NEG_Z * distance;
+        center(&mut r, &f)
+    };
+    let outside = fly(3.95)?;
+    let inside = fly(4.05)?;
+    assert_ne!(inside, clear);
+    assert_eq!(outside, inside);
+    assert_eq!(inside, fly(12.)?);
+    assert_eq!(fly(19.95)?, clear);
+    assert_eq!(fly(20.05)?, clear);
     Ok(())
 }
 

@@ -88,6 +88,37 @@ impl World {
         self.plan.map_or(self.config.render_distance, Plan::radius)
     }
 
+    /// Horizontal clearance to the retained plan, even when streaming is
+    /// paused or the interpolated camera trails the simulation by a chunk.
+    pub fn stream_edge_distance(&self, eye: Vec2) -> f32 {
+        let (Some(center), Some(plan)) = (self.center, self.plan) else {
+            return 1.;
+        };
+        let (x, z) = center.origin();
+        let offset = eye - Vec2::new(x as f32, z as f32) - Vec2::splat(8.);
+        let radius = plan.radius();
+        let edge = radius as f32 * 16. + 8.;
+        let mut closest = (edge - offset.abs().max_element()).max(0.).powi(2);
+        match plan {
+            Plan::Square(_) => {}
+            Plan::Disk(_) => {
+                // Reflect into one quadrant. Only the first excluded Z
+                // for each included X can be the nearest missing chunk.
+                for x in 0..=radius {
+                    let z = (i64::from(radius).pow(2) - i64::from(x).pow(2)).isqrt() + 1;
+                    let delta =
+                        Vec2::new(x as f32, z as f32) * 16. - offset.abs() - Vec2::splat(8.);
+                    closest = closest.min(delta.max(Vec2::ZERO).length_squared());
+                }
+            }
+            Plan::Arrival(_, _) => {
+                // The directional preload only guarantees the central 3x3.
+                closest = closest.min((24. - offset.abs().max_element()).max(0.).powi(2));
+            }
+        }
+        closest.sqrt().max(1.)
+    }
+
     fn budgeted_radius(&self) -> i32 {
         // Use measured mesh storage after the initial spawn square.
         // A cold world starts with room for 4096 vertices per chunk.
@@ -612,6 +643,28 @@ mod tests {
     use super::*;
     use crate::WorldConfig;
     use zc_voxel::{BlockId, GeneratorId};
+
+    #[test]
+    fn stream_edge_tracks_the_retained_disk_during_flight() -> Result<()> {
+        let mut world = World::new(WorldConfig {
+            generator: GeneratorId::Flat,
+            workers: 1,
+            render_distance: 2,
+            ..Default::default()
+        })?;
+        for x in [-0.01f32, 0.01, 15.99, 16.01] {
+            world.plan_disk(ChunkPos::from_world(x.floor() as i32, -1))?;
+            assert!((16.0..16.02).contains(&world.stream_edge_distance(Vec2::new(x, -0.01))));
+        }
+        world.plan_disk(ChunkPos::new(1, 0))?;
+        assert!(world.stream_edge_distance(Vec2::new(24., 8.)) > 24.);
+        let eye = Vec2::new(14., 0.);
+        assert_eq!(world.stream_edge_distance(eye), 14.);
+        world.set_paused(true);
+        world.tick(ChunkPos::new(0, 0))?;
+        assert_eq!(world.stream_edge_distance(eye), 14.);
+        Ok(())
+    }
 
     #[test]
     fn disk_fit_is_exact_at_ring_boundaries_and_ignores_unaffordable_excess() {

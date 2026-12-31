@@ -42,14 +42,14 @@ The fade ends inside the nearest possible field edge even just before a
 cell crossing. Atmospheric effects and the renderer can read the snapshot
 concurrently without advancing it.
 
-Clouds accumulate optical thickness and distance-weighted color and depth
-in two targets allocated on first use and retained with the scene generation.
-Only entrances count for volumes; flat clouds are visible from both sides.
-One fullscreen pass converts thickness to opacity and blends against the
-scene without writing depth. Overlapping clouds share an approximate
-weighted depth for scene occlusion and water ordering. Water behind that
-depth draws before the blend; nearer water draws after it. With no
-visible clouds there is just one water pass. The opaque shadow maps
+Cloud fragments test the retained terrain and entity depth before blending.
+The nearest water depth at each pixel separates two optical-thickness
+accumulators, composited before and after water. Both retain scene MSAA
+coverage and use thickness-weighted color within each layer. These targets
+are allocated on first use and retained with the scene generation.
+Volume boundaries each carry half the thickness and fade within three
+blocks of the eye, so the far boundary remains visible during flight
+through a cloud. Flat clouds are two-sided. The opaque shadow maps
 exclude clouds because they cannot represent partial coverage.
 
 The sky and distant terrain converge on the snapshot's linear horizon RGB.

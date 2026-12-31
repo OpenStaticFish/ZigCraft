@@ -489,7 +489,7 @@ pub enum Pass {
     Cloud,
     Opaque,
     Water,
-    WaterFront,
+    CloudBehindWater,
     Entity,
     Outline,
     Hand,

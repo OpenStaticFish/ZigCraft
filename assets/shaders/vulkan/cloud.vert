@@ -8,7 +8,6 @@ layout(location = 2) in uint aNormal;
 layout(location = 3) in uint aBlockLight;
 
 layout(location = 0) out vec3 position;
-layout(location = 1) flat out vec3 normal;
 layout(location = 2) flat out vec3 material;
 layout(location = 3) flat out vec3 color;
 layout(location = 4) flat out vec3 horizon;
@@ -18,7 +17,7 @@ void main() {
     vec4 world = terrainModel() * vec4(aPos, 1.0);
     gl_Position = terrainClip(global.view_proj, world);
     position = world.xyz;
-    normal = decodeNormal(aNormal);
+    vec3 normal = decodeNormal(aNormal);
     material = decodeColor(aBlockLight);
     vec3 tint = terrainTint(aColor);
     weather = tint.rg;

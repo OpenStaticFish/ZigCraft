@@ -16,6 +16,7 @@ pub enum Program {
     Sky,
     Cloud,
     CloudComposite,
+    WaterDepth,
     Terrain,
     Wireframe,
     Water,
@@ -49,10 +50,10 @@ impl Program {
         match self {
             Shadow => &[(1, TEX), (5, SSBO)],
             Sky => &[(0, UBO), (2, UBO), (3, TEX)],
-            CloudComposite => &[(0, TEX), (1, TEX)],
+            CloudComposite => &[(0, TEX)],
             Geometry => &[(0, UBO), (1, TEX), (5, SSBO), (6, TEX)],
-            Outline => &[(0, UBO), (5, SSBO)],
-            Cloud => &[(0, UBO), (5, SSBO)],
+            Outline | WaterDepth => &[(0, UBO), (5, SSBO)],
+            Cloud => &[(0, UBO), (1, TEX), (5, SSBO)],
             Terrain | Reflection | Hand | Wireframe => &[
                 (0, UBO),
                 (1, TEX),
@@ -76,7 +77,6 @@ impl Program {
                 (9, TEX),
                 (14, TEX),
                 (15, TEX),
-                (16, TEX),
             ],
             Ssao(_) => &[(0, TEX), (1, TEX), (2, TEX), (3, UBO)],
             Blur | Down | Fxaa | Ui | ShadowPreview => &[(0, TEX)],
@@ -119,7 +119,7 @@ impl Program {
         }
     }
 
-    fn code(self) -> (&'static [u8], &'static [u8]) {
+    fn code(self, gpu: &Gpu, samples: vk::SampleCountFlags) -> (&'static [u8], &'static [u8]) {
         use Program::*;
         match self {
             Cloud => (shader!("cloud.vert"), shader!("cloud.frag")),
@@ -129,6 +129,15 @@ impl Program {
             Geometry => (shader!("g_pass.vert"), shader!("g_pass.frag")),
             Outline => (shader!("outline.vert"), shader!("outline.frag")),
             Sky => (shader!("sky.vert"), shader!("sky.frag")),
+            WaterDepth => (shader!("water_depth.vert"), shader!("water_depth.frag")),
+            CloudComposite if samples != vk::SampleCountFlags::TYPE_1 && gpu.sample_shading => (
+                shader!("post_process.vert"),
+                shader!("cloud_composite_sample.frag"),
+            ),
+            CloudComposite if samples != vk::SampleCountFlags::TYPE_1 => (
+                shader!("post_process.vert"),
+                shader!("cloud_composite_ms.frag"),
+            ),
             CloudComposite => (
                 shader!("post_process.vert"),
                 shader!("cloud_composite.frag"),
@@ -162,9 +171,9 @@ impl Program {
     fn colors(self, gpu: &Gpu) -> &'static [Format] {
         use Program::*;
         match self {
-            Shadow => &[],
+            Shadow | WaterDepth => &[],
             Geometry => &[UNORM, VELOCITY],
-            Cloud => &[HDR, VELOCITY],
+            Cloud => &[HDR, HDR],
             Ssao(_) | Blur => &[AO],
             Compose | Ui | Fxaa | ShadowPreview if output_format(gpu) == UNORM => &[UNORM],
             Compose | Ui | Fxaa | ShadowPreview => &[DISPLAY],
@@ -180,6 +189,8 @@ impl Program {
                 | Geometry
                 | Reflection
                 | Sky
+                | Cloud
+                | WaterDepth
                 | CloudComposite
                 | Terrain
                 | Wireframe
@@ -193,7 +204,7 @@ impl Program {
         use Program::*;
         if matches!(
             self,
-            Sky | CloudComposite | Terrain | Wireframe | Water | Outline | Hand
+            Sky | Cloud | CloudComposite | Terrain | Wireframe | Water | Outline | Hand
         ) {
             samples
         } else {
@@ -212,6 +223,7 @@ impl Program {
                 (24, F::R32G32_SFLOAT),
             ],
             Outline => &[(0, F::R32G32B32_SFLOAT), (12, F::R32_UINT)],
+            WaterDepth => &[(0, F::R32G32B32_SFLOAT)],
             Shadow | Geometry => &[
                 (0, F::R32G32B32_SFLOAT),
                 (16, F::R32_UINT),
@@ -315,7 +327,7 @@ impl Pipeline {
                 .create_pipeline_layout(&layout_info, None)
                 .context("create pipeline layout")?;
         }
-        let (first, second) = program.code();
+        let (first, second) = program.code(gpu, samples);
         let module = Module::create(&gpu.raw, first)?;
         let creation = if program.compute() {
             let info = vk::ComputePipelineCreateInfo::default()
@@ -412,9 +424,9 @@ impl Pipeline {
             .depth_bias_constant_factor(2.);
         let msaa = vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(samples);
         let depth = vk::PipelineDepthStencilStateCreateInfo::default()
-            .depth_test_enable(kind.depth() && kind != Sky)
+            .depth_test_enable(kind.depth() && !matches!(kind, Sky | CloudComposite))
             .depth_write_enable(
-                kind.depth() && !matches!(kind, Sky | Outline | Water | CloudComposite),
+                kind.depth() && !matches!(kind, Sky | Outline | Water | Cloud | CloudComposite),
             )
             .depth_compare_op(vk::CompareOp::GREATER_OR_EQUAL);
         let attachment = vk::PipelineColorBlendAttachmentState::default()
@@ -528,7 +540,7 @@ impl Pipelines {
             entry.insert(Pipeline::new(gpu, kind, kind.samples(samples))?);
             // Shader modules are temporary. Track the code retained by the
             // pipeline cache once, including across MSAA and quality variants.
-            let (first, fragment) = kind.code();
+            let (first, fragment) = kind.code(gpu, samples);
             self.shaders.insert(first);
             if !fragment.is_empty() {
                 self.shaders.insert(fragment);

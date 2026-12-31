@@ -265,6 +265,7 @@ pub struct Device {
     pub legacy: Option<compat::RenderPasses>,
     pub memory_budget: bool,
     pub anisotropy: bool,
+    pub sample_shading: bool,
     pub robust: bool,
     pub diagnostics: diagnostics::Diagnostics,
     pub buffer_count: Cell<u32>,
@@ -369,10 +370,20 @@ impl Device {
                     .map(|properties| properties.sample_counts)
                     .map_err(|_| RenderError::Unsupported("HDR color and D32 depth attachments"))
             };
-            let samples = limits.framebuffer_color_sample_counts
+            let sample_shading = features.sample_rate_shading != 0;
+            // The fallback cloud resolve writes one 32-bit sample mask.
+            let mut samples = limits.framebuffer_color_sample_counts
                 & limits.framebuffer_depth_sample_counts
-                & supported_samples(HDR, vk::ImageUsageFlags::COLOR_ATTACHMENT)?
+                & supported_samples(
+                    HDR,
+                    vk::ImageUsageFlags::COLOR_ATTACHMENT
+                        | vk::ImageUsageFlags::SAMPLED
+                        | vk::ImageUsageFlags::TRANSFER_DST,
+                )?
                 & supported_samples(DEPTH, vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT)?;
+            if !sample_shading {
+                samples &= !vk::SampleCountFlags::TYPE_64;
+            }
             let caps = Capabilities {
                 device: CStr::from_ptr(props.device_name.as_ptr())
                     .to_string_lossy()
@@ -401,6 +412,7 @@ impl Device {
             let mut fault =
                 vk::PhysicalDeviceFaultFeaturesEXT::default().device_fault(device_fault);
             let enabled = vk::PhysicalDeviceFeatures::default()
+                .sample_rate_shading(sample_shading)
                 .sampler_anisotropy(anisotropy)
                 .fill_mode_non_solid(caps.wireframe)
                 .multi_draw_indirect(caps.indirect)
@@ -446,6 +458,7 @@ impl Device {
                 legacy: (!modern).then(compat::RenderPasses::default),
                 memory_budget,
                 anisotropy,
+                sample_shading,
                 robust,
                 diagnostics,
                 buffer_count: Cell::new(0),
