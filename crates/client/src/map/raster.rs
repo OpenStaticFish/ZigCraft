@@ -87,22 +87,22 @@ impl Rasters {
 
     fn requested(&mut self, id: u64, view: MapView) {
         if self.active != Some((id, view)) {
+            // A resident revision can refresh the same footprint immediately
+            // after poll. Its already accepted pixels remain usable.
+            if self.active.is_none_or(|(_, previous)| previous != view) {
+                self.deferred = None;
+            }
             self.active = Some((id, view));
             self.received = false;
-            self.deferred = None;
         }
     }
 
-    fn accept<B: Backend>(
+    fn install<B: Backend>(
         &mut self,
         image: MapImage,
         camera: MapView,
         renderer: &mut Renderer<B>,
     ) -> Result<()> {
-        if self.active != Some((image.request, image.view)) {
-            return Ok(());
-        }
-        self.received = true;
         let view = image.view;
         let overview = view.width == PREVIEW_SIZE;
         if image.pass == MapPass::Coarse
@@ -110,7 +110,7 @@ impl Rasters {
                 || self
                     .deferred
                     .as_ref()
-                    .is_some_and(|old| old.pass == MapPass::Full))
+                    .is_some_and(|old| old.request == image.request && old.pass == MapPass::Full))
         {
             return Ok(());
         }
@@ -149,8 +149,11 @@ impl Rasters {
         camera: MapView,
         renderer: &mut Renderer<B>,
     ) -> Result<()> {
-        if let Some(image) = incoming {
-            self.accept(image, camera, renderer)?;
+        if let Some(image) = incoming
+            && self.active == Some((image.request, image.view))
+        {
+            self.received = true;
+            self.install(image, camera, renderer)?;
         }
         if self
             .deferred
@@ -158,12 +161,12 @@ impl Rasters {
             .is_some_and(|image| coverage(image.view, camera) > 0.)
             && let Some(image) = self.deferred.take()
         {
-            self.accept(image, camera, renderer)?;
+            self.install(image, camera, renderer)?;
         }
         Ok(())
     }
 
-    pub(super) fn draw(&self, painter: &egui::Painter, square: Rect, camera: MapView) {
+    pub(super) fn draw(&self, painter: &egui::Painter, square: Rect, camera: &Map) {
         let mut visible = false;
         let mut last = None;
         let uv = Rect::from_min_max(pos2(0., 0.), pos2(1., 1.));
@@ -174,11 +177,12 @@ impl Rasters {
             let Some(view) = raster else { continue };
             let id = egui::TextureId::User(texture.0.into());
             last = Some(id);
-            if coverage(view, camera) > 0. {
-                let [u, v] = camera.map_point(view.center_x, view.center_z);
-                let center = square.min + vec2(u, v) * (square.width() / SIZE as f32);
-                let rect =
-                    Rect::from_center_size(center, square.size() * (span(view) / span(camera)));
+            let center = camera.project(square, Vec2::new(view.center_x, view.center_z).as_dvec2());
+            let rect = Rect::from_center_size(
+                center,
+                square.size() * (span(view) / (camera.zoom * MAP_UNITS)),
+            );
+            if rect.intersects(square) {
                 painter.image(id, rect, uv, Color32::WHITE);
                 visible = true;
             }
@@ -246,21 +250,21 @@ mod tests {
     #[test]
     fn delayed_detail_keeps_the_larger_footprint_until_handoff() -> Result<()> {
         let mut renderer = Renderer::new(Recorder::default());
-        let initial = Map::raster(Vec2::ZERO, 4.);
-        let destination = Map::raster(Vec2::new(1024., 0.), 4.);
+        let initial = Map::raster(DVec2::ZERO, 4.);
+        let destination = Map::raster(DVec2::new(1024., 0.), 4.);
         let mut rasters = Rasters {
             detail: Some((initial, MapPass::Full)),
             ..Default::default()
         };
         rasters.requested(1, destination);
-        let first_overlap = Map::raster(Vec2::X, 4.);
+        let first_overlap = Map::raster(DVec2::X, 4.);
         rasters.poll(
             Some(image(1, destination, MapPass::Full)),
             first_overlap,
             &mut renderer,
         )?;
         for x in [1., 256., 513., 1024.] {
-            let camera = Map::raster(Vec2::new(x, 0.), 4.);
+            let camera = Map::raster(DVec2::new(x, 0.), 4.);
             rasters.poll(None, camera, &mut renderer)?;
             let visible = coverage(rasters.detail.unwrap().0, camera);
             assert!(visible >= 512. * 1024.);
@@ -270,7 +274,7 @@ mod tests {
     }
 
     #[test]
-    fn early_full_recenter_result_is_promoted_without_redelivery() -> Result<()> {
+    fn early_full_recenter_result_survives_same_view_revision_refresh() -> Result<()> {
         let mut renderer = Renderer::new(Recorder::default());
         let mut map = Map::default();
         let initial = map.view();
@@ -284,18 +288,24 @@ mod tests {
         tick(&mut map, &f);
         f.begin();
         let destination = Map::raster(map.target_center, map.target_zoom);
-        map.rasters.requested(2, destination);
-        map.rasters.poll(
-            Some(image(2, destination, MapPass::Full)),
-            map.view(),
-            &mut renderer,
-        )?;
+        let mut worker = Delayed::default();
+        map.update(&mut worker, &mut renderer)?;
+        assert_eq!(worker.active, Some(destination));
+        worker.incoming = Some(image(worker.id, destination, MapPass::Full));
+        // The next request observes a new resident revision while polling
+        // the full result of the original request in the same update.
+        worker.id += 1;
+        map.update(&mut worker, &mut renderer)?;
         assert_eq!(map.rasters.detail, Some((initial, MapPass::Full)));
         for _ in 0..60 {
             tick(&mut map, &f);
-            map.rasters.poll(None, map.view(), &mut renderer)?;
-            map.rasters.requested(2, destination);
+            map.update(&mut worker, &mut renderer)?;
         }
+        assert!(map.ready());
+        assert!(!map.rasters.received);
+        worker.incoming = Some(image(worker.id, destination, MapPass::Full));
+        map.update(&mut worker, &mut renderer)?;
+        assert!(map.rasters.received);
         assert!(map.ready());
         Ok(())
     }
@@ -346,7 +356,7 @@ mod tests {
                 let dx = 1200. * frame as f32 / hz as f32;
                 f.push(InputEvent::Pointer(Vec2::new(640. + dx, 360.)));
                 map.input(&f, &keys, eye, [1280, 720], 1. / hz as f32);
-                assert!((map.center.x - (eye.x - dx * 1024. / 655.2)).abs() < 0.01);
+                assert!((map.center.x - f64::from(eye.x - dx * 1024. / 655.2)).abs() < 0.01);
                 assert_eq!(worker.active, Some(initial));
                 if frame == hz / 4 {
                     worker.incoming = Some(image(1, initial, MapPass::Coarse));

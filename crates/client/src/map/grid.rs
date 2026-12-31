@@ -1,7 +1,7 @@
 //! Map annotations in logical screen points. World ticks stay anchored at
 //! multiples of a power of two while the terrain pans under the cursor.
 use egui::{Align2, Color32, FontId, Painter, Rect, Stroke, pos2, vec2};
-use zc_world::MapView;
+use glam::DVec2;
 
 fn spacing(per_point: f64, target: f64) -> i64 {
     ((per_point * target).ceil() as u64)
@@ -11,10 +11,10 @@ fn spacing(per_point: f64, target: f64) -> i64 {
 
 // Integer iteration matters near the world limits, where adding one step
 // to a large f32 may round back to the same coordinate.
-fn ticks(center: f32, span: f64, side: f32) -> impl Iterator<Item = (i64, f32)> {
+fn ticks(center: f64, span: f64, side: f32) -> impl Iterator<Item = (i64, f32)> {
     let per_point = span / f64::from(side);
     let step = spacing(per_point, 112.);
-    let left = f64::from(center) - span * 0.5;
+    let left = center - span * 0.5;
     let first = (left / step as f64).ceil() as i64;
     let last = ((left + span) / step as f64).floor() as i64;
     (first..=last).map(move |index| {
@@ -23,12 +23,11 @@ fn ticks(center: f32, span: f64, side: f32) -> impl Iterator<Item = (i64, f32)> 
     })
 }
 
-pub(super) fn draw(map: &Painter, square: Rect, view: MapView) {
+pub(super) fn draw(map: &Painter, square: Rect, center: DVec2, span: f64) {
     let side = square.width();
     if side < 1. {
         return;
     }
-    let span = f64::from(view.scale) * f64::from(view.width);
     let stroke = Stroke::new(1_f32, Color32::from_white_alpha(84));
     let font = FontId::monospace(12.);
     let ink = Color32::from_black_alpha(175);
@@ -40,12 +39,12 @@ pub(super) fn draw(map: &Painter, square: Rect, view: MapView) {
             map.galley(pos, galley, Color32::WHITE);
         }
     };
-    for (world, offset) in ticks(view.center_x, span, side) {
+    for (world, offset) in ticks(center.x, span, side) {
         let x = square.left() + offset;
         map.vline(x, square.y_range(), stroke);
         label(pos2(x + 5., square.top() + 6.), format!("X {world}"));
     }
-    for (world, offset) in ticks(view.center_z, span, side) {
+    for (world, offset) in ticks(center.y, span, side) {
         let y = square.top() + offset;
         map.hline(square.x_range(), y, stroke);
         if (24.0..side - 70.).contains(&offset) {

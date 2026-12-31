@@ -8,7 +8,7 @@ pub use raster::MapSource;
 use crate::bindings::{Action, Bindings};
 use anyhow::Result;
 use egui::{Align2, Color32, Context, FontId, LayerId, Order, Rect, Shape, Stroke, pos2, vec2};
-use glam::{Vec2, Vec3};
+use glam::{DVec2, Vec2, Vec3};
 use zc_platform::{ButtonId, InputFrame};
 use zc_renderer::{Backend, Renderer, TextureId};
 use zc_world::{MapPass, MapView, World};
@@ -18,16 +18,16 @@ const MAP_UNITS: f32 = 256.;
 const SCREEN_FRACTION: f32 = 0.91;
 const MAX_ZOOM: f32 = 128.;
 
-fn bounded(center: Vec2) -> Vec2 {
+fn bounded(center: DVec2) -> DVec2 {
     // A view opened immediately after a teleport must already be safe to
     // sample at maximum zoom, before the first input frame arrives.
-    let limit = i32::MAX as f32 - MAX_ZOOM * MAP_UNITS;
-    center.clamp(Vec2::splat(-limit), Vec2::splat(limit))
+    let limit = f64::from(i32::MAX) - f64::from(MAX_ZOOM * MAP_UNITS);
+    center.clamp(DVec2::splat(-limit), DVec2::splat(limit))
 }
 
-fn approach(current: f32, target: f32, step: f32, tolerance: f32) -> f32 {
-    let next = current + (target - current) * step;
-    if (target - next).abs() <= tolerance || (step > 0. && current == next) {
+fn approach(current: f64, target: f64, step: f32, tolerance: f32) -> f64 {
+    let next = current + (target - current) * f64::from(step);
+    if (target - next).abs() <= f64::from(tolerance) || (step > 0. && current == next) {
         // A float can stop advancing at large world coordinates. Reach an
         // exact final pose so that the completed raster remains reusable.
         target
@@ -38,9 +38,9 @@ fn approach(current: f32, target: f32, step: f32, tolerance: f32) -> f32 {
 
 #[derive(Debug)]
 pub struct Map {
-    center: Vec2,
+    center: DVec2,
     zoom: f32,
-    target_center: Vec2,
+    target_center: DVec2,
     target_zoom: f32,
     velocity: Vec2,
     keyboard: Vec3,
@@ -55,9 +55,9 @@ pub struct Map {
 impl Default for Map {
     fn default() -> Self {
         Self {
-            center: Vec2::ZERO,
+            center: DVec2::ZERO,
             zoom: 4.,
-            target_center: Vec2::ZERO,
+            target_center: DVec2::ZERO,
             target_zoom: 4.,
             velocity: Vec2::ZERO,
             keyboard: Vec3::ZERO,
@@ -73,7 +73,7 @@ impl Default for Map {
 
 impl Map {
     pub fn open(&mut self, eye: Vec3) {
-        self.center = bounded(Vec2::new(eye.x, eye.z));
+        self.center = bounded(Vec2::new(eye.x, eye.z).as_dvec2());
         self.interrupt();
         self.suppressed.clear();
         self.suppress_pan_stick = false;
@@ -85,14 +85,20 @@ impl Map {
         world.cancel();
         self.rasters.clear(renderer);
     }
+    /// Quantize only for the worker. The display keeps sub-block offsets
+    /// even where a single f32 step spans many framebuffer pixels.
     pub fn view(&self) -> MapView {
         Self::raster(self.center, self.zoom)
     }
-    fn raster(center: Vec2, zoom: f32) -> MapView {
+    fn raster(center: DVec2, zoom: f32) -> MapView {
+        let quantized = center.as_vec2();
+        // Cover the true viewport even when the nearest worker coordinate
+        // lies outside it. Reprojection uses the actual raster span.
+        let padding = (center - quantized.as_dvec2()).abs().max_element() as f32;
         MapView {
-            center_x: center.x,
-            center_z: center.y,
-            scale: zoom * MAP_UNITS / SIZE as f32,
+            center_x: quantized.x,
+            center_z: quantized.y,
+            scale: (zoom * MAP_UNITS + padding * 2.) / SIZE as f32,
             width: SIZE,
             height: SIZE,
         }
@@ -102,22 +108,28 @@ impl Map {
             && self.zoom == self.target_zoom
             && self.rasters.detail == Some((self.view(), MapPass::Full))
     }
+    fn project(&self, square: Rect, world: DVec2) -> egui::Pos2 {
+        let offset = (world - self.center).as_vec2() * (square.width() / (self.zoom * MAP_UNITS));
+        square.center() + vec2(offset.x, offset.y)
+    }
+
+    fn unproject(&self, square: Rect, pos: egui::Pos2) -> DVec2 {
+        let offset = pos - square.center();
+        self.center
+            + Vec2::new(offset.x, offset.y).as_dvec2()
+                * (f64::from(self.zoom * MAP_UNITS) / f64::from(square.width()))
+    }
+
     pub fn draw(&self, ctx: &Context, eye: Vec3, forward: Vec3, extent: [u32; 2]) {
         let screen = ctx.content_rect();
         let square = navigation::Viewport::new(extent).square(ctx.pixels_per_point());
-        let side = square.width();
         let painter = ctx.layer_painter(LayerId::new(Order::Middle, "map".into()));
         painter.rect_filled(screen, 0, Color32::from_black_alpha(185));
         painter.rect_filled(square.expand(5.), 4, Color32::from_rgb(21, 35, 42));
         let map = painter.with_clip_rect(square);
-        let view = self.view();
-        let anchor = |x, z| {
-            let [u, v] = view.map_point(x, z);
-            square.min + vec2(u, v) * (side / SIZE as f32)
-        };
-        self.rasters.draw(&map, square, view);
-        grid::draw(&map, square, view);
-        let point = anchor(eye.x, eye.z);
+        self.rasters.draw(&map, square, self);
+        grid::draw(&map, square, self.center, f64::from(self.zoom * MAP_UNITS));
+        let point = self.project(square, Vec2::new(eye.x, eye.z).as_dvec2());
         if square.contains(point) {
             let dir = vec2(forward.x, forward.z).normalized();
             let right = dir.rot90();
@@ -136,8 +148,7 @@ impl Map {
             .pointer_hover_pos()
             .filter(|p| square.contains(*p))
             .unwrap_or(square.center());
-        let cursor = (pos - square.min) * (SIZE as f32 / side);
-        let [x, z] = view.world_point(cursor.x, cursor.y);
+        let [x, z] = self.unproject(square, pos).to_array();
         let header = format!(
             "Cursor  X {x:.0}  Z {z:.0}     /     Center  {:.0}, {:.0}     /     Player  {:.0}, {:.0}     /     {:.0} blocks {}",
             self.center.x,
@@ -211,7 +222,7 @@ mod tests {
             f.button(ButtonId::Key(61), false);
             f.button(ButtonId::Key(32), true);
             tick(&mut map, &mut f);
-            assert_eq!(map.target_center, Vec2::new(eye.x, eye.z));
+            assert_eq!(map.target_center, Vec2::new(eye.x, eye.z).as_dvec2());
             assert_eq!(map.target_zoom, zoom);
         }
     }
@@ -241,11 +252,11 @@ mod tests {
         input.button(ButtonId::Key(32), true);
         tick(&mut map, &input);
         assert!(map.center.x > 0.);
-        assert_eq!(map.target_center, Vec2::ZERO);
+        assert_eq!(map.target_center, DVec2::ZERO);
         for _ in 0..30 {
             tick(&mut map, &InputFrame::default());
         }
-        assert_eq!(map.center, Vec2::ZERO);
+        assert_eq!(map.center, DVec2::ZERO);
     }
 
     #[test]
@@ -255,7 +266,10 @@ mod tests {
         assert!(map.view().is_valid());
         assert!(Map::raster(map.target_center, MAX_ZOOM).is_valid());
         let x = map.center.x;
-        assert_eq!(approach(x, x - 128., 0.02, 0.01), x - 128.);
+        assert_eq!(approach(x, x - 1e-6, 0.02, 1e-8), x - 1e-6);
+        let close = Map::raster(map.center - DVec2::X * 32., 0.05);
+        assert!(close.is_valid());
+        assert!(close.scale * SIZE as f32 >= 64. + 0.05 * MAP_UNITS);
     }
 
     #[test]

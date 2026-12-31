@@ -1,6 +1,15 @@
 use super::*;
 use zc_platform::InputEvent;
 
+const NAVIGATION: [Action; 6] = [
+    Action::MoveLeft,
+    Action::MoveRight,
+    Action::MoveForward,
+    Action::MoveBackward,
+    Action::MapZoomIn,
+    Action::MapZoomOut,
+];
+
 /// All gesture distances are framebuffer pixels. Convert the same square
 /// to egui points once, before projecting any of the map layers.
 pub(super) struct Viewport {
@@ -30,20 +39,12 @@ impl Viewport {
 
 impl Map {
     fn suppress_navigation(&mut self, inputs: &InputFrame, bindings: &Bindings) {
-        use Action::*;
         self.suppressed.clear();
         self.suppressed.extend(
-            [
-                MoveLeft,
-                MoveRight,
-                MoveForward,
-                MoveBackward,
-                MapZoomIn,
-                MapZoomOut,
-            ]
-            .into_iter()
-            .flat_map(|action| bindings.buttons(action))
-            .filter(|key| inputs.held(*key)),
+            NAVIGATION
+                .into_iter()
+                .flat_map(|action| bindings.buttons(action))
+                .filter(|key| inputs.held(*key)),
         );
         self.suppress_pan_stick = inputs.left_stick != Vec2::ZERO;
     }
@@ -62,8 +63,9 @@ impl Map {
             return false;
         }
         let zoom = (self.zoom * (-lines * 0.28).exp()).clamp(0.05, MAX_ZOOM);
-        let offset = (pointer - viewport.center) * (MAP_UNITS / viewport.side);
-        self.center = bounded(self.center + offset * (self.zoom - zoom));
+        let offset = (pointer - viewport.center).as_dvec2()
+            * (f64::from(MAP_UNITS) / f64::from(viewport.side));
+        self.center = bounded(self.center + offset * (f64::from(self.zoom) - f64::from(zoom)));
         self.zoom = zoom;
         self.target_center = self.center;
         self.target_zoom = zoom;
@@ -93,11 +95,13 @@ impl Map {
         self.suppress_pan_stick &= inputs.left_stick != Vec2::ZERO;
         let mut travel = Vec2::ZERO;
         let mut scrolled = false;
+        let mut taps = Vec::new();
         for event in &inputs.events {
             match *event {
                 InputEvent::Scroll(lines) => {
                     scrolled = true;
                     if self.wheel(&viewport, pointer, lines.y) {
+                        taps.clear();
                         self.suppress_navigation(inputs, bindings);
                         direct = true;
                         travel = Vec2::ZERO;
@@ -112,7 +116,7 @@ impl Map {
             if let Some(last) = self.drag {
                 self.drag = Some(pointer);
                 let delta = (last - pointer) * (self.zoom * MAP_UNITS / viewport.side);
-                self.center = bounded(self.center + delta);
+                self.center = bounded(self.center + delta.as_dvec2());
                 self.target_center = self.center;
                 if travel.dot(delta) < 0. {
                     travel = Vec2::ZERO;
@@ -131,7 +135,8 @@ impl Map {
                 self.suppressed.retain(|key| *key != button);
                 if down && bindings.buttons(Action::MapCenter).any(|key| key == button) {
                     self.interrupt();
-                    self.target_center = bounded(Vec2::new(eye.x, eye.z));
+                    self.target_center = bounded(Vec2::new(eye.x, eye.z).as_dvec2());
+                    taps.clear();
                     self.suppress_navigation(inputs, bindings);
                     direct = false;
                     travel = Vec2::ZERO;
@@ -139,10 +144,22 @@ impl Map {
                     self.interrupt();
                     self.suppress_navigation(inputs, bindings);
                     self.drag = Some(pointer);
+                    taps.clear();
                     direct = true;
                     travel = Vec2::ZERO;
                 } else if button == ButtonId::Mouse(1) && !down {
                     self.drag = None;
+                } else if down
+                    && self.drag.is_none()
+                    && NAVIGATION
+                        .into_iter()
+                        .any(|action| bindings.buttons(action).any(|key| key == button))
+                {
+                    // A tap wholly inside this poll still gets one tick.
+                    // Later pointer or recenter gestures supersede it.
+                    taps.push(button);
+                    self.interrupt();
+                    direct = false;
                 }
             }
         }
@@ -151,9 +168,9 @@ impl Map {
             self.suppress_navigation(inputs, bindings);
         }
         let held = |action| {
-            let active = bindings
-                .buttons(action)
-                .any(|key| inputs.held(key) && !self.suppressed.contains(&key));
+            let active = bindings.buttons(action).any(|key| {
+                (inputs.held(key) || taps.contains(&key)) && !self.suppressed.contains(&key)
+            });
             f32::from(u8::from(active))
         };
         let stick = if self.suppress_pan_stick {
@@ -193,10 +210,11 @@ impl Map {
             }
             self.keyboard = keyboard;
             self.target_zoom = (self.target_zoom * (-rate * 2. * dt).exp()).clamp(0.05, MAX_ZOOM);
-            self.target_center = bounded(self.target_center + pan * (320. * self.zoom * dt));
+            self.target_center =
+                bounded(self.target_center + (pan * (320. * self.zoom * dt)).as_dvec2());
         } else if self.velocity != Vec2::ZERO {
             let decay = (-dt * 12.).exp();
-            self.center = bounded(self.center + self.velocity * ((1. - decay) / 12.));
+            self.center = bounded(self.center + (self.velocity * ((1. - decay) / 12.)).as_dvec2());
             self.target_center = self.center;
             self.velocity *= decay;
             if self.velocity.length() < self.zoom * MAP_UNITS / viewport.side {
@@ -204,14 +222,14 @@ impl Map {
             }
         }
         self.zoom = approach(
-            self.zoom,
-            self.target_zoom,
+            f64::from(self.zoom),
+            f64::from(self.target_zoom),
             1. - (-30. * dt).exp(),
             self.target_zoom * 0.0001,
-        );
+        ) as f32;
         let tolerance = self.zoom * MAP_UNITS / viewport.side * 0.1;
         let step = 1. - (-35. * dt).exp();
-        self.center = Vec2::new(
+        self.center = DVec2::new(
             approach(self.center.x, self.target_center.x, step, tolerance),
             approach(self.center.y, self.target_center.y, step, tolerance),
         );
@@ -221,6 +239,74 @@ impl Map {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quick_navigation_taps_interrupt_coast_and_recenter_even_with_batched_release() {
+        for key in [ButtonId::Key(100), ButtonId::Key(61)] {
+            for recenter in [true, false] {
+                let replay = |batched| {
+                    let mut map = Map::default();
+                    let mut f = InputFrame::default();
+                    let tick = |m: &mut Map, f: &mut InputFrame| {
+                        m.input(
+                            f,
+                            &Bindings::default(),
+                            Vec3::new(-1024., 0., -256.),
+                            [1280, 720],
+                            0.05,
+                        );
+                        f.begin();
+                    };
+                    if recenter {
+                        f.button(ButtonId::Key(32), true);
+                        tick(&mut map, &mut f);
+                    } else {
+                        map.velocity = Vec2::new(-500., 100.);
+                    }
+                    let before = map.center;
+                    f.button(key, true);
+                    if batched {
+                        f.button(key, false);
+                    }
+                    tick(&mut map, &mut f);
+                    if !batched {
+                        f.button(key, false);
+                    }
+                    tick(&mut map, &mut f);
+                    assert_eq!(map.velocity, Vec2::ZERO);
+                    assert_eq!(map.center.y, before.y);
+                    assert!(map.center.x > before.x || map.zoom < 4.);
+                    map.view()
+                };
+                assert_eq!(replay(true), replay(false));
+            }
+        }
+    }
+
+    #[test]
+    fn close_zoom_keeps_subpixel_anchor_far_from_origin() {
+        let extent = [3840, 2160];
+        let square = Viewport::new(extent).square(2.);
+        let pixel = Vec2::new(2520., 780.);
+        let point = pos2(pixel.x, pixel.y) / 2.;
+        for x in [-1_048_576., 1_048_576.] {
+            let mut map = Map {
+                zoom: 0.06,
+                ..Default::default()
+            };
+            map.open(Vec3::new(x, 0., -x));
+            let anchor = map.unproject(square, point);
+            let mut f = InputFrame::default();
+            for _ in 0..24 {
+                f.begin();
+                f.push(InputEvent::Pointer(pixel));
+                f.push(InputEvent::Scroll(Vec2::new(0., 0.025)));
+                map.input(&f, &Bindings::default(), Vec3::ZERO, extent, 1. / 144.);
+                assert!(map.project(square, anchor).distance(point) * 2. < 1.);
+            }
+            assert!(map.zoom < 0.052);
+        }
+    }
 
     #[test]
     fn release_only_flick_coasts_equally_despite_empty_polls() {
@@ -289,7 +375,7 @@ mod tests {
         for _ in 0..60 {
             tick(&mut map, &mut f);
         }
-        assert_eq!(map.center, Vec2::new(eye.x, eye.z));
+        assert_eq!(map.center, Vec2::new(eye.x, eye.z).as_dvec2());
         assert_eq!(map.zoom, zoom);
         map.open(Vec3::ZERO);
         f.button(center, false);
@@ -327,7 +413,7 @@ mod tests {
                 if wheel_last {
                     assert_eq!(map.target_center, map.center);
                 } else {
-                    assert_eq!(map.target_center, Vec2::new(eye.x, eye.z));
+                    assert_eq!(map.target_center, Vec2::new(eye.x, eye.z).as_dvec2());
                 }
             }
         }
