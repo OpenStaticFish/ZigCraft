@@ -24,6 +24,7 @@ pub struct Globals {
     pub cam_pos: [f32; 4],
     pub sun_dir: [f32; 4],
     pub sun_color: [f32; 4],
+    /// Linear fog RGB and horizontal terrain fade end in blocks.
     pub fog_color: [f32; 4],
     /// Camera near/far, standard planar projection enabled, reserved.
     pub water_projection: [f32; 4],
@@ -36,6 +37,12 @@ pub struct Globals {
     pub viewport_size: [f32; 4],
     pub lpv_params: [f32; 4],
     pub lpv_origin: [f32; 4],
+    /// Linear zenith RGB and clear-sky transmission for directional haze.
+    pub sky_color: [f32; 4],
+    /// XYZ: world-space correction per clip W. W: moon intensity, negative if sky is off.
+    pub sky_ray_offset: [f32; 4],
+    /// Sky background at the horizon, independent of local haze.
+    pub horizon_color: [f32; 4],
 }
 
 #[repr(C, align(16))]
@@ -59,6 +66,7 @@ pub struct SkyPush {
     pub right: [f32; 4],
     pub up: [f32; 4],
     pub sun_dir: [f32; 4],
+    /// Linear zenith RGB and clear-sky transmission.
     pub sky_color: [f32; 4],
     pub horizon_color: [f32; 4],
     /// Aspect, tan(vertical FOV / 2), sun intensity and moon intensity.
@@ -74,7 +82,10 @@ const _: () = {
     assert!(offset_of!(Vertex, uv) == 20);
     assert!(offset_of!(Vertex, packed_meta) == 24);
     assert!(offset_of!(Vertex, blocklight) == 28);
-    assert!(size_of::<Globals>() == 352);
+    assert!(size_of::<Globals>() == 400);
+    assert!(offset_of!(Globals, horizon_color) == 384);
+    assert!(offset_of!(Globals, sky_ray_offset) == 368);
+    assert!(offset_of!(Globals, sky_color) == 352);
     assert!(offset_of!(Globals, water_projection) == 192);
     assert!(offset_of!(Globals, params) == 208);
     assert!(offset_of!(Globals, viewport_size) == 304);

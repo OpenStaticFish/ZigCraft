@@ -892,6 +892,707 @@ fn ssao_tracks_world_normals_while_turning_the_camera() -> Result<()> {
 
 #[test]
 #[ignore = "requires Vulkan and validation layers"]
+fn sky_low_discs_cross_faded_ridges_but_not_near_terrain() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.sky = true;
+    f.settings.fog = true;
+    f.settings.water = true;
+    f.settings.reflections = false;
+    f.sky.fog_end = 4.;
+    f.sky.horizon_color = Vec3::splat(0.03);
+    f.sky.fog_color = f.sky.horizon_color;
+    f.sky.sky_color = Vec3::splat(0.02);
+    let slope = (f.camera.fov_y * 0.5).tan() / 9.;
+    let direction = Vec3::new(0., slope, -1.).normalize();
+    let mesh = r.upload_mesh(&quad())?;
+    // The disc center and the top of each quad both project to row 80.
+    let ridge = |distance: f32, layer| {
+        Draw::new(mesh, Vec3::new(0., slope * distance - 1., -distance), layer)
+    };
+    for moon in [false, true] {
+        f.draws.clear();
+        f.sky.sun_dir = if moon { -direction } else { direction };
+        f.sky.sun_intensity = if moon { 0. } else { 1. };
+        f.sky.moon_intensity = if moon { 1. } else { 0. };
+        let sky = capture(&mut r, &f)?;
+        assert!(pixel(&sky, 160, 81)[0] > pixel(&sky, 175, 81)[0] + 30);
+        for layer in [Layer::Opaque, Layer::Water] {
+            f.draws = vec![ridge(5., layer)];
+            let faded = capture(&mut r, &f)?;
+            for y in 76..85 {
+                let edge = pixel(&faded, 160, y);
+                let reference = pixel(&sky, 160, y);
+                for i in 0..3 {
+                    assert!(
+                        edge[i].abs_diff(reference[i]) <= 2,
+                        "moon={moon} {layer:?} y={y}: {edge:?} vs {reference:?}"
+                    );
+                }
+            }
+        }
+        f.draws = vec![ridge(2., Layer::Opaque)];
+        let near = capture(&mut r, &f)?;
+        assert_eq!(pixel(&near, 160, 78), pixel(&sky, 160, 78));
+        assert_ne!(pixel(&near, 160, 81), pixel(&sky, 160, 81));
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn sky_matches_elevated_terrain_and_water_at_the_stream_edge() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.sky = true;
+    f.settings.fog = true;
+    f.settings.water = true;
+    f.settings.reflections = false;
+    f.sky.fog_end = 4.;
+    f.sky.sun_dir = Vec3::new(0.35, 0.16, -1.).normalize();
+    f.sky.sky_color = Vec3::new(0.05, 0.08, 0.35);
+    f.sky.horizon_color = Vec3::new(0.8, 0.28, 0.09);
+    f.sky.fog_color = Vec3::new(0.02, 0.45, 0.7);
+    let mesh = r.upload_mesh(&quad())?;
+    for (height, volumetric) in [(340., false), (8., true)] {
+        f.camera.position.y = height;
+        f.settings.volumetric = false;
+        let base = capture(&mut r, &f)?;
+        f.settings.volumetric = volumetric;
+        f.settings.volumetric_density = 0.3;
+        let sky = capture(&mut r, &f)?;
+        if volumetric {
+            assert_ne!(pixel(&base, 160, 45), pixel(&sky, 160, 45));
+        }
+        for layer in [Layer::Opaque, Layer::Water] {
+            let mut ridge = Draw::new(mesh, Vec3::new(0., height + 1.5, -4.), layer);
+            f.draws = vec![ridge];
+            let faded = capture(&mut r, &f)?;
+            ridge.model = Mat4::from_translation(Vec3::new(0., height + 0.75, -2.));
+            f.draws[0] = ridge;
+            let visible = capture(&mut r, &f)?;
+            for y in [30, 45, 60] {
+                let reference = pixel(&sky, 160, y);
+                let edge = pixel(&faded, 160, y);
+                assert_ne!(pixel(&visible, 160, y), reference);
+                for i in 0..3 {
+                    assert!(
+                        edge[i].abs_diff(reference[i]) <= 2,
+                        "{layer:?} y={y}: {edge:?} vs {reference:?}"
+                    );
+                }
+            }
+            f.draws.clear();
+        }
+    }
+    // Exercise all four geometry jitters before and after history blending. Sample the
+    // steep low-sun scattering gradient just outside the solar disc.
+    f.settings.geometry_prepass = true;
+    f.settings.taa = true;
+    f.settings.resolution_scale = 0.5;
+    f.settings.volumetric = false;
+    f.sky.sun_dir = Vec3::new(0.15, 0.06, -1.).normalize();
+    f.sky.sun_intensity = 1.;
+    for blend in [0., f.settings.taa_blend_factor] {
+        f.settings.taa_blend_factor = blend;
+        f.draws.clear();
+        let mut sky = Vec::new();
+        for phase in 0..4 {
+            f.reset_history = phase == 0;
+            sky.push(capture(&mut r, &f)?);
+        }
+        for layer in [Layer::Opaque, Layer::Water] {
+            f.draws = vec![Draw::new(mesh, f.camera.position - Vec3::Z * 5., layer)];
+            for (phase, background) in sky.iter().enumerate() {
+                f.reset_history = phase == 0;
+                let faded = capture(&mut r, &f)?;
+                for y in 78..90 {
+                    let reference = pixel(background, 160, y);
+                    let edge = pixel(&faded, 160, y);
+                    for i in 0..3 {
+                        assert!(
+                            edge[i].abs_diff(reference[i]) <= 2,
+                            "{layer:?} blend={blend} phase={phase} y={y}: {edge:?} vs {reference:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn sky_stars_remain_visible_during_a_quarter_scale_pan() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.sky = true;
+    f.settings.resolution_scale = 0.25;
+    f.sky.sun_dir = Vec3::NEG_Y;
+    f.sky.sun_intensity = 0.;
+    f.sky.moon_intensity = 0.;
+    f.sky.sky_color = Vec3::ZERO;
+    f.sky.horizon_color = Vec3::ZERO;
+    let mut previous = None::<Capture>;
+    for i in 0..17 {
+        f.camera.forward = Vec3::new(i as f32 * 0.002, 0.65, -1.).normalize();
+        let view = capture(&mut r, &f)?;
+        let stars = view.rgba.iter().step_by(4);
+        assert!(stars.clone().filter(|&&v| v > 24).count() > 100);
+        if let Some(old) = &previous {
+            let largest_step = old
+                .rgba
+                .iter()
+                .step_by(4)
+                .zip(stars)
+                .map(|(&a, &b)| a.abs_diff(b))
+                .max()
+                .unwrap();
+            assert!(largest_step < 25, "star blink at frame {i}: {largest_step}");
+        }
+        previous = Some(view);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn sky_msaa_shoreline_tints_only_covered_cloud_samples() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    if r.capabilities().msaa_samples & 4 == 0 || !r.backend().supports_sample_shading() {
+        return Ok(());
+    }
+    f.settings.msaa_samples = 4;
+    f.settings.clouds = true;
+    f.settings.water = true;
+    f.settings.reflections = false;
+    let mut water = quad();
+    for v in &mut water {
+        v.normal = 0x7fff0000;
+    }
+    let mut cloud = quad();
+    for v in &mut cloud {
+        v.blocklight = 0xff00_0000;
+    }
+    f.draws.push(Draw::new(
+        r.upload_mesh(&cloud)?,
+        Vec3::NEG_Z * 5.,
+        Layer::Cloud,
+    ));
+    let dry = center(&mut r, &f)?;
+    f.draws.push(Draw::new(
+        r.upload_mesh(&water)?,
+        Vec3::NEG_Z * 3.,
+        Layer::Water,
+    ));
+    let wet = center(&mut r, &f)?;
+    // The right edge covers the leftmost 4x sample but misses pixel center.
+    let dx = 0.25 * 3. * (f.camera.fov_y * 0.5).tan() / 90.;
+    f.draws[1].model = Mat4::from_translation(Vec3::new(dx - 1., 0., -3.));
+    let shore = center(&mut r, &f)?;
+    assert!(
+        (0..3).any(|i| shore[i] > dry[i].min(wet[i]) && shore[i] < dry[i].max(wet[i])),
+        "expected partial water coverage: {dry:?} {shore:?} {wet:?}"
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn sky_no_sample_shading_uses_one_depth_at_a_sloping_water_crossing() -> Result<()> {
+    let mut r = Renderer::new(Vulkan::new(
+        None,
+        VulkanOptions {
+            disable_sample_shading: true,
+            force_legacy: true,
+            ..options()
+        },
+    )?);
+    assert!(!r.backend().supports_sample_shading());
+    if r.capabilities().msaa_samples & 4 == 0 {
+        return Ok(());
+    }
+    let mut f = Frame {
+        capture: true,
+        ..Default::default()
+    };
+    f.settings.shadows = false;
+    f.settings.clouds = true;
+    f.settings.water = true;
+    f.settings.reflections = false;
+    let mut water = quad();
+    for v in &mut water {
+        v.normal = 0x7fff0000;
+    }
+    let mut cloud = quad();
+    for v in &mut cloud {
+        v.blocklight = 0xff00_0000;
+        v.pos[2] = v.pos[0] * 0.5;
+    }
+    let pixel_width = 4. * (f.camera.fov_y * 0.5).tan() / 90.;
+    f.draws.push(Draw::new(
+        r.upload_mesh(&water)?,
+        Vec3::NEG_Z * 4.,
+        Layer::Water,
+    ));
+    f.draws.push(Draw::new(
+        r.upload_mesh(&cloud)?,
+        Vec3::NEG_Z * 4.,
+        Layer::Cloud,
+    ));
+    // Slide the intersection across pixel 160. The center changes sides
+    // while some of the 4x coverage samples remain on the opposite side.
+    let mut colors = Vec::new();
+    for offset in [0.25, 0.75] {
+        f.draws[1].model = Mat4::from_translation(Vec3::new(pixel_width * offset, 0., -4.));
+        f.settings.msaa_samples = 1;
+        let expected = capture(&mut r, &f)?;
+        f.settings.msaa_samples = 4;
+        let actual = capture(&mut r, &f)?;
+        assert_eq!(r.backend().effective_samples(), Some(1));
+        assert_eq!(changed_pixels(&expected, &actual), 0);
+        colors.push(pixel(&actual, 160, 90));
+    }
+    assert_ne!(colors[0], colors[1]);
+    // Only use masked instances for hardware with known sample locations.
+    if r.backend().dry_cloud_sample_mask() & 4 == 0 {
+        return Ok(());
+    }
+    // With water disabled the compatibility compositor must retain 4x.
+    // Place the right edge at x=160.25: one sample, but not the center.
+    f.settings.water = false;
+    f.settings.sky = false;
+    f.draws.clear();
+    let empty = pixel(&capture(&mut r, &f)?, 160, 90);
+    f.draws.push(Draw::new(
+        r.upload_mesh(&quad())?,
+        Vec3::new(-1. + pixel_width * 0.25, 0., -4.),
+        Layer::Cloud,
+    ));
+    let partial = pixel(&capture(&mut r, &f)?, 160, 90);
+    assert_eq!(r.backend().effective_samples(), Some(4));
+    f.settings.msaa_samples = 1;
+    assert_eq!(pixel(&capture(&mut r, &f)?, 160, 90), empty);
+    f.draws[0].model = Mat4::from_translation(Vec3::NEG_Z * 4.);
+    let full = pixel(&capture(&mut r, &f)?, 160, 90);
+    assert!(empty[0] < partial[0] && partial[0] < full[0]);
+
+    // Two opposite slopes intersect inside pixel 160. Compare to a cloud
+    // clipped geometrically at the crossing, in front of the same terrain.
+    f.settings.msaa_samples = 4;
+    f.settings.fog = false;
+    let mut terrain = quad();
+    for v in &mut terrain {
+        v.pos[2] = -0.25 * v.pos[0];
+    }
+    let terrain = r.upload_mesh(&terrain)?;
+    let slope = r.upload_mesh(&cloud)?;
+    let clipped = r.upload_mesh(&quad())?;
+    let mut crossings = Vec::new();
+    for offset in [0.25, 0.5, 0.75] {
+        let origin = Vec3::new(pixel_width * offset, 0., -4.);
+        f.draws = vec![
+            Draw::new(terrain, origin, Layer::Opaque),
+            Draw::new(slope, origin, Layer::Cloud),
+        ];
+        let actual = center(&mut r, &f)?;
+        f.draws[1] = Draw::new(
+            clipped,
+            Vec3::new(1. + origin.x * 0.75, 0., -3.),
+            Layer::Cloud,
+        );
+        let expected = center(&mut r, &f)?;
+        assert_eq!(actual, expected, "crossing at {offset}");
+        crossings.push(actual);
+    }
+    assert!(crossings.windows(2).all(|pair| pair[0] != pair[1]));
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn sky_disabling_clouds_reclaims_wet_images_without_resizing() -> Result<()> {
+    for force_legacy in [false, true] {
+        let mut r = Renderer::new(Vulkan::new(
+            None,
+            VulkanOptions {
+                force_legacy,
+                ..options()
+            },
+        )?);
+        let mut f = Frame {
+            capture: true,
+            ..Default::default()
+        };
+        f.settings.shadows = false;
+        f.settings.msaa_samples = 1;
+        f.settings.water = true;
+        f.settings.clouds = false;
+        let id = r.upload_mesh(&quad())?;
+        f.draws.push(Draw::new(id, Vec3::NEG_Z * 6., Layer::Water));
+        f.draws.push(Draw::new(id, Vec3::NEG_Z * 4., Layer::Cloud));
+        let base = r.render(&f)?;
+        f.settings.clouds = true;
+        // Submit without readback so disabling must handle in-flight attachments.
+        f.capture = false;
+        let wet = r.render(&f)?;
+        assert_eq!(wet.stats.texture_count, base.stats.texture_count + 3);
+        assert!(wet.stats.texture_bytes > base.stats.texture_bytes);
+        f.settings.clouds = false;
+        f.capture = true;
+        let disabled = r.render(&f)?;
+        assert_eq!(r.backend().effective_samples(), Some(1));
+        assert_eq!(disabled.stats.texture_bytes, base.stats.texture_bytes);
+        assert_eq!(disabled.stats.texture_count, base.stats.texture_count);
+        let water = base.capture.unwrap();
+        assert_eq!(changed_pixels(&water, &disabled.capture.unwrap()), 0);
+        f.settings.clouds = true;
+        assert_ne!(changed_pixels(&water, &capture(&mut r, &f)?), 0);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn sky_dry_clouds_allocate_only_one_accumulator() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.msaa_samples = 4;
+    f.settings.water = true;
+    f.settings.clouds = true;
+    let id = r.upload_mesh(&quad())?;
+    let base = r.render(&f)?.stats.texture_count;
+    f.draws.push(Draw::new(id, Vec3::NEG_Z * 5., Layer::Cloud));
+    let dry = r.render(&f)?;
+    assert_eq!(dry.stats.texture_count, base + 1);
+    f.draws.push(Draw::new(id, Vec3::NEG_Z * 4., Layer::Water));
+    r.render(&f)?;
+    f.draws.pop();
+    let restored = r.render(&f)?;
+    assert_eq!(
+        changed_pixels(&dry.capture.unwrap(), &restored.capture.unwrap()),
+        0
+    );
+    assert_eq!(r.backend().validation_errors(), 0);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn sky_cloud_budget_keeps_water_and_recovers_on_resize() -> Result<()> {
+    // 320x180 at 1x needs over 1 MiB for a split layer. At quarter
+    // scale all three images fit, including driver padding.
+    let mut r = Renderer::new(Vulkan::new(
+        None,
+        VulkanOptions {
+            cloud_budget: 900 * 1024,
+            ..options()
+        },
+    )?);
+    let mut f = Frame {
+        capture: true,
+        ..Default::default()
+    };
+    f.settings.shadows = false;
+    f.settings.reflections = false;
+    f.settings.water = true;
+    f.settings.clouds = true;
+    f.settings.msaa_samples = 1;
+    let id = r.upload_mesh(&quad())?;
+    f.draws.push(Draw::new(id, Vec3::NEG_Z * 6., Layer::Water));
+    let baseline = r.render(&f)?;
+    f.draws.push(Draw::new(id, Vec3::NEG_Z * 4., Layer::Cloud));
+    let failed = r.render(&f)?;
+    assert_eq!(failed.stats.texture_count, baseline.stats.texture_count);
+    let water = baseline.capture.unwrap();
+    assert_eq!(changed_pixels(&water, &failed.capture.unwrap()), 0);
+    assert_eq!(changed_pixels(&water, &capture(&mut r, &f)?), 0);
+    // Even a failed first (wet) request must permit a cheaper dry allocation.
+    f.draws.remove(0);
+    let dry = capture(&mut r, &f)?;
+    let cloud = f.draws.pop().unwrap();
+    assert_ne!(changed_pixels(&dry, &capture(&mut r, &f)?), 0);
+    f.draws.push(Draw::new(id, Vec3::NEG_Z * 6., Layer::Water));
+    f.draws.push(cloud);
+    f.settings.resolution_scale = 0.25;
+    let recovered = capture(&mut r, &f)?;
+    f.draws.pop();
+    assert_ne!(changed_pixels(&recovered, &capture(&mut r, &f)?), 0);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn sky_water_split_budget_keeps_existing_dry_clouds() -> Result<()> {
+    let mut r = Renderer::new(Vulkan::new(
+        None,
+        VulkanOptions {
+            cloud_budget: 900 * 1024,
+            ..options()
+        },
+    )?);
+    let mut f = Frame {
+        capture: true,
+        ..Default::default()
+    };
+    f.settings.shadows = false;
+    f.settings.reflections = false;
+    f.settings.water = true;
+    f.settings.clouds = true;
+    f.settings.msaa_samples = 1;
+    let id = r.upload_mesh(&quad())?;
+    let water = Draw::new(id, Vec3::NEG_Z * 6., Layer::Water);
+    let empty = capture(&mut r, &f)?;
+    f.draws.push(water);
+    let wet = capture(&mut r, &f)?;
+    assert_ne!(changed_pixels(&empty, &wet), 0);
+    f.draws[0] = Draw::new(id, Vec3::NEG_Z * 4., Layer::Cloud);
+    let dry = capture(&mut r, &f)?;
+    assert_ne!(changed_pixels(&empty, &dry), 0);
+    f.draws.push(water);
+    assert_eq!(changed_pixels(&wet, &capture(&mut r, &f)?), 0);
+    f.draws.pop();
+    assert_eq!(changed_pixels(&dry, &capture(&mut r, &f)?), 0);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn sky_faded_water_reunites_differently_lit_cloud_layers() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.clouds = true;
+    f.settings.water = true;
+    f.settings.fog = true;
+    f.settings.reflections = false;
+    f.sky.fog_end = 6.;
+    f.sky.fog_color = Vec3::splat(0.3);
+    let id = r.upload_mesh(&quad())?;
+    let mut thin = quad();
+    for v in &mut thin {
+        v.blocklight = 0xffff_ff64;
+    }
+    let mut front = Draw::new(r.upload_mesh(&thin)?, Vec3::NEG_Z * 3., Layer::Cloud);
+    front.tint = Vec3::new(107. / 255., 1. / 200., 0.1);
+    let mut rear = Draw::new(id, Vec3::NEG_Z * 9., Layer::Cloud);
+    rear.tint.z = 3.;
+    for samples in [1, 4] {
+        f.settings.msaa_samples = samples;
+        f.draws = vec![front, rear];
+        let dry = center(&mut r, &f)?;
+        let mut colors = Vec::new();
+        for distance in [3.25, 4.75, 5.95, 7.] {
+            f.draws
+                .push(Draw::new(id, Vec3::NEG_Z * distance, Layer::Water));
+            colors.push(center(&mut r, &f)?);
+            f.draws.pop();
+        }
+        assert!(
+            colors[0][0] < colors[1][0] && colors[1][0] < dry[0],
+            "{colors:?}"
+        );
+        assert!(colors[2][0].abs_diff(dry[0]) <= 1);
+        assert_eq!(colors[3], dry);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn sky_surface_fade_reveals_clouds_behind_terrain_and_water() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.clouds = true;
+    f.settings.sky = true;
+    f.settings.fog = true;
+    f.settings.water = true;
+    f.settings.reflections = false;
+    f.sky.fog_end = 5.;
+    f.sky.sun_intensity = 0.;
+    f.sky.horizon_color = Vec3::splat(0.18);
+    f.sky.fog_color = f.sky.horizon_color;
+    let mesh = r.upload_mesh(&quad())?;
+    let mut cloud = Draw::new(mesh, Vec3::NEG_Z * 8., Layer::Cloud);
+    cloud.tint.z = 5.;
+    for samples in [1, 4] {
+        f.settings.msaa_samples = samples;
+        f.draws = vec![cloud];
+        let background = center(&mut r, &f)?;
+        for layer in [Layer::Opaque, Layer::Water] {
+            let mut differences = Vec::new();
+            for distance in [2., 3.95, 6.] {
+                f.draws = vec![Draw::new(mesh, Vec3::NEG_Z * distance, layer)];
+                let clear = center(&mut r, &f)?;
+                f.draws.push(cloud);
+                let cloudy = center(&mut r, &f)?;
+                differences.push(clear[0].abs_diff(cloudy[0]));
+                if distance == 6. {
+                    assert_eq!(cloudy, background, "{layer:?} {samples}x");
+                }
+            }
+            if layer == Layer::Opaque {
+                assert_eq!(differences[0], 0);
+            }
+            assert!(
+                differences[0] < differences[1] && differences[1] < differences[2],
+                "{layer:?} {samples}x: {differences:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn sky_cloud_overlap_is_order_independent_and_splits_water_by_depth() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.clouds = true;
+    f.settings.water = true;
+    f.settings.reflections = false;
+    let mut cloud = quad();
+    for v in &mut cloud {
+        v.blocklight = 0xffff_ff64;
+    }
+    let mut near = Draw::new(r.upload_mesh(&cloud)?, Vec3::NEG_Z * 4., Layer::Cloud);
+    near.tint = Vec3::new(107. / 255., 1. / 200., 1.);
+    let mut far = near;
+    far.model = Mat4::from_translation(Vec3::NEG_Z * 6.);
+    far.tint.z = 0.15;
+    f.draws.extend([near, far]);
+    let forward = capture(&mut r, &f)?;
+    f.draws.reverse();
+    assert_eq!(changed_pixels(&forward, &capture(&mut r, &f)?), 0);
+    // A nearly invisible entrance must not replace the opaque cloud behind
+    // it with sky. Check both sides of the occupancy threshold.
+    f.draws[0].tint.x = 0.5;
+    f.draws[1].tint.x = 99.9 / 255.;
+    let rear = center(&mut r, &f)?;
+    f.draws[1].tint.x = 100.1 / 255.;
+    let entering = center(&mut r, &f)?;
+    for (a, b) in rear.into_iter().zip(entering) {
+        assert!(a.abs_diff(b) <= 1, "rear {rear:?}, entering {entering:?}");
+    }
+    f.draws[1] = near;
+    f.draws.remove(0);
+    let partial = center(&mut r, &f)?;
+    let mut water = quad();
+    for v in &mut water {
+        v.normal = 0x7fff0000;
+    }
+    f.draws.push(Draw::new(
+        r.upload_mesh(&water)?,
+        Vec3::NEG_Z * 6.,
+        Layer::Water,
+    ));
+    let through_cloud = center(&mut r, &f)?;
+    assert_ne!(through_cloud, partial);
+    f.draws[0].tint.x = 0.5;
+    let opaque = center(&mut r, &f)?;
+    f.settings.water = false;
+    assert_eq!(center(&mut r, &f)?, opaque);
+    f.settings.water = true;
+    f.draws[1].model = Mat4::from_translation(Vec3::NEG_Z * 3.);
+    let through_water = center(&mut r, &f)?;
+    assert_ne!(through_water, opaque);
+    f.settings.clouds = false;
+    assert_ne!(through_water, center(&mut r, &f)?);
+    f.settings.clouds = true;
+    f.draws[1].model = Mat4::from_translation(Vec3::NEG_Z * 5.);
+    f.draws.push(far);
+    for samples in [1, 4] {
+        f.settings.msaa_samples = samples;
+        f.draws[0] = near;
+        for layer in [Layer::Opaque, Layer::Entity] {
+            f.draws[1].layer = layer;
+            let both = center(&mut r, &f)?;
+            f.draws.pop();
+            assert_eq!(both, center(&mut r, &f)?, "hidden cloud behind {layer:?}");
+            f.draws[0].tint.x = 0.;
+            assert_ne!(both, center(&mut r, &f)?, "lost foreground cloud");
+            f.draws[0] = near;
+            f.draws.push(far);
+        }
+        f.draws[1].layer = Layer::Water;
+        f.draws[0].tint.x = 100. / 255.;
+        let start = center(&mut r, &f)?;
+        f.draws.pop();
+        assert_ne!(start, center(&mut r, &f)?, "lost rear cloud through water");
+        f.draws.push(far);
+        let mut previous = start;
+        for step in 1..=56 {
+            f.draws[0].tint.x = (100. + step as f32 * 0.25) / 255.;
+            let current = center(&mut r, &f)?;
+            for (a, b) in previous.into_iter().zip(current) {
+                assert!(
+                    a.abs_diff(b) <= 12,
+                    "water discontinuity at {step}: {previous:?} -> {current:?}"
+                );
+            }
+            previous = current;
+        }
+        assert_ne!(start, previous);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn sky_cloud_flight_keeps_the_far_boundary_visible_until_exit() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.clouds = true;
+    let clear = center(&mut r, &f)?;
+    let mut face = quad();
+    for v in &mut face {
+        v.blocklight = 0xffff_ff64;
+    }
+    let mut entry = Draw::new(r.upload_mesh(&face)?, Vec3::NEG_Z * 4., Layer::Cloud);
+    entry.tint = Vec3::new(0.6, 1. / 200., 1.);
+    for v in &mut face {
+        v.normal = 0x7fff_7fff;
+    }
+    let mut exit = Draw::new(r.upload_mesh(&face)?, Vec3::NEG_Z * 20., Layer::Cloud);
+    exit.tint = entry.tint;
+    f.draws.extend([entry, exit]);
+    let mut fly = |distance| {
+        f.camera.position = Vec3::NEG_Z * distance;
+        center(&mut r, &f)
+    };
+    let outside = fly(3.95)?;
+    let inside = fly(4.05)?;
+    assert_ne!(inside, clear);
+    assert_eq!(outside, inside);
+    assert_eq!(inside, fly(12.)?);
+    assert_eq!(fly(19.95)?, clear);
+    assert_eq!(fly(20.05)?, clear);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn sky_cloud_coverage_fades_on_a_cached_mesh_and_hides_the_field_edge() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.sky = true;
+    f.settings.clouds = true;
+    let sky = capture(&mut r, &f)?;
+    let mut cloud = quad();
+    for vertex in &mut cloud {
+        // Cell threshold 100/255, no neighbor.
+        vertex.blocklight = 0xffff_ff64;
+    }
+    let mut draw = Draw::new(r.upload_mesh(&cloud)?, Vec3::NEG_Z * 4., Layer::Cloud);
+    draw.tint = Vec3::new(0.38, 1. / 200., 1.);
+    f.draws.push(draw);
+    assert_eq!(changed_pixels(&sky, &capture(&mut r, &f)?), 0);
+    f.draws[0].tint.x = 107. / 255.;
+    let partial = capture(&mut r, &f)?;
+    f.draws[0].tint.x = 0.5;
+    let full = capture(&mut r, &f)?;
+    let red = |image: &Capture| pixel(image, 160, 90)[0];
+    let contrast = red(&sky).abs_diff(red(&full));
+    assert!(red(&sky).abs_diff(red(&partial)) < contrast);
+    assert!(red(&full).abs_diff(red(&partial)) < contrast);
+    f.draws[0].tint.y = 1. / 3.;
+    assert_eq!(changed_pixels(&sky, &capture(&mut r, &f)?), 0);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
 fn sky_and_cloud_layers_follow_light_and_texture_inputs() -> Result<()> {
     let (mut r, mut f) = fixture()?;
     f.settings.sky = true;

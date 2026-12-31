@@ -138,6 +138,7 @@ impl Host {
                     .mesh_budget()
                     .checked_mul(1024 * 1024)
                     .context("vertex budget overflow")?,
+                ..Default::default()
             },
         )?;
         let mut renderer = Renderer::new(backend);

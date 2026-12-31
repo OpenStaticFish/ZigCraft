@@ -14,10 +14,12 @@ layout(location = 9) out vec3 vTangent;
 layout(location = 10) out vec3 vBitangent;
 layout(location = 12) out vec4 vClipPosCurrent;
 layout(location = 13) out vec4 vClipPosPrev;
+layout(location = 14) out vec2 vHorizontal;
 
 void main() {
     mat4 model = terrainModel();
     vec4 worldPos = model * vec4(aPos, 1.0);
+    vHorizontal = worldPos.xz;
     gl_Position = terrainClip(global.view_proj, worldPos);
     vClipPosCurrent = gl_Position;
     vClipPosPrev = terrainClip(global.view_proj_prev, worldPos);

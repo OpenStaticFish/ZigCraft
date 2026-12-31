@@ -13,12 +13,17 @@ pub fn clouds(field: &CloudField) -> Vec<Vertex> {
             vertices.push(
                 Vertex::new(
                     quad.corners[i].to_array(),
-                    [quad.light; 3],
+                    // Draw tint supplies coverage and inverse fade distance.
+                    [1., 1., quad.light],
                     quad.normal.to_array(),
                     UV[i],
                     Vertex::CLOUD_TILE_ID,
                     1.,
-                    [0.; 3],
+                    [
+                        quad.threshold,
+                        quad.neighbor,
+                        if field.volumetric() { 1. } else { 0.5 },
+                    ],
                     1.,
                 )
                 .as_cloud(),

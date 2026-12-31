@@ -14,6 +14,10 @@ pub enum Program {
     Geometry,
     Reflection,
     Sky,
+    Cloud,
+    CloudDry,
+    CloudComposite,
+    WaterDepth,
     Terrain,
     Wireframe,
     Water,
@@ -47,8 +51,11 @@ impl Program {
         match self {
             Shadow => &[(1, TEX), (5, SSBO)],
             Sky => &[(0, UBO), (2, UBO), (3, TEX)],
+            CloudComposite => &[(0, TEX), (1, TEX), (2, TEX)],
             Geometry => &[(0, UBO), (1, TEX), (5, SSBO), (6, TEX)],
-            Outline => &[(0, UBO), (5, SSBO)],
+            Outline | WaterDepth => &[(0, UBO), (5, SSBO)],
+            CloudDry => &[(0, UBO), (2, TEX), (5, SSBO)],
+            Cloud => &[(0, UBO), (1, TEX), (2, TEX), (5, SSBO)],
             Terrain | Reflection | Hand | Wireframe => &[
                 (0, UBO),
                 (1, TEX),
@@ -114,15 +121,40 @@ impl Program {
         }
     }
 
-    fn code(self) -> (&'static [u8], &'static [u8]) {
+    fn code(self, gpu: &Gpu, samples: vk::SampleCountFlags) -> (&'static [u8], &'static [u8]) {
         use Program::*;
         match self {
+            Cloud if samples != vk::SampleCountFlags::TYPE_1 => {
+                debug_assert!(gpu.sample_shading);
+                (shader!("cloud.vert"), shader!("cloud_sample.frag"))
+            }
+            CloudDry if samples != vk::SampleCountFlags::TYPE_1 && gpu.sample_shading => {
+                (shader!("cloud.vert"), shader!("cloud_dry_sample.frag"))
+            }
+            CloudDry if samples != vk::SampleCountFlags::TYPE_1 => {
+                (shader!("cloud.vert"), shader!("cloud_dry_ms.frag"))
+            }
+            CloudDry => (shader!("cloud.vert"), shader!("cloud_dry.frag")),
+            Cloud => (shader!("cloud.vert"), shader!("cloud.frag")),
             Terrain | Wireframe | Hand | Reflection => {
                 (shader!("terrain.vert"), shader!("terrain.frag"))
             }
             Geometry => (shader!("g_pass.vert"), shader!("g_pass.frag")),
             Outline => (shader!("outline.vert"), shader!("outline.frag")),
             Sky => (shader!("sky.vert"), shader!("sky.frag")),
+            WaterDepth => (shader!("water_depth.vert"), shader!("water_depth.frag")),
+            CloudComposite if samples != vk::SampleCountFlags::TYPE_1 && gpu.sample_shading => (
+                shader!("post_process.vert"),
+                shader!("cloud_composite_sample.frag"),
+            ),
+            CloudComposite if samples != vk::SampleCountFlags::TYPE_1 => (
+                shader!("post_process.vert"),
+                shader!("cloud_composite_ms.frag"),
+            ),
+            CloudComposite => (
+                shader!("post_process.vert"),
+                shader!("cloud_composite.frag"),
+            ),
             Water => (shader!("water.vert"), shader!("water.frag")),
             Shadow => (shader!("shadow.vert"), shader!("shadow.frag")),
             ShadowPreview => (shader!("debug_shadow.vert"), shader!("debug_shadow.frag")),
@@ -152,8 +184,9 @@ impl Program {
     fn colors(self, gpu: &Gpu) -> &'static [Format] {
         use Program::*;
         match self {
-            Shadow => &[],
+            Shadow | WaterDepth => &[],
             Geometry => &[UNORM, VELOCITY],
+            Cloud => &[HDR, HDR],
             Ssao(_) | Blur => &[AO],
             Compose | Ui | Fxaa | ShadowPreview if output_format(gpu) == UNORM => &[UNORM],
             Compose | Ui | Fxaa | ShadowPreview => &[DISPLAY],
@@ -165,13 +198,34 @@ impl Program {
         use Program::*;
         matches!(
             self,
-            Shadow | Geometry | Reflection | Sky | Terrain | Wireframe | Water | Outline | Hand
+            Shadow
+                | Geometry
+                | Reflection
+                | Sky
+                | WaterDepth
+                | CloudComposite
+                | Terrain
+                | Wireframe
+                | Water
+                | Outline
+                | Hand
         )
     }
 
     fn samples(self, samples: vk::SampleCountFlags) -> vk::SampleCountFlags {
         use Program::*;
-        if matches!(self, Sky | Terrain | Wireframe | Water | Outline | Hand) {
+        if matches!(
+            self,
+            Sky | Cloud
+                | CloudDry
+                | CloudComposite
+                | Terrain
+                | Wireframe
+                | Water
+                | WaterDepth
+                | Outline
+                | Hand
+        ) {
             samples
         } else {
             vk::SampleCountFlags::TYPE_1
@@ -189,11 +243,18 @@ impl Program {
                 (24, F::R32G32_SFLOAT),
             ],
             Outline => &[(0, F::R32G32B32_SFLOAT), (12, F::R32_UINT)],
+            WaterDepth => &[(0, F::R32G32B32_SFLOAT)],
             Shadow | Geometry => &[
                 (0, F::R32G32B32_SFLOAT),
                 (16, F::R32_UINT),
                 (20, F::R16G16_SFLOAT),
                 (24, F::R32_UINT),
+            ],
+            Cloud | CloudDry => &[
+                (0, F::R32G32B32_SFLOAT),
+                (12, F::R32_UINT),
+                (16, F::R32_UINT),
+                (28, F::R32_UINT),
             ],
             Terrain | Hand | Reflection | Wireframe | Water => &[
                 (0, F::R32G32B32_SFLOAT),
@@ -286,7 +347,7 @@ impl Pipeline {
                 .create_pipeline_layout(&layout_info, None)
                 .context("create pipeline layout")?;
         }
-        let (first, second) = program.code();
+        let (first, second) = program.code(gpu, samples);
         let module = Module::create(&gpu.raw, first)?;
         let creation = if program.compute() {
             let info = vk::ComputePipelineCreateInfo::default()
@@ -313,7 +374,18 @@ impl Pipeline {
                 .legacy
                 .as_ref()
                 .map(|passes| {
-                    passes.pipeline(&gpu.raw, program.colors(gpu), program.depth(), samples)
+                    let resolve = samples != vk::SampleCountFlags::TYPE_1
+                        && !matches!(
+                            program,
+                            Program::Cloud | Program::CloudDry | Program::WaterDepth
+                        );
+                    passes.pipeline(
+                        &gpu.raw,
+                        program.colors(gpu),
+                        program.depth(),
+                        samples,
+                        resolve,
+                    )
                 })
                 .transpose()?;
             pipeline.graphics(samples, [module.stage(Shader::VERTEX), fs], pass)
@@ -383,16 +455,32 @@ impl Pipeline {
             .depth_bias_constant_factor(2.);
         let msaa = vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(samples);
         let depth = vk::PipelineDepthStencilStateCreateInfo::default()
-            .depth_test_enable(kind.depth() && kind != Sky)
-            .depth_write_enable(kind.depth() && !matches!(kind, Sky | Outline | Water))
+            .depth_test_enable(kind.depth() && !matches!(kind, Sky | CloudComposite))
+            .depth_write_enable(
+                kind.depth()
+                    && !matches!(
+                        kind,
+                        Sky | Outline | Water | Cloud | CloudDry | CloudComposite
+                    ),
+            )
             .depth_compare_op(vk::CompareOp::GREATER_OR_EQUAL);
         let attachment = vk::PipelineColorBlendAttachmentState::default()
             .color_write_mask(vk::ColorComponentFlags::RGBA)
-            .blend_enable(matches!(kind, Ui | Water))
+            .blend_enable(matches!(kind, Ui | Water | CloudComposite))
             .src_color_blend_factor(vk::BlendFactor::SRC_ALPHA)
             .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
             .src_alpha_blend_factor(vk::BlendFactor::ONE)
             .dst_alpha_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA);
+        let attachment = if matches!(kind, Cloud | CloudDry) {
+            // Identical additive state for both targets; no independentBlend requirement.
+            attachment
+                .blend_enable(true)
+                .src_color_blend_factor(vk::BlendFactor::ONE)
+                .dst_color_blend_factor(vk::BlendFactor::ONE)
+                .dst_alpha_blend_factor(vk::BlendFactor::ONE)
+        } else {
+            attachment
+        };
         let blend_attachments = vec![attachment; kind.colors(&self.gpu).len()];
         let blend =
             vk::PipelineColorBlendStateCreateInfo::default().attachments(&blend_attachments);
@@ -487,7 +575,7 @@ impl Pipelines {
             entry.insert(Pipeline::new(gpu, kind, kind.samples(samples))?);
             // Shader modules are temporary. Track the code retained by the
             // pipeline cache once, including across MSAA and quality variants.
-            let (first, fragment) = kind.code();
+            let (first, fragment) = kind.code(gpu, samples);
             self.shaders.insert(first);
             if !fragment.is_empty() {
                 self.shaders.insert(fragment);

@@ -3,9 +3,24 @@ use Binding::Buffer as B;
 use std::collections::HashMap;
 use zc_render_api::UiVertex;
 
+#[repr(C, align(16))]
+#[derive(Clone, Copy, Default, bytemuck::Pod, bytemuck::Zeroable)]
+struct CloudResolve {
+    index: u32,
+    fog_end: f32,
+    padding: [f32; 2],
+    inverse_view_projection: zc_render_api::Matrix,
+}
+
+const _: () = {
+    assert!(size_of::<CloudResolve>() == 80);
+    assert!(std::mem::offset_of!(CloudResolve, fog_end) == 4);
+    assert!(std::mem::offset_of!(CloudResolve, inverse_view_projection) == 16);
+};
+
 impl Recording<'_> {
     /// All four cascades address one instance array with separate push
-    /// constants. Opaque terrain, clouds and entities likewise share a
+    /// constants. Opaque terrain and entities likewise share a
     /// descriptor set. Reflection, water and hand retain their own bindings.
     fn bind_scene(&mut self, program: Program) -> Result<()> {
         let cached = match program {
@@ -68,7 +83,25 @@ impl Recording<'_> {
             Program::Shadow => set(&[diffuse, instances]),
             Program::Sky => set(&[globals, shadows, cmp]),
             Program::Geometry => set(&[globals, diffuse, instances, normal]),
-            Program::Outline => set(&[globals, instances]),
+            Program::Outline | Program::WaterDepth => set(&[globals, instances]),
+            Program::CloudDry => {
+                set(&[globals, self.sampled(&t.depth, Sampler::Nearest), instances])
+            }
+            Program::Cloud => set(&[
+                globals,
+                self.sampled(
+                    &t.clouds
+                        .as_ref()
+                        .unwrap()
+                        .water
+                        .as_ref()
+                        .unwrap()
+                        .water_depth,
+                    Sampler::Nearest,
+                ),
+                self.sampled(&t.depth, Sampler::Nearest),
+                instances,
+            ]),
             Program::Water => set(&[
                 globals,
                 diffuse,
@@ -165,6 +198,76 @@ impl Recording<'_> {
         Ok(())
     }
 
+    pub(super) fn cloud_layer(&mut self) -> Result<()> {
+        let t = self.resources.targets.clouds.as_ref().unwrap();
+        self.resources.targets.depth.sampled(self.cmd);
+        if self.commands.passes.contains(&Pass::Water) {
+            let water = t.water.as_ref().unwrap();
+            self.begin(&[], Some((&water.water_depth, None)), None, false)?;
+            self.draw(Program::WaterDepth, Layer::Water, None)?;
+            self.end();
+            water.water_depth.sampled(self.cmd);
+            self.begin(&[&t.front, &water.behind], None, None, false)?;
+            self.draw(Program::Cloud, Layer::Cloud, None)?;
+            self.end();
+            water.behind.sampled(self.cmd);
+        } else {
+            self.begin(&[&t.front], None, None, false)?;
+            self.draw(Program::CloudDry, Layer::Cloud, None)?;
+            self.end();
+        }
+        t.front.sampled(self.cmd);
+        Ok(())
+    }
+
+    pub(super) fn composite_clouds(&mut self, pass: Pass) -> Result<()> {
+        let t = self.resources.targets.clouds.as_ref().unwrap();
+        let layer = if pass == Pass::CloudBehindWater {
+            &t.water.as_ref().unwrap().behind
+        } else {
+            &t.front
+        };
+        let scene = &self.commands.scene;
+        let mut push = CloudResolve::default();
+        let split = t.water.as_ref().filter(|_| {
+            pass == Pass::Cloud
+                && self.commands.passes.contains(&Pass::Water)
+                && scene.params[2] > 0.5
+                && scene.fog_color[3] > 0.
+        });
+        let (rear, depth) = if let Some(water) = split {
+            push.fog_end = scene.fog_color[3];
+            push.inverse_view_projection = Mat4::from_cols_array_2d(&scene.view_proj)
+                .inverse()
+                .to_cols_array_2d();
+            (&water.behind, &water.water_depth)
+        } else {
+            (layer, layer)
+        };
+        let p = self.bind(
+            Program::CloudComposite,
+            &[
+                self.sampled(layer, Sampler::Nearest),
+                self.sampled(rear, Sampler::Nearest),
+                self.sampled(depth, Sampler::Nearest),
+            ],
+        )?;
+        let count = if self.gpu.sample_shading {
+            1
+        } else {
+            layer.samples.as_raw()
+        };
+        for sample in 0..count {
+            push.index = sample;
+            p.push(self.cmd, &push);
+            // SAFETY: Fullscreen vertex shader uses only gl_VertexIndex.
+            // Use gl_SampleID, or a draw per sample on devices without it.
+            unsafe { self.gpu.raw.cmd_draw(self.cmd, 3, 1, 0, 0) };
+        }
+        self.stats.draw_calls += count;
+        Ok(())
+    }
+
     pub(super) fn sky(&mut self) -> Result<()> {
         self.bind_scene(Program::Sky)?;
         let p = self.pipeline(Program::Sky);
@@ -212,6 +315,13 @@ impl Recording<'_> {
         };
         self.bind_scene(program)?;
         let p = self.pipeline(program);
+        // Without sample-rate shading, dry clouds use one masked instance
+        // per depth sample. Cloud models are direct draws, not SSBO indices.
+        let instances = if program == Program::CloudDry && !self.gpu.sample_shading {
+            self.resources.targets.key.samples.as_raw()
+        } else {
+            1
+        };
         let mut page = None;
         let batch = self
             .batches
@@ -247,7 +357,7 @@ impl Recording<'_> {
             };
             let mut push = [0f32; 20];
             push[..16].copy_from_slice(&model.to_cols_array());
-            push[16..].copy_from_slice(&color);
+            push[16..20].copy_from_slice(&color);
             p.push(self.cmd, &push);
             // SAFETY: Every slice is exclusively allocated inside this page,
             // retained to frame retirement and encoded with the checked ABI.
@@ -263,9 +373,9 @@ impl Recording<'_> {
                 }
                 self.gpu
                     .raw
-                    .cmd_draw(self.cmd, slice.count, 1, slice.first, 0);
+                    .cmd_draw(self.cmd, slice.count, instances, slice.first, 0);
             }
-            vertices += u64::from(slice.count);
+            vertices += u64::from(slice.count) * u64::from(instances);
             calls += 1;
         }
         self.stats.draw_calls += calls;

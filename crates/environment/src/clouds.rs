@@ -5,6 +5,8 @@ use glam::{DVec2, IVec2, Vec3};
 
 const CELL: f32 = 32.;
 const HALF: f32 = CELL / 2.;
+// Cloud metadata is UNORM8. Keep the CPU topology and shader fade in sync.
+const FADE: f32 = 14. / 255.;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CloudSettings {
@@ -31,6 +33,8 @@ pub struct Quad {
     pub corners: [Vec3; 4],
     pub normal: Vec3,
     pub light: f32,
+    pub threshold: f32,
+    pub neighbor: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -49,7 +53,6 @@ pub struct CloudField {
     // Occupancy is constant while coverage lies in (lower, upper].
     lower: f32,
     upper: f32,
-    grid: Vec<bool>,
     quads: Vec<Quad>,
     origin: Vec3,
 }
@@ -60,6 +63,13 @@ impl CloudField {
     }
     pub fn origin(&self) -> Vec3 {
         self.origin
+    }
+    /// The camera can move one full cell past the origin before recentering.
+    pub fn fade_end(&self) -> f32 {
+        self.key.map_or(0., |key| (key.radius as f32 - 1.5) * CELL)
+    }
+    pub fn volumetric(&self) -> bool {
+        self.key.is_some_and(|key| key.thickness > 0.)
     }
     /// Returns true when a mesh upload is needed. Fractional offsets are
     /// carried separately so even very slow winds move the mesh smoothly.
@@ -106,24 +116,27 @@ impl CloudField {
         self.key = Some(key);
         self.lower = f32::NEG_INFINITY;
         self.upper = f32::INFINITY;
-        self.grid.resize(self.density.len(), false);
-        for (&threshold, cell) in self.density.iter().zip(&mut self.grid) {
-            *cell = threshold < coverage;
-            if *cell {
-                self.lower = self.lower.max(threshold);
-            } else {
-                self.upper = self.upper.min(threshold);
+        for &threshold in &self.density {
+            for boundary in [threshold, threshold + FADE] {
+                if boundary < coverage {
+                    self.lower = self.lower.max(boundary);
+                } else {
+                    self.upper = self.upper.min(boundary);
+                }
             }
         }
         self.quads.clear();
-        let filled = |x: i32, z: i32| {
-            (-radius..radius).contains(&x)
-                && (-radius..radius).contains(&z)
-                && self.grid[((z + radius) * side + x + radius) as usize]
+        let sample = |x: i32, z: i32| {
+            if (-radius..radius).contains(&x) && (-radius..radius).contains(&z) {
+                self.density[((z + radius) * side + x + radius) as usize]
+            } else {
+                1.
+            }
         };
         for z in -radius..radius {
             for x in -radius..radius {
-                if !filled(x, z) {
+                let threshold = sample(x, z);
+                if threshold >= coverage {
                     continue;
                 }
                 let cx = x as f32 * CELL;
@@ -133,14 +146,16 @@ impl CloudField {
                 let c = Vec3::new(cx + HALF, 0., cz + HALF);
                 let d = Vec3::new(cx + HALF, 0., cz - HALF);
                 let up = Vec3::Y * thickness;
-                let mut face = |corners, normal, light| {
+                let mut face = |corners, normal, light, neighbor| {
                     self.quads.push(Quad {
                         corners,
                         normal,
                         light,
+                        threshold,
+                        neighbor,
                     })
                 };
-                face([a + up, b + up, c + up, d + up], Vec3::Y, 1.);
+                face([a + up, b + up, c + up, d + up], Vec3::Y, 1., 1.);
                 if thickness == 0. {
                     continue;
                 }
@@ -150,11 +165,14 @@ impl CloudField {
                     (0, 1, c, b, Vec3::Z, 0.82),
                     (-1, 0, b, a, Vec3::NEG_X, 0.72),
                 ] {
-                    if !filled(x + dx, z + dz) {
-                        face([p + up, q + up, q, p], normal, light);
+                    // The denser cell owns the shared wall until its neighbor
+                    // becomes opaque. Fading in a cell must not open a hole.
+                    let neighbor = sample(x + dx, z + dz);
+                    if threshold < neighbor && coverage <= neighbor + FADE {
+                        face([p + up, q + up, q, p], normal, light, neighbor);
                     }
                 }
-                face([b, a, d, c], Vec3::NEG_Y, 0.55);
+                face([b, a, d, c], Vec3::NEG_Y, 0.55, 1.);
             }
         }
         true
@@ -191,7 +209,8 @@ fn density(x: i32, z: i32, seed: u32) -> f32 {
     let value = noise(x, z, seed)
         + noise(x * 2., z * 2., seed.wrapping_add(1)) * 0.5
         + noise(x * 4., z * 4., seed.wrapping_add(2)) * 0.25;
-    value / 1.75 * 0.5 + 0.5
+    let start = value / 1.75 * 0.5 + 0.5 - FADE * 0.5;
+    (start * 255.).round().clamp(0., 240.) / 255.
 }
 
 #[cfg(test)]
@@ -269,6 +288,23 @@ mod tests {
         snapshot.weather.coverage = snapshot.weather.coverage.next_up();
         assert!(field.update(config, Vec3::ZERO, snapshot));
         assert!(!field.quads().is_empty());
+    }
+    #[test]
+    fn fading_neighbors_keep_one_shared_wall_and_reuse_the_mesh() {
+        let mut snapshot = Environment::new(1, Default::default()).snapshot();
+        let mut field = CloudField::default();
+        let settings = CloudSettings::default();
+        snapshot.weather.coverage = 0.42;
+        field.update(settings, Vec3::ZERO, snapshot);
+        assert!(field.quads().iter().any(|q| {
+            q.normal.y == 0.
+                && q.threshold < q.neighbor
+                && q.neighbor < snapshot.weather.coverage
+                && q.neighbor + FADE > snapshot.weather.coverage
+        }));
+        snapshot.weather.coverage += 0.0001;
+        assert!(!field.update(settings, Vec3::ZERO, snapshot));
+        assert!(field.fade_end() <= (settings.radius as f32 - 1.) * CELL - HALF);
     }
     #[test]
     fn drift_and_cell_crossings() {

@@ -278,10 +278,11 @@ impl<B: Backend> Renderer<B> {
             {
                 reflected.push(i);
             }
-            if needs_shadows && matches!(draw.layer, Layer::Opaque | Layer::Cloud | Layer::Entity) {
+            // Cascade depth has no transmittance. A fading cloud cell must
+            // not cast a solid shadow as soon as its mesh appears.
+            if needs_shadows && matches!(draw.layer, Layer::Opaque | Layer::Entity) {
                 for (j, f) in shadow_frusta.iter().enumerate() {
                     let in_volume = match (draw.layer, &reference_columns) {
-                        (Layer::Cloud, _) => true,
                         (Layer::Opaque, Some(columns)) => columns[j].overlaps(Bounds {
                             center: draw.model.w_axis.truncate(),
                             half: Vec3::ZERO,
@@ -324,7 +325,7 @@ impl<B: Backend> Renderer<B> {
                 right: view.right.extend(0.).to_array(),
                 up: view.up.extend(0.).to_array(),
                 sun_dir: sun.extend(0.).to_array(),
-                sky_color: sky.sky_color.extend(1.).to_array(),
+                sky_color: sky.sky_color.extend(1. - sky.overcast).to_array(),
                 horizon_color: sky.horizon_color.extend(1.).to_array(),
                 params: [
                     view.aspect,
@@ -392,7 +393,7 @@ fn globals(
         cam_pos: origin.extend(1.).to_array(),
         sun_dir: sun.extend(0.).to_array(),
         sun_color: sky.sun_color.extend(1.).to_array(),
-        fog_color: sky.fog_color.extend(1.).to_array(),
+        fog_color: sky.fog_color.extend(sky.fog_end).to_array(),
         water_projection: [
             frame.camera.near,
             frame.camera.far,
@@ -439,5 +440,13 @@ fn globals(
         ],
         lpv_params: [flag(s.lpv), s.lpv_intensity, cell, grid],
         lpv_origin: lpv_origin.extend(0.).to_array(),
+        horizon_color: sky.horizon_color.extend(1.).to_array(),
+        sky_color: sky.sky_color.extend(1. - sky.overcast).to_array(),
+        // Projection column Z holds the negated NDC jitter. Undo it in
+        // camera space and rotate back to the unjittered world ray.
+        sky_ray_offset: (-view.right * (view.projection.z_axis.x / view.projection.x_axis.x)
+            - view.up * (view.projection.z_axis.y / view.projection.y_axis.y))
+            .extend(if s.sky { sky.moon_intensity } else { -1. })
+            .to_array(),
     }
 }

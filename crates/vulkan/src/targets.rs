@@ -9,6 +9,7 @@ pub struct Key {
     pub output: [u32; 2],
     pub size: [u32; 2],
     pub samples: Samples,
+    pub clouds: bool,
     pub shadows: u32,
     pub grid: u32,
     pub ssao: bool,
@@ -17,6 +18,25 @@ pub struct Key {
     pub reflections: bool,
     pub fxaa: bool,
     pub bloom: bool,
+}
+
+fn scene_samples(requested: u8, scene: u8, clouds: Option<u8>) -> Samples {
+    let mask = clouds.unwrap_or(scene);
+    let count = [64, 32, 16, 8, 4, 2, 1]
+        .into_iter()
+        .find(|&n| n <= requested && mask & n != 0)
+        .unwrap_or(1);
+    Samples::from_raw(count.into())
+}
+
+#[test]
+fn sampled_attachment_limits_only_apply_with_clouds() {
+    let scene = 1 | 4 | 8 | 64;
+    let clouds = 1 | 4;
+    assert_eq!(scene_samples(8, scene, None), Samples::TYPE_8);
+    assert_eq!(scene_samples(64, scene, None), Samples::TYPE_64);
+    assert_eq!(scene_samples(8, scene, Some(clouds)), Samples::TYPE_4);
+    assert_eq!(scene_samples(2, scene, Some(clouds)), Samples::TYPE_1);
 }
 
 impl Key {
@@ -30,10 +50,14 @@ impl Key {
         if ![1, 2, 4, 8, 16, 32, 64].contains(&s.msaa_samples) {
             return Err(RenderError::Invalid("invalid MSAA count"));
         }
-        let sample_count = [64, 32, 16, 8, 4, 2, 1]
-            .into_iter()
-            .find(|&n| n <= s.msaa_samples && gpu.caps.msaa_samples & n != 0)
-            .unwrap_or(1);
+        // A sample mask alone cannot evaluate gl_FragCoord.z at the
+        // selected water sample. Keep both layers on the same single
+        // sample on limited devices. Use settings, not transient visibility.
+        let requested = if !gpu.sample_shading && s.clouds && s.water {
+            1
+        } else {
+            s.msaa_samples
+        };
         let shadows = if cmd.passes.contains(&Pass::Shadow(0)) {
             s.shadow_resolution
         } else {
@@ -54,7 +78,12 @@ impl Key {
         Ok(Key {
             output,
             size: cmd.render_extent,
-            samples: Samples::from_raw(sample_count as u32),
+            samples: scene_samples(
+                requested,
+                gpu.caps.msaa_samples,
+                s.clouds.then_some(gpu.cloud_samples),
+            ),
+            clouds: s.clouds,
             shadows,
             grid: if s.lpv { s.lpv_grid_size } else { 1 },
             ssao: s.ssao_active(),
@@ -162,6 +191,11 @@ pub struct Targets {
     pub normals: Image,
     pub velocity: Image,
     pub geometry_depth: Image,
+    // Lazy and retained with this extent's framebuffer cache. Visibility
+    // changes must not replace the scene targets or reset temporal history.
+    pub clouds: Option<CloudTargets>,
+    // Cache failures independently for front-only and water-split requests.
+    pub cloud_allocation_failed: [bool; 2],
     pub ao: Image,
     pub blur: Image,
     pub taa: [Image; 2],
@@ -171,7 +205,51 @@ pub struct Targets {
     pub history: Option<usize>,
 }
 
+pub struct CloudTargets {
+    pub front: Image,
+    pub water: Option<CloudWater>,
+}
+
+pub struct CloudWater {
+    pub behind: Image,
+    pub water_depth: Image,
+}
+
 impl Targets {
+    pub fn ensure_clouds(&mut self, gpu: &Gpu, water: bool, budget: u64) -> Result<()> {
+        let layer = |format, limit| {
+            Image::new_with_limit(
+                gpu,
+                ImageInfo {
+                    samples: self.key.samples,
+                    ..ImageInfo::target(self.key.size, format)
+                },
+                limit,
+            )
+        };
+        let split = |front: &Image| {
+            let remaining = budget.saturating_sub(front.allocation_bytes());
+            let behind = layer(HDR, remaining)?;
+            let water_depth = layer(DEPTH, remaining - behind.allocation_bytes())?;
+            Ok::<_, RenderError>(CloudWater {
+                behind,
+                water_depth,
+            })
+        };
+        // Publish the set only after all requested images exist. Failed
+        // additions drop their private images without disturbing in-flight views.
+        if self.clouds.is_none() {
+            let front = layer(HDR, budget)?;
+            let water = water.then(|| split(&front)).transpose()?;
+            self.clouds = Some(CloudTargets { front, water });
+        } else if let Some(clouds) = &mut self.clouds
+            && water
+            && clouds.water.is_none()
+        {
+            clouds.water = Some(split(&clouds.front)?);
+        }
+        Ok(())
+    }
     pub fn new(gpu: &Gpu, key: Key, previous: Option<&Self>) -> Result<Self> {
         let size = key.size;
         let single = |enabled: bool| if enabled { size } else { [1, 1] };
@@ -221,7 +299,11 @@ impl Targets {
                 gpu,
                 ImageInfo {
                     samples: key.samples,
-                    ..ImageInfo::disposable(size, DEPTH)
+                    ..if key.clouds {
+                        ImageInfo::target(size, DEPTH)
+                    } else {
+                        ImageInfo::disposable(size, DEPTH)
+                    }
                 },
             )?,
             msaa,
@@ -229,6 +311,8 @@ impl Targets {
             normals: geometry_output(UNORM, key.ssao)?,
             velocity: geometry_output(VELOCITY, key.taa)?,
             geometry_depth: target(geometry, DEPTH)?,
+            clouds: None,
+            cloud_allocation_failed: [false; 2],
             ao: target(single(key.ssao), AO)?,
             blur: target(single(key.ssao), AO)?,
             taa: [target(single(key.taa), HDR)?, target(single(key.taa), HDR)?],

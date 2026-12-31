@@ -30,6 +30,12 @@ pub struct VulkanOptions {
     pub skip_present: bool,
     pub vsync: bool,
     pub validation: bool,
+    /// Exercise the compatibility path on devices with optional sample shading.
+    pub disable_sample_shading: bool,
+    /// Exercise Vulkan render passes even when dynamic rendering is available.
+    pub force_legacy: bool,
+    /// Maximum image allocation bytes for clouds in one target generation.
+    pub cloud_budget: u64,
     pub mesh_budget: u64,
 }
 impl Default for VulkanOptions {
@@ -40,6 +46,9 @@ impl Default for VulkanOptions {
             skip_present: false,
             vsync: true,
             validation: false,
+            disable_sample_shading: false,
+            force_legacy: false,
+            cloud_budget: u64::MAX,
             mesh_budget: 512 << 20,
         }
     }
@@ -48,7 +57,8 @@ impl Default for VulkanOptions {
 use sdl3::video::Window;
 use std::collections::VecDeque;
 use zc_render_api::{
-    Backend, Capabilities, Commands, FrameOutput, MeshId, TextureId, TextureUpdate, Timings, Vertex,
+    Backend, Capabilities, Commands, FrameOutput, MeshId, Pass, TextureId, TextureUpdate, Timings,
+    Vertex,
 };
 
 pub struct Vulkan {
@@ -81,7 +91,13 @@ impl Vulkan {
             Some(window.ok_or(RenderError::Invalid("missing presentation window"))?)
         };
         let profile = profile::Profile::from_env();
-        let gpu = Device::new(window, options.validation, profile.is_some())?;
+        let gpu = Device::new(
+            window,
+            options.validation,
+            profile.is_some(),
+            !options.disable_sample_shading,
+            options.force_legacy,
+        )?;
         let chain = if options.skip_present {
             None
         } else {
@@ -108,6 +124,15 @@ impl Vulkan {
         })
     }
 
+    pub fn supports_sample_shading(&self) -> bool {
+        self.gpu.sample_shading
+    }
+    pub fn dry_cloud_sample_mask(&self) -> u8 {
+        self.gpu.cloud_samples
+    }
+    pub fn effective_samples(&self) -> Option<u32> {
+        self.targets.as_ref().map(|t| t.key.samples.as_raw())
+    }
     pub fn validation_errors(&self) -> u32 {
         self.gpu.validation_errors()
     }
@@ -235,6 +260,34 @@ impl Vulkan {
         Ok(())
     }
 
+    fn prepare_clouds(&mut self, water: bool, other: usize) -> Result<f64> {
+        if self.targets.as_ref().unwrap().cloud_allocation_failed[usize::from(water)] {
+            return Ok(0.);
+        }
+        let allocate = |backend: &mut Self| {
+            backend.targets.as_mut().unwrap().ensure_clouds(
+                &backend.gpu,
+                water,
+                backend.options.cloud_budget,
+            )
+        };
+        let mut wait = 0.;
+        let mut result = allocate(self);
+        if matches!(result, Err(RenderError::OutOfMemory)) && self.retired_targets[other].is_some()
+        {
+            wait = self.retire(other)?;
+            result = allocate(self);
+        }
+        match result {
+            Err(error @ (RenderError::OutOfMemory | RenderError::Unsupported(_))) => {
+                tracing::warn!(%error, water, "omitting clouds for this configuration until scene targets change");
+                self.targets.as_mut().unwrap().cloud_allocation_failed[usize::from(water)] = true;
+            }
+            result => result?,
+        }
+        Ok(wait)
+    }
+
     fn render(&mut self, commands: &Commands<'_>) -> Result<FrameOutput> {
         let start = std::time::Instant::now();
         let elapsed = || start.elapsed().as_secs_f64() * 1000.;
@@ -264,7 +317,16 @@ impl Vulkan {
                 fence_wait_ms += self.retire(other)?;
                 self.targets = None;
             }
-            let next = Targets::new(&self.gpu, key, self.targets.as_deref())?;
+            let next = match Targets::new(&self.gpu, key, self.targets.as_deref()) {
+                Err(RenderError::OutOfMemory) if scale_only => {
+                    // The old cloud images may leave too little room for even
+                    // the new scene. Reclaim the old generation before retry.
+                    fence_wait_ms += self.retire(other)?;
+                    self.targets = None;
+                    Targets::new(&self.gpu, key, None)?
+                }
+                result => result?,
+            };
             if !scale_only {
                 tracing::info!(
                     display = ?key.output,
@@ -301,9 +363,37 @@ impl Vulkan {
         }
         self.samplers
             .ensure(Sampler::Anisotropic(settings.anisotropic_filtering))?;
+        let clouds = commands.passes.contains(&Pass::CloudLayer);
+        let water = commands.passes.contains(&Pass::Water);
+        if clouds {
+            fence_wait_ms += self.prepare_clouds(water, 1 - index)?;
+        }
+        let t = self.targets.as_mut().unwrap();
+        // Only change the backend's execution plan, after validating the
+        // caller's full schedule. Keep water, UI, readback and preferences.
+        let fallback;
+        let mut passes = [Pass::Opaque; 24];
+        let commands = if clouds && t.cloud_allocation_failed[usize::from(water)] {
+            let mut len = 0;
+            for &pass in commands.passes {
+                if !matches!(
+                    pass,
+                    Pass::CloudLayer | Pass::CloudBehindWater | Pass::Cloud
+                ) {
+                    passes[len] = pass;
+                    len += 1;
+                }
+            }
+            fallback = Commands {
+                passes: &passes[..len],
+                ..commands.clone()
+            };
+            &fallback
+        } else {
+            commands
+        };
         record::prepare(&self.gpu, &mut self.pipelines, commands, key)?;
         self.meshes.compact_uploads();
-        let t = self.targets.as_mut().unwrap();
         let slot = &mut self.slots[index];
         slot.begin()?;
         let recording = elapsed();

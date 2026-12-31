@@ -10,6 +10,7 @@ pub enum Resource {
     Geometry,
     Occlusion,
     Reflection,
+    CloudLayer,
     Scene,
     History,
     Temporal,
@@ -33,10 +34,10 @@ pub fn requirements(pass: Pass) -> Requirements {
         Pass::Ssao => (&[Geometry], &[Occlusion]),
         Pass::Reflection => (&[Radiance, Shadows, Occlusion], &[Reflection]),
         Pass::Sky => (&[Shadows], &[Scene]),
-        Pass::Cloud | Pass::Opaque | Pass::Entity => {
-            (&[Indirect, Shadows, Radiance, Occlusion], &[Scene])
-        }
-        Pass::Water => (&[Geometry, Reflection, Scene], &[Scene]),
+        Pass::CloudLayer => (&[Scene], &[CloudLayer]),
+        Pass::Cloud | Pass::CloudBehindWater => (&[Scene, CloudLayer], &[Scene]),
+        Pass::Opaque | Pass::Entity => (&[Indirect, Shadows, Radiance, Occlusion], &[Scene]),
+        Pass::Water => (&[Geometry, Reflection, Scene, Shadows], &[Scene]),
         Pass::Outline | Pass::Hand => (&[Scene], &[Scene]),
         Pass::Taa => (&[Scene, Geometry, History], &[Temporal]),
         Pass::Bloom => (&[Scene, Temporal], &[Bloom]),
@@ -92,6 +93,7 @@ pub fn schedule(frame: &Frame, visible: &[usize]) -> impl Iterator<Item = Pass> 
     }
     let has = |layer: Layer| layers[layer as usize];
     let water = s.water && has(Layer::Water);
+    let clouds = s.clouds && has(Layer::Cloud);
     let shadows = s.needs_shadow_maps();
     let geometry = s.ssao_active() || s.taa_active() || (water && s.water_uses_depth());
     let ui = s.shadow_map_preview.is_some() || !frame.ui.batches.is_empty();
@@ -106,11 +108,13 @@ pub fn schedule(frame: &Frame, visible: &[usize]) -> impl Iterator<Item = Pass> 
         s.ssao_active().then_some(Pass::Ssao),
         (water && s.reflections).then_some(Pass::Reflection),
         s.sky.then_some(Pass::Sky),
-        has(Layer::Cloud).then_some(Pass::Cloud),
         // Also establishes a clear for a frame with only UI.
         Some(Pass::Opaque),
-        water.then_some(Pass::Water),
         has(Layer::Entity).then_some(Pass::Entity),
+        clouds.then_some(Pass::CloudLayer),
+        (water && clouds).then_some(Pass::CloudBehindWater),
+        water.then_some(Pass::Water),
+        clouds.then_some(Pass::Cloud),
         has(Layer::Outline).then_some(Pass::Outline),
         has(Layer::Hand).then_some(Pass::Hand),
         s.taa_active().then_some(Pass::Taa),
@@ -136,8 +140,28 @@ mod tests {
     use glam::Vec3;
 
     #[test]
+    fn disabled_clouds_cannot_be_scheduled_by_visible_indices() {
+        let mut frame = Frame::default();
+        frame.settings.water = true;
+        frame.settings.clouds = false;
+        frame.settings.msaa_samples = 4;
+        for layer in [Layer::Water, Layer::Cloud] {
+            frame.draws.push(Draw::new(MeshId(1), Vec3::NEG_Z, layer));
+        }
+        let water_only = build(&frame, &[0]);
+        assert!(water_only.contains(&Pass::Water));
+        assert_eq!(build(&frame, &[0, 1]), water_only);
+        frame.settings.clouds = true;
+        assert!(build(&frame, &[0, 1]).contains(&Pass::CloudBehindWater));
+    }
+
+    #[test]
     fn optional_fallbacks_do_not_hide_out_of_order_producers() {
         assert!(validate(&[Pass::Opaque, Pass::Compose]).is_ok());
+        for composite in [Pass::Cloud, Pass::CloudBehindWater] {
+            assert!(validate(&[Pass::Opaque, composite]).is_err());
+            assert!(validate(&[Pass::Opaque, Pass::CloudLayer, composite]).is_ok());
+        }
         for passes in [
             [Pass::Ssao, Pass::Geometry],
             [Pass::Opaque, Pass::Culling],
