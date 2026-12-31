@@ -5,6 +5,9 @@ use glam::{Vec2, Vec3};
 use sdl3::audio::{AudioDevice, AudioFormat, AudioSpec, AudioStreamOwner};
 use std::sync::Arc;
 
+mod effects;
+pub use effects::{Ambience, Cue, Material};
+
 const SAMPLE_RATE: u32 = 48_000;
 const MAX_VOICES: usize = 64;
 const QUEUE_FRAMES: usize = 2400;
@@ -73,24 +76,6 @@ impl Sound {
             .collect();
         Self { frames, rate: RATE }
     }
-
-    /// A short filtered noise impulse, independent of texture or sound packs.
-    pub fn impact() -> Self {
-        let mut seed: u32 = 3;
-        let mut previous = 0.;
-        let frames = (0..4800)
-            .map(|i| {
-                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-                let noise = (seed as i32) as f32 / i32::MAX as f32;
-                previous = previous * 0.8 + noise * 0.2;
-                Vec2::splat(previous * (1. - i as f32 / 4800.).powi(4))
-            })
-            .collect();
-        Self {
-            frames,
-            rate: SAMPLE_RATE,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -124,6 +109,7 @@ struct Voice {
     id: VoiceId,
     sound: Sound,
     params: Play,
+    level: f32,
     cursor: f64,
 }
 
@@ -159,7 +145,10 @@ impl Mixer {
             self.right = right;
         }
     }
-    pub fn play(&mut self, sound: &Sound, mut params: Play) -> Option<VoiceId> {
+    pub fn play(&mut self, sound: &Sound, params: Play) -> Option<VoiceId> {
+        self.start(sound, params, false)
+    }
+    fn start(&mut self, sound: &Sound, mut params: Play, fade_in: bool) -> Option<VoiceId> {
         if self.voices.len() >= MAX_VOICES
             || !params.volume.is_finite()
             || !params.pitch.is_finite()
@@ -177,12 +166,33 @@ impl Mixer {
             id,
             sound: sound.clone(),
             params,
+            level: if fade_in { 0. } else { params.volume },
             cursor: 0.,
         });
         Some(id)
     }
     pub fn stop(&mut self, id: VoiceId) {
         self.voices.retain(|v| v.id != id);
+    }
+    fn layer(&mut self, id: &mut Option<VoiceId>, bed: &Sound, target: f32) {
+        if !target.is_finite() {
+            return;
+        }
+        let volume = target.clamp(0., 1.);
+        if let Some(voice) = self.voices.iter_mut().find(|v| Some(v.id) == *id) {
+            voice.params.volume = volume;
+        } else {
+            *id = self.start(
+                bed,
+                Play {
+                    looping: true,
+                    category: Category::Ambient,
+                    volume,
+                    ..Default::default()
+                },
+                true,
+            );
+        }
     }
     pub fn stop_all(&mut self) {
         self.voices.clear();
@@ -195,7 +205,7 @@ impl Mixer {
         output.fill(0.);
         for voice in &mut self.voices {
             let p = voice.params;
-            let mut gain = Vec2::splat(self.volume[0] * p.volume);
+            let mut gain = Vec2::splat(self.volume[0]);
             if p.category != Category::Master {
                 gain *= self.volume[p.category as usize];
             }
@@ -224,7 +234,11 @@ impl Mixer {
                 } else {
                     i
                 };
-                let frame = input[i].lerp(input[next], voice.cursor.fract() as f32) * gain;
+                // Slew changing layer levels in sample time, independent of display FPS.
+                const SLEW: f32 = 0.6 / SAMPLE_RATE as f32;
+                voice.level += (p.volume - voice.level).clamp(-SLEW, SLEW);
+                let frame =
+                    input[i].lerp(input[next], voice.cursor.fract() as f32) * gain * voice.level;
                 stereo[0] += frame.x;
                 stereo[1] += frame.y;
                 voice.cursor += step;
@@ -244,13 +258,14 @@ struct Output {
     stream: AudioStreamOwner,
     device: AudioDevice,
     driver: &'static str,
+    effects: effects::Bank,
+    layers: [Option<VoiceId>; 3],
 }
 
 pub struct Audio {
     output: Option<Output>,
     pub mixer: Mixer,
     buffer: Box<[f32]>,
-    impact: Sound,
 }
 
 impl Audio {
@@ -270,27 +285,48 @@ impl Audio {
             output,
             mixer: Mixer::default(),
             buffer: vec![0.; QUEUE_FRAMES * 2].into_boxed_slice(),
-            impact: Sound::impact(),
         }
     }
     pub fn enabled(&self) -> bool {
         self.output.is_some()
     }
-    pub fn impact(&mut self, position: Vec3, pitch: f32) {
-        if self.enabled() {
-            tracing::debug!(?position, pitch, "block impact");
-            self.mixer.play(
-                &self.impact,
-                Play {
-                    position: Some(position),
-                    pitch,
-                    ..Default::default()
-                },
-            );
+    pub fn cue(&mut self, cue: Cue) {
+        if let Some(output) = &self.output {
+            output.effects.trigger(&mut self.mixer, cue);
+        }
+    }
+    pub fn ambience(&mut self, levels: Ambience) {
+        if let Some(output) = &mut self.output {
+            output
+                .effects
+                .blend(&mut self.mixer, &mut output.layers, levels);
+        }
+    }
+    pub fn set_volume(&mut self, category: Category, level: f32) {
+        let old = self.mixer.volume[category as usize];
+        self.mixer.set_volume(category, level);
+        if old > 0. && level <= 0. {
+            // Queued PCM already includes the old gain. Discard muted tails
+            // so even a rapid unmute cannot resurrect them.
+            self.mixer
+                .voices
+                .retain(|v| category != Category::Master && v.params.category != category);
+            if matches!(category, Category::Master | Category::Ambient)
+                && let Some(output) = &mut self.output
+            {
+                output.layers.fill(None);
+            }
+            self.clear_queue();
         }
     }
     pub fn stop_all(&mut self) {
         self.mixer.stop_all();
+        if let Some(output) = &mut self.output {
+            output.layers.fill(None);
+        }
+        self.clear_queue();
+    }
+    fn clear_queue(&mut self) {
         if let Some(output) = &self.output
             && let Err(error) = output.stream.clear()
         {
@@ -385,6 +421,8 @@ fn open(sdl: &sdl3::Sdl) -> Result<Output> {
         stream,
         device,
         driver,
+        effects: effects::Bank::new(),
+        layers: [None; 3],
     })
 }
 
@@ -393,33 +431,123 @@ mod tests {
     use super::*;
     #[test]
     fn nearby_edits_respect_levels_and_mute() {
-        let mut mixer = Mixer::default();
-        let sound = Sound::impact();
+        let bank = effects::Bank::new();
         let eye = Vec3::new(300., 80., -400.);
-        mixer.listen(eye, -Vec3::Z, Vec3::Y);
-        for pitch in [0.8, 1.3] {
-            let mut peak = |master, effects| {
+        let source = eye - Vec3::Z * 4.;
+        for cue in [
+            Cue::Break(Material::Stone, source),
+            Cue::Place(Material::Wood, source),
+        ] {
+            let peak = |master, effects| {
+                let mut mixer = Mixer::default();
+                mixer.listen(eye, -Vec3::Z, Vec3::Y);
                 mixer.set_volume(Category::Master, master);
                 mixer.set_volume(Category::Effects, effects);
-                mixer.play(
-                    &sound,
-                    Play {
-                        pitch,
-                        position: Some(eye - Vec3::Z * 4.),
-                        ..Default::default()
-                    },
-                );
-                let mut samples = [0.; 12800];
+                bank.trigger(&mut mixer, cue);
+                let mut samples = vec![0.; 32000];
                 mixer.mix(&mut samples);
                 assert_eq!(mixer.active(), 0);
                 samples.iter().map(|s| s.abs()).fold(0., f32::max)
             };
             let default = peak(0.8, 0.8);
+            eprintln!("{cue:?} peak {default:.4}");
             assert!(default > 0.1);
             assert_eq!(peak(0.4, 0.8), default / 2.);
             assert_eq!(peak(0.8, 0.), 0.);
             assert_eq!(peak(0., 0.8), 0.);
         }
+    }
+
+    #[test]
+    fn foley_varies_per_material_and_hit_while_ui_stays_centered() {
+        let bank = effects::Bank::new();
+        let render = |cue| {
+            let mut mixer = Mixer::default();
+            let mut samples = vec![0.; 60000];
+            bank.trigger(&mut mixer, cue);
+            assert_eq!(mixer.active(), 1);
+            mixer.mix(&mut samples);
+            assert_eq!(mixer.active(), 0);
+            assert!(samples.iter().any(|s| s.abs() > 0.05));
+            samples
+        };
+        let mut steps = Vec::new();
+        for m in [Material::Earth, Material::Stone, Material::Wood] {
+            let step = render(Cue::Step(m));
+            assert!(!steps.contains(&step));
+            assert_ne!(step, render(Cue::Land(m)));
+            steps.push(step);
+            let cue = Cue::Break(m, Vec3::X);
+            let first = render(cue);
+            assert!(first.iter().step_by(2).all(|s| *s == 0.));
+            assert_ne!(first, render(Cue::Place(m, Vec3::X)));
+            let mut mixer = Mixer::default();
+            bank.trigger(&mut mixer, cue);
+            mixer.stop_all();
+            bank.trigger(&mut mixer, cue);
+            let mut second = vec![0.; first.len()];
+            mixer.mix(&mut second);
+            assert_ne!(first, second);
+        }
+        assert_ne!(render(Cue::EnterWater), render(Cue::ExitWater));
+        let confirm = render(Cue::Confirm);
+        assert_ne!(confirm, render(Cue::Back));
+        assert!(
+            confirm
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .all(|s| s[0] == s[1] && s[0].abs() < 0.12)
+        );
+    }
+
+    #[test]
+    fn beds_slew_without_retriggering_or_crowding_out_effects() {
+        let bank = effects::Bank::new();
+        let mut mixer = Mixer::default();
+        let mut ids = [None; 3];
+        let dry = Ambience {
+            wind: 1.,
+            ..Default::default()
+        };
+        let wet = Ambience {
+            wind: 0.,
+            shore: 1.,
+            weather: 1.,
+        };
+        let mut samples = [0.; 4800];
+        bank.blend(&mut mixer, &mut ids, dry);
+        let original = ids;
+        for _ in 0..20 {
+            mixer.mix(&mut samples);
+            bank.blend(&mut mixer, &mut ids, dry);
+        }
+        let rms = |buf: &[f32]| (buf.iter().map(|v| v * v).sum::<f32>() / buf.len() as f32).sqrt();
+        let wind = rms(&samples);
+        assert!(wind > 0.001);
+        bank.blend(&mut mixer, &mut ids, wet);
+        mixer.mix(&mut samples);
+        assert!(mixer.voices[0].level > 0. && mixer.voices[1].level > 0.);
+        for _ in 0..280 {
+            bank.blend(&mut mixer, &mut ids, wet);
+            mixer.mix(&mut samples);
+            assert!(samples.iter().all(|v| v.is_finite() && v.abs() < 1.));
+        }
+        assert_eq!(ids, original);
+        assert_eq!(mixer.voices[0].level, 0.);
+        assert!(mixer.voices[1].cursor > 1000.);
+        eprintln!("RMS wind {wind:.4}, shore + weather {:.4}", rms(&samples));
+        assert!(rms(&samples) > 0.001);
+        mixer.set_volume(Category::Ambient, 0.);
+        mixer.mix(&mut samples);
+        assert_eq!(samples, [0.; 4800]);
+        for _ in 0..MAX_VOICES {
+            bank.trigger(&mut mixer, Cue::Confirm);
+        }
+        assert_eq!(mixer.active(), MAX_VOICES);
+        mixer.mix(&mut samples);
+        mixer.mix(&mut samples);
+        assert_eq!(mixer.active(), 3);
     }
 
     fn check_resampler_tail(sdl: &sdl3::Sdl) -> Result<()> {
@@ -461,8 +589,17 @@ mod tests {
         output.stream.pause()?;
         audio.device_removed(id + 1);
         audio.mixer.set_volume(Category::Effects, 0.4);
-        for pitch in [0.8, 1.3] {
-            audio.impact(Vec3::ZERO, pitch);
+        let beds = Ambience {
+            wind: 1.,
+            ..Default::default()
+        };
+        for cue in [
+            Cue::Break(Material::Stone, Vec3::ZERO),
+            Cue::Place(Material::Earth, Vec3::ZERO),
+        ] {
+            audio.ambience(beds);
+            audio.cue(cue);
+            assert_eq!(audio.mixer.active(), 4);
             audio.update();
             let stream = &audio.output.as_ref().unwrap().stream;
             assert_eq!(
@@ -473,7 +610,20 @@ mod tests {
             assert_eq!(audio.output.as_ref().unwrap().stream.queued_bytes()?, 0);
             assert_eq!(audio.mixer.volume[Category::Effects as usize], 0.4);
         }
-        audio.impact(Vec3::ZERO, 1.);
+        audio.ambience(beds);
+        audio.cue(Cue::EnterWater);
+        audio.update();
+        audio.set_volume(Category::Ambient, 0.);
+        assert_eq!(audio.output.as_ref().unwrap().stream.queued_bytes()?, 0);
+        assert_eq!(audio.mixer.active(), 1);
+        audio.set_volume(Category::Master, 0.);
+        audio.ambience(beds);
+        audio.cue(Cue::Confirm);
+        audio.set_volume(Category::Master, 1.);
+        assert_eq!(audio.mixer.active(), 0);
+        audio.set_volume(Category::Ambient, 1.);
+        audio.ambience(beds);
+        assert_eq!(audio.mixer.active(), 3);
         audio.device_removed(id);
         assert!(!audio.enabled());
         assert_eq!(audio.mixer.active(), 0);
@@ -483,11 +633,12 @@ mod tests {
         let output = audio.output.as_mut().unwrap();
         let spec = output.stream.get_format()?.0.unwrap();
         output.stream = sdl.audio()?.new_playback_stream(&spec, None)?;
-        audio.impact(Vec3::ZERO, 1.);
+        audio.ambience(beds);
         audio.update();
         assert!(!audio.enabled());
         assert_eq!(audio.mixer.active(), 0);
-        audio.impact(Vec3::ZERO, 1.);
+        audio.cue(Cue::Confirm);
+        audio.ambience(beds);
         audio.update();
         assert_eq!(audio.mixer.active(), 0);
         Ok(())
@@ -508,8 +659,12 @@ mod tests {
         audio.mixer.set_volume(Category::Master, 0.8);
         audio.mixer.set_volume(Category::Effects, 0.8);
         for _ in 0..2 {
-            for pitch in [0.8, 1.3] {
-                audio.impact(-Vec3::Z * 4., pitch);
+            let pos = -Vec3::Z * 4.;
+            for cue in [
+                Cue::Place(Material::Wood, pos),
+                Cue::Break(Material::Wood, pos),
+            ] {
+                audio.cue(cue);
                 for _ in 0..30 {
                     audio.update();
                     std::thread::sleep(std::time::Duration::from_millis(16));

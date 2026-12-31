@@ -39,6 +39,8 @@ impl Screen {
 #[derive(Debug)]
 pub enum Transition {
     None,
+    Forward,
+    Back,
     Open(Entry),
     Title,
     Apply,
@@ -302,8 +304,14 @@ impl Menu {
         use Screen as S;
         if self.modal.is_some() {
             match action {
-                A::Cancel | A::Back => self.modal = None,
-                A::Confirm => self.confirm()?,
+                A::Cancel | A::Back => {
+                    self.modal = None;
+                    return Ok(Transition::Back);
+                }
+                A::Confirm => {
+                    self.confirm()?;
+                    return Ok(Transition::Forward);
+                }
                 A::RenameText(text) if matches!(self.modal, Some(Modal::Rename(_))) => {
                     self.modal = Some(Modal::Rename(text))
                 }
@@ -311,6 +319,8 @@ impl Menu {
             }
             return Ok(Transition::None);
         }
+        let before = (self.screen, self.form.step);
+        let back = matches!(action, A::Back | A::Cancel | A::Resume);
         match (self.screen, action) {
             (S::Home, A::Play) => self.library()?,
             (S::Home, A::Exit) => return Ok(Transition::Exit),
@@ -393,7 +403,15 @@ impl Menu {
             }
             _ => {}
         }
-        Ok(Transition::None)
+        Ok(
+            if before == (self.screen, self.form.step) && self.modal.is_none() {
+                Transition::None
+            } else if back {
+                Transition::Back
+            } else {
+                Transition::Forward
+            },
+        )
     }
 }
 
@@ -459,6 +477,26 @@ mod tests {
         m.act(ClearWorlds, &s)?;
         m.act(Confirm, &s)?;
         assert!(damaged.is_dir() && !keep.dir.is_dir());
+        Ok(())
+    }
+
+    #[test]
+    fn navigation_feedback_only_follows_accepted_actions() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut menu = menu(dir.path());
+        let settings = Settings::default();
+        let mut act = |a| menu.act(a, &settings);
+        assert!(matches!(act(Action::Back)?, Transition::None));
+        assert!(matches!(act(Action::Play)?, Transition::Forward));
+        assert!(matches!(act(Action::NewWorld)?, Transition::Forward));
+        assert!(matches!(act(Action::Name("".into()))?, Transition::None));
+        assert!(act(Action::Continue).is_err());
+        assert!(matches!(
+            act(Action::Name("Test".into()))?,
+            Transition::None
+        ));
+        assert!(matches!(act(Action::Continue)?, Transition::Forward));
+        assert!(matches!(act(Action::Back)?, Transition::Back));
         Ok(())
     }
 
