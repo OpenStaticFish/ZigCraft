@@ -109,6 +109,44 @@ fn library_confirm_opens_selected_world_and_selects_other_rows() {
     input.button(ButtonId::Key(9), false);
     input.button(ButtonId::Key(13), true);
     assert_eq!(render(1, &input), [Action::Select(0)]);
+    input.begin();
+    input.button(ButtonId::Key(13), false);
+    input.button(ButtonId::Mouse(1), true);
+    input.button(ButtonId::Mouse(1), false);
+    input.button(ButtonId::Key(13), true);
+    assert_eq!(render(1, &input), [Action::Select(0), Action::PlayWorld]);
+    runtime.shutdown(&mut renderer);
+}
+
+#[test]
+fn confirm_on_current_terrain_advances_the_wizard() {
+    let _lock = GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let mut renderer = Renderer::new(Recorder {
+        size: [1280, 720],
+        ..Default::default()
+    });
+    let mut runtime = RmlUi::new(&assets).unwrap();
+    let mut input = InputFrame::default();
+    let mut render = |input: &InputFrame| {
+        runtime
+            .render(
+                &create(1, "Hill"),
+                input,
+                None,
+                &mut renderer,
+                &mut Ui::default(),
+            )
+            .unwrap()
+    };
+    render(&input);
+    input.pointer = [340., 300.].into();
+    input.button(ButtonId::Mouse(1), true);
+    input.button(ButtonId::Mouse(1), false);
+    assert_eq!(render(&input), [Action::Select(0)]);
+    input.begin();
+    input.button(ButtonId::Key(13), true);
+    assert_eq!(render(&input), [Action::Continue]);
     runtime.shutdown(&mut renderer);
 }
 

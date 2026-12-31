@@ -321,6 +321,30 @@ impl Page {
         view
     }
 
+    #[cfg(feature = "native")]
+    pub(super) fn confirm_row(&self, index: usize, pending: &[Action]) -> Action {
+        let (selected, submit) = match self {
+            Self::Library {
+                selected,
+                modal: None,
+                ..
+            } => (*selected, Action::PlayWorld),
+            Self::Create {
+                step: 1, selected, ..
+            } => (Some(*selected), Action::Continue),
+            _ => return Action::Select(index),
+        };
+        let latest = pending.iter().rev().find_map(|action| match action {
+            Action::Select(i) => Some(*i),
+            _ => None,
+        });
+        if latest.or(selected) == Some(index) {
+            submit
+        } else {
+            Action::Select(index)
+        }
+    }
+
     pub(super) fn click(&self, id: &str) -> Option<Action> {
         use Action::*;
         let index = |prefix: &str, len: usize| {

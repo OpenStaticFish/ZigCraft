@@ -75,17 +75,10 @@ impl Frame<'_> {
         if unsafe { ffi::zigcraft_rmlui_activate_focused_button(self.context()) } {
             let start = actions.len();
             self.drain_clicks(page, actions);
-            // Pointer clicks only select. Confirming the current world row
-            // should open it, just like Enter with no focused button.
-            if let Page::Library {
-                selected: Some(selected),
-                modal: None,
-                ..
-            } = page
-                && let [Action::Select(index)] = &actions[start..]
-                && index == selected
-            {
-                actions[start] = Action::PlayWorld;
+            // Pointer clicks remain selection-only. A preceding click in
+            // this poll takes effect before Enter, even on the same snapshot.
+            if let [Action::Select(index)] = &actions[start..] {
+                actions[start] = page.confirm_row(*index, &actions[..start]);
             }
         } else {
             actions.extend(page.enter());
