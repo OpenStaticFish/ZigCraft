@@ -397,6 +397,35 @@ mod tests {
     }
 
     #[test]
+    fn post_pump_metrics_apply_to_motion_and_release_already_in_the_queue() {
+        let mut map = Map::default();
+        let mut f = InputFrame::default();
+        let tick = |map: &mut Map, f: &InputFrame| {
+            let (w, h) = f.framebuffer_size.unwrap();
+            map.input(f, &Bindings::default(), Vec3::ZERO, [w, h], 0.016);
+        };
+        let logical = (1280, 720);
+        let grab = Vec2::new(740., 410.);
+        f.begin_window_poll();
+        f.push(InputEvent::Pointer(grab));
+        f.button(ButtonId::Mouse(1), true);
+        f.finish_window_poll(logical, (1600, 900));
+        tick(&mut map, &f);
+        let world = map.unproject(Viewport::new([1600, 900]).square(1.), pos2(925., 512.5));
+
+        f.begin_window_poll();
+        f.push_timed(InputEvent::Pointer(grab), 10_000_000);
+        f.button(ButtonId::Mouse(1), false);
+        // The new scale becomes known only after both events were queued.
+        f.finish_window_poll(logical, (1920, 900));
+        tick(&mut map, &f);
+        let projected = map.project(Viewport::new([1920, 900]).square(1.), world);
+        assert!(projected.distance(pos2(1110., 512.5)) < 0.001);
+        assert!(map.drag.is_none());
+        assert_eq!(map.velocity, Vec2::ZERO);
+    }
+
+    #[test]
     fn off_center_drag_keeps_the_grabbed_world_point_across_viewport_changes() {
         for (scale, extent) in [
             (Vec2::new(1.5, 1.25), [1920, 900]),

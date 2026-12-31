@@ -61,6 +61,13 @@ struct Display {
 }
 
 impl Display {
+    fn footprint(view: MapView) -> Self {
+        Self {
+            center: DVec2::new(f64::from(view.center_x), f64::from(view.center_z)),
+            span: f64::from(span(view)),
+        }
+    }
+
     fn coverage(self, image: MapView) -> f64 {
         let width = f64::from(span(image));
         let half = (width + self.span) * 0.5;
@@ -78,6 +85,7 @@ pub(super) struct Rasters {
     // Accepted pixels outlive the request that produced them. A new detail
     // request must not evict an overview waiting for the camera (or vice versa).
     deferred: [Vec<MapImage>; 2],
+    installed_revision: [u64; 2],
     overview: Option<MapView>,
     overview_pass: Option<MapPass>,
     detail_request: Option<u64>,
@@ -167,12 +175,7 @@ impl Rasters {
             }
         }
         let destination = self.destination;
-        let target = destination
-            .map(|view| Display {
-                center: DVec2::new(f64::from(view.center_x), f64::from(view.center_z)),
-                span: f64::from(span(view)),
-            })
-            .unwrap_or(camera);
+        let target = destination.map(Display::footprint).unwrap_or(camera);
         let target_order = |a: MapView, b: MapView| {
             (Some(a) == destination)
                 .cmp(&(Some(b) == destination))
@@ -189,6 +192,19 @@ impl Rasters {
             (1, OVERVIEW, self.overview),
         ] {
             let pending = &mut self.deferred[layer];
+            let revision = &mut self.installed_revision[layer];
+            // A completed request may predate edits already displayed.
+            // Keep disjoint fallbacks, but never paint older pixels over
+            // a newer footprint, even after the camera leaves that area.
+            let discard_stale = |pending: &mut Vec<MapImage>, view, revision| {
+                let footprint = Display::footprint(view);
+                pending.retain(|other| {
+                    other.revision >= revision || footprint.coverage(other.view) == 0.
+                });
+            };
+            if let Some(view) = installed {
+                discard_stale(pending, view, *revision);
+            }
             // Keep the displayed footprint on ties to avoid alternating
             // uploads, but allow a full pass or refresh of that same view.
             let Some((best, image)) = pending.iter().enumerate().max_by(|(_, a), (_, b)| {
@@ -202,6 +218,7 @@ impl Rasters {
             {
                 let view = image.view;
                 renderer.set_texture(texture, view.width, view.height, &image.rgba)?;
+                *revision = image.revision;
                 if texture == OVERVIEW {
                     self.overview = Some(view);
                     self.overview_pass = Some(image.pass);
@@ -210,6 +227,7 @@ impl Rasters {
                     self.detail = Some((view, image.pass));
                 }
                 pending.remove(best);
+                discard_stale(pending, view, *revision);
             }
             if pending.len() > 2 {
                 // A reversal can make the oldest image the destination.
@@ -502,6 +520,38 @@ mod tests {
         fn cancel(&mut self) {
             self.active = None;
         }
+    }
+
+    #[test]
+    fn older_deferred_detail_cannot_roll_back_overlapping_edits() -> Result<()> {
+        let mut renderer = Renderer::new(Recorder::default());
+        let mut map = Map::default();
+        let mut worker = Delayed::default();
+        let origin = map.view();
+        map.rasters.detail = Some((origin, MapPass::Full));
+        map.target_center.x = 800.;
+        map.update(&mut worker, &mut renderer)?;
+        let old = worker.active.unwrap();
+        worker.incoming = Some(image(worker.id, old, MapPass::Full));
+        map.target_center.x = 0.;
+        map.update(&mut worker, &mut renderer)?;
+        assert_eq!(map.rasters.deferred[0].len(), 1);
+        worker.incoming = Some(image(worker.id, worker.active.unwrap(), MapPass::Full));
+        map.update(&mut worker, &mut renderer)?;
+        assert_eq!(worker.active, Some(origin));
+        let mut edited = image(worker.id, origin, MapPass::Full);
+        edited.revision = 1;
+        edited.rgba[0] = 0;
+        worker.incoming = Some(edited);
+        map.update(&mut worker, &mut renderer)?;
+        assert!(map.ready());
+        map.target_center.x = 800.;
+        map.center = map.target_center;
+        map.update(&mut worker, &mut renderer)?;
+        assert_eq!(map.rasters.detail, Some((origin, MapPass::Full)));
+        assert_eq!(map.rasters.installed_revision[0], 1);
+        assert!(!map.ready());
+        Ok(())
     }
 
     #[test]

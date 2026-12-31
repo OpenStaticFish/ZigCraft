@@ -64,6 +64,7 @@ pub struct InputFrame {
     pub events: Vec<InputEvent>,
     pointer_times: Vec<Option<u64>>,
     pointer_scale: Vec2,
+    pub framebuffer_size: Option<(u32, u32)>,
     pub pointer: Vec2,
     pub delta: Vec2,
     pub scroll: Vec2,
@@ -86,6 +87,7 @@ impl Default for InputFrame {
             events: Vec::new(),
             pointer_times: Vec::new(),
             pointer_scale: Vec2::ONE,
+            framebuffer_size: None,
             pointer: Vec2::ZERO,
             delta: Vec2::ZERO,
             scroll: Vec2::ZERO,
@@ -114,11 +116,32 @@ impl InputFrame {
         // Minimized windows can temporarily report a zero framebuffer.
         if scale.is_finite() && scale.min_element() > 0. && scale != self.pointer_scale {
             self.pointer = self.pointer / self.pointer_scale * scale;
+            for event in &mut self.events {
+                if let InputEvent::Pointer(p) | InputEvent::Button { pointer: p, .. } = event {
+                    *p = *p / self.pointer_scale * scale;
+                }
+            }
             self.pointer_scale = scale;
         }
     }
 
+    /// SDL pumps window changes while draining events. Collect positions
+    /// in logical units until we know the final framebuffer for this poll.
+    pub fn begin_window_poll(&mut self) {
+        self.begin();
+        self.set_pointer_scale(Vec2::ONE);
+    }
+
+    pub fn finish_window_poll(&mut self, logical: (u32, u32), pixels: (u32, u32)) {
+        self.framebuffer_size = Some(pixels);
+        self.set_pointer_scale(Vec2::new(
+            pixels.0 as f32 / logical.0.max(1) as f32,
+            pixels.1 as f32 / logical.1.max(1) as f32,
+        ));
+    }
+
     pub fn begin(&mut self) {
+        self.framebuffer_size = None;
         self.events.clear();
         self.pointer_times.clear();
         // A failed save can veto a close. Wait for a fresh request to retry.
@@ -253,7 +276,6 @@ impl InputFrame {
     }
 
     pub(crate) fn translate(&mut self, event: Event) {
-        let scale = self.pointer_scale;
         match event {
             Event::Quit { .. } => self.quit = true,
             Event::Window { win_event, .. } => match win_event {
@@ -299,7 +321,7 @@ impl InputFrame {
                 ..
             } => {
                 self.delta += Vec2::new(xrel, yrel);
-                self.push_timed(InputEvent::Pointer(Vec2::new(x, y) * scale), timestamp);
+                self.push_timed(InputEvent::Pointer(Vec2::new(x, y)), timestamp);
             }
             Event::MouseButtonDown {
                 timestamp,
@@ -320,7 +342,7 @@ impl InputFrame {
                         button: ButtonId::Mouse(mouse_btn as u8),
                         down: matches!(event, Event::MouseButtonDown { .. }),
                         repeat: false,
-                        pointer: Vec2::new(x, y) * scale,
+                        pointer: Vec2::new(x, y),
                         modifiers: Default::default(),
                     },
                     timestamp,
@@ -340,10 +362,7 @@ impl InputFrame {
                 } else {
                     1.
                 };
-                self.push_timed(
-                    InputEvent::Pointer(Vec2::new(mouse_x, mouse_y) * scale),
-                    timestamp,
-                );
+                self.push_timed(InputEvent::Pointer(Vec2::new(mouse_x, mouse_y)), timestamp);
                 self.push(InputEvent::Scroll(Vec2::new(x, y) * factor));
             }
             _ => {}

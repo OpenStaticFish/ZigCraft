@@ -344,8 +344,8 @@ impl Session<'_> {
                 clock.last = Instant::now();
                 continue;
             }
-            if let Some((w, hgt)) = h.platform.size() {
-                if w == 0 || hgt == 0 || h.platform.input.minimized {
+            if let Some((w, hgt)) = events.framebuffer_size {
+                if w == 0 || hgt == 0 || events.minimized {
                     std::thread::sleep(Duration::from_millis(16));
                     clock.last = Instant::now();
                     continue;
