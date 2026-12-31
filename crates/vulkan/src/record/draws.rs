@@ -35,7 +35,9 @@ impl Recording<'_> {
         let reference = settings.projection_mode == ProjectionMode::Reference;
         let env = Sampler::Anisotropic(settings.anisotropic_filtering);
         let atlas = if settings.atlas_mipmaps {
-            env
+            // Trilinear only: atlas.glsl wraps each directional tap inside
+            // the tile. Hardware anisotropy would reach adjacent tiles.
+            Sampler::Anisotropic(1)
         } else {
             Sampler::Nearest
         };
@@ -47,8 +49,10 @@ impl Recording<'_> {
             && matches!(program, Program::Geometry | Program::Shadow)
         {
             self.tex(TextureId::WHITE, Sampler::Nearest)
-        } else {
+        } else if program == Program::Water {
             self.tex(TextureId::ATLAS, atlas)
+        } else {
+            self.sampled(self.resources.textures.cutout_atlas(), atlas)
         };
         let instances = B(self.uniforms.instances);
         let globals = B(match program {

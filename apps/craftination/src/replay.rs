@@ -173,6 +173,11 @@ pub fn run<B: Backend>(
         }
         tracing::info!(
             step = index,
+            feet = ?play.game.player.position,
+            scale = rendered.stats.resolution_scale,
+            gpu_frame = rendered.stats.gpu.as_ref().map(|t| t.frame),
+            gpu_ms = rendered.stats.gpu.as_ref().map(|t| t.total_ms),
+            texture_bytes = rendered.stats.texture_bytes,
             ticks = play.game.ticks,
             chunks = scene.chunks(),
             "replay checkpoint passed"

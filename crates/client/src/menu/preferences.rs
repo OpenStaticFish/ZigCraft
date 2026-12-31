@@ -385,7 +385,11 @@ impl Preferences {
                     [(1, "Off"), (2, "2×"), (4, "4×"), (8, "8×")],
                     "Multisample geometry edges"
                 );
-                toggle!("TAA", taa_enabled, "Use previous frames to smooth edges");
+                toggle!(
+                    "TAA",
+                    taa_enabled,
+                    "Smooth edges using history (requires geometry prepass)"
+                );
                 range!(
                     "TAA blend",
                     taa_blend_factor,
@@ -404,11 +408,7 @@ impl Preferences {
                     "{:.3}",
                     "Reject history across motion"
                 );
-                toggle!(
-                    "FXAA",
-                    fxaa_enabled,
-                    "Post-process smoothing when TAA is off"
-                );
+                toggle!("FXAA", fxaa_enabled, "Smooth edges when TAA is inactive");
                 toggle!(
                     "Physical materials",
                     pbr_enabled,
