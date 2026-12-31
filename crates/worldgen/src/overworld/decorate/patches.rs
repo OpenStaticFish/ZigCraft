@@ -218,3 +218,51 @@ impl Patch<'_> {
 fn relief(h: i32, neighbors: [i32; 4]) -> i32 {
     neighbors.map(|n| (h - n).abs()).into_iter().max().unwrap()
 }
+
+#[test]
+fn every_crown_has_a_face_connected_path_to_the_trunk() {
+    use Tree::*;
+    for kind in [
+        Oak,
+        Birch,
+        Spruce,
+        Jungle,
+        Acacia,
+        SwampOak,
+        Mangrove,
+        HugeRedMushroom,
+        HugeBrownMushroom,
+    ] {
+        for seed in 0..32 {
+            let mut chunk = Chunk::new(zc_voxel::ChunkPos::new(0, 0));
+            canopy::plant(
+                &mut chunk,
+                [8, 65, 8],
+                kind,
+                kind.spec().shape,
+                &mut Random::new(seed),
+            );
+            // Flood the isolated tree from its base, leaving only detached voxels.
+            assert_ne!(chunk.block(8, 65, 8), B::AIR);
+            let mut pending = vec![(8, 65, 8)];
+            while let Some((x, y, z)) = pending.pop() {
+                if chunk.block(x, y, z) == B::AIR {
+                    continue;
+                }
+                chunk.set_block(x, y, z, B::AIR);
+                pending.extend([
+                    (x - 1, y, z),
+                    (x + 1, y, z),
+                    (x, y - 1, z),
+                    (x, y + 1, z),
+                    (x, y, z - 1),
+                    (x, y, z + 1),
+                ]);
+            }
+            assert!(
+                chunk.blocks.iter().all(|&b| b == B::AIR),
+                "{kind:?}, seed {seed}"
+            );
+        }
+    }
+}

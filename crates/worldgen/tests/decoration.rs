@@ -58,6 +58,25 @@ fn forest_roots_keep_their_spacing_and_crowns_across_negative_seams() {
 }
 
 #[test]
+fn spruce_skirts_replay_two_blocks_out_and_around_a_negative_corner() {
+    let world = Generator::new(GeneratorId::Overworld, 42);
+    // A spruce two blocks from the next Z chunk and another at a corner.
+    for (x, z, dx, dz) in [(-48, -18, 0, 2), (-64, -48, -1, -1)] {
+        let other = world.generate(ChunkPos::from_world(x + dx, z + dz));
+        let owner = world.generate(ChunkPos::from_world(x, z));
+        let (u, v) = (x.rem_euclid(16) as usize, z.rem_euclid(16) as usize);
+        let mut top = owner.heightmap[u + v * 16] as usize + 1;
+        assert_eq!(owner.block(u, top, v), B::SPRUCE_LOG);
+        while owner.block(u, top + 1, v) == B::SPRUCE_LOG {
+            top += 1;
+        }
+        let col = (x + dx).rem_euclid(16) as usize;
+        let row = (z + dz).rem_euclid(16) as usize;
+        assert_eq!(other.block(col, top - 3, row), B::SPRUCE_LEAVES);
+    }
+}
+
+#[test]
 fn banks_are_grounded_and_water_and_spawn_stay_open() {
     let world = Generator::new(GeneratorId::Overworld, 42);
     let terrain = Generator::with_revision(

@@ -44,6 +44,12 @@ pub(in crate::overworld) fn plant(
     if matches!(kind, Acacia) {
         put(0, lift + 3, 0, trunk);
     }
+    if matches!(kind, HugeRedMushroom) {
+        // Connect the four lower rim blocks to the cap above them.
+        for (dx, dz) in [(2, 0), (-2, 0), (0, 2), (0, -2)] {
+            put(dx, lift + 3, dz, B::RED_MUSHROOM_BLOCK);
+        }
+    }
     for &Voxel([dx, dy, dz], block, chance) in shape {
         if chance < 1. && rng.unit() >= chance {
             continue;
@@ -101,6 +107,11 @@ pub(in crate::overworld) fn plant(
         }
         put(dx + dz, h - 1, dz - dx, leaf);
         if rng.unit() < 0.65 {
+            // The mangrove's top layer has only a central leaf. Other
+            // broadleaf cores already have this cardinal connection.
+            if matches!(kind, Mangrove) {
+                put(dx, h + 1, dz, leaf);
+            }
             put(dx + dz, h + 1, dz - dx, leaf);
         }
     }
