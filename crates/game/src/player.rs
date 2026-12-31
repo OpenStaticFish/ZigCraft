@@ -1,4 +1,4 @@
-use crate::{Controls, TICK, Terrain};
+use crate::{Controls, Event, TICK, Terrain};
 use glam::Vec3;
 use std::f32::consts::{FRAC_PI_2, TAU};
 use zc_voxel::{Aabb, BlockId, BlockPos, RayHit, move_and_collide, raycast};
@@ -13,6 +13,8 @@ const WALK_SPEED: f32 = 4.317;
 const FLIGHT_SPEED: f32 = 10.;
 const GROUND_SPRINT_FACTOR: f32 = 1.3;
 const FLIGHT_SPRINT_FACTOR: f32 = 5.;
+// Two footfalls per full cycle of the walking sway.
+pub(super) const STRIDE_PHASE: f32 = 1.8;
 
 #[derive(Clone, Debug)]
 pub struct Player {
@@ -27,6 +29,7 @@ pub struct Player {
     pub creative: bool,
     pub noclip: bool,
     last_jump: Option<u64>,
+    stride: f32,
 }
 
 impl Player {
@@ -42,6 +45,7 @@ impl Player {
             creative: true,
             noclip: false,
             last_jump: None,
+            stride: 0.,
         }
     }
 
@@ -71,6 +75,7 @@ impl Player {
             self.previous = feet;
             self.velocity = Vec3::ZERO;
             self.grounded = false;
+            self.stride = 0.;
         }
     }
     pub fn set_creative(&mut self, creative: bool) {
@@ -79,6 +84,7 @@ impl Player {
         self.last_jump = None;
     }
     pub fn set_flying(&mut self, flying: bool) {
+        self.stride = 0.;
         self.flying = self.creative && flying;
         self.noclip &= self.flying;
         self.velocity = Vec3::ZERO;
@@ -145,6 +151,59 @@ impl Player {
         self.position = result.position - CENTER;
         self.velocity = result.velocity;
         self.grounded = !self.flying && result.grounded;
+    }
+
+    /// Sample both ends of this resolved step in the same terrain. Loading a
+    /// chunk, teleporting or editing water under stationary feet isn't a splash.
+    pub(super) fn contact(&mut self, world: &impl Terrain, was_grounded: bool) -> Option<Event> {
+        let ankle = |feet| BlockPos::from_point(feet + Vec3::Y * 0.04);
+        let from = ankle(self.previous);
+        let to = ankle(self.position);
+        let wet = world.block(to).map(|id| id == BlockId::WATER);
+        if from != to
+            && let (Some(old), Some(entered)) = (world.block(from), wet)
+            && (old == BlockId::WATER) != entered
+        {
+            self.stride = 0.;
+            return Some(Event::Water { entered });
+        }
+        if !self.grounded || wet == Some(true) {
+            self.stride = 0.;
+            return None;
+        }
+        if was_grounded {
+            // A blocked axis can oscillate by the solver's separation epsilon.
+            // Count actual travel along the wall, never that correction.
+            let mut travel = (self.position - self.previous).with_y(0.);
+            if self.velocity.x == 0. {
+                travel.x = 0.;
+            }
+            if self.velocity.z == 0. {
+                travel.z = 0.;
+            }
+            if travel == Vec3::ZERO {
+                return None;
+            }
+            self.stride += travel.length() * STRIDE_PHASE;
+            if self.stride < std::f32::consts::PI {
+                return None;
+            }
+            self.stride -= std::f32::consts::PI;
+        } else {
+            self.stride = 0.;
+        }
+        // Feet can overhang a ledge. Don't turn unloaded collision guards into stone.
+        let below = self.position - Vec3::Y * 0.04;
+        let r = SIZE.x * 0.5 - 0.001;
+        [(0., 0.), (r, r), (-r, r), (r, -r), (-r, -r)]
+            .into_iter()
+            .filter_map(|(x, z)| world.block(BlockPos::from_point(below + Vec3::new(x, 0., z))))
+            .find(|id| id.def().is_solid)
+            .map(if was_grounded {
+                Event::Footstep
+            } else {
+                Event::Landed
+            })
     }
 
     pub fn target(&self, world: &impl Terrain) -> Option<RayHit> {
