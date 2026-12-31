@@ -9,7 +9,7 @@ use crate::{
 };
 use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
-use zc_voxel::{Aabb, BlockId, move_and_collide};
+use zc_voxel::{Aabb, BlockId, collides_with_world, move_and_collide};
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -83,12 +83,61 @@ impl From<BlockId> for Appearance {
     }
 }
 
+struct Segment {
+    from: Vec3,
+    to: Vec3,
+    follow_axes: bool,
+}
+
+impl Segment {
+    fn new(from: Vec3, to: Vec3, size: Vec3, terrain: &impl Terrain) -> Self {
+        let delta = (to - from).abs();
+        // A diagonal can cut a solid corner even when the collision solver
+        // cleared it. Keep straight motion in free space. For unusually long
+        // steps follow the solver directly rather than scan a large volume.
+        let follow_axes = delta.element_sum() > delta.max_element()
+            && (delta.max_element() > 1.
+                || collides_with_world(
+                    Aabb::from_center_size(from.lerp(to, 0.5), size + delta),
+                    |p| terrain.block(p).unwrap_or(BlockId::STONE),
+                ));
+        Self {
+            from,
+            to,
+            follow_axes,
+        }
+    }
+
+    fn sample(&self, fraction: f32) -> Vec3 {
+        if fraction >= 1. {
+            return self.to;
+        }
+        if !self.follow_axes {
+            return self.from.lerp(self.to, fraction);
+        }
+        // Walk move_and_collide's Y/X/Z segments at constant path speed.
+        let delta = self.to - self.from;
+        let mut distance = delta.abs().element_sum() * fraction;
+        let mut point = self.from;
+        for axis in [1, 0, 2] {
+            let length = delta[axis].abs();
+            if distance < length {
+                point[axis] += delta[axis].signum() * distance;
+                break;
+            }
+            point[axis] = self.to[axis];
+            distance -= length;
+        }
+        point
+    }
+}
+
 #[derive(Default)]
 pub struct Actors(
     pub hecs::World,
     // Only body integration moves actors. Keep both endpoints so an external
     // transform write (even a short teleport) invalidates the segment.
-    std::collections::HashMap<hecs::Entity, (Vec3, Vec3)>,
+    std::collections::HashMap<hecs::Entity, Segment>,
 );
 
 impl Actors {
@@ -111,7 +160,10 @@ impl Actors {
                 terrain.block(p).unwrap_or(BlockId::STONE)
             });
             if result.position != transform.center {
-                self.1.insert(id, (transform.center, result.position));
+                self.1.insert(
+                    id,
+                    Segment::new(transform.center, result.position, body.size, terrain),
+                );
             }
             transform.center = result.position;
             body.velocity = result.velocity;
@@ -131,10 +183,10 @@ impl Actors {
             .filter(|(_, _, appearance)| !appearance.hidden)
             .map(|(id, transform, appearance)| {
                 let mut sampled = *transform;
-                if let Some(&(from, to)) = self.1.get(&id)
-                    && to == sampled.center
+                if let Some(segment) = self.1.get(&id)
+                    && segment.to == sampled.center
                 {
-                    sampled.center = from.lerp(to, fraction);
+                    sampled.center = segment.sample(fraction);
                 }
                 (sampled, *appearance)
             })

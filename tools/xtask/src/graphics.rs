@@ -485,6 +485,8 @@ pub fn run(args: Args) -> Result<()> {
                 ("equip", "rest", false),
                 ("rest", "strike", false),
                 ("rest", "recovered", true),
+                // After each edit, look up at identical sky for peak contact.
+                ("place", "break", false),
             ],
         )?;
     }

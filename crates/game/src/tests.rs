@@ -348,6 +348,35 @@ fn edit_ray_waits_for_the_chunk_between_two_loaded_corners() -> anyhow::Result<(
 }
 
 #[test]
+fn actor_motion_follows_the_clear_side_of_a_solid_corner() {
+    let mut terrain = Ground::default();
+    terrain.0.insert(BlockPos::new(0, 65, 0), BlockId::STONE);
+    let mut actors = Actors::default();
+    let start = Vec3::new(1.30, 65.50, -0.55);
+    actors.0.spawn((
+        Transform::at(start),
+        Body {
+            velocity: Vec3::new(15., 0., 15.),
+            gravity: 0.,
+            ..Default::default()
+        },
+        Appearance::from(BlockId::STONE),
+    ));
+    actors.step(&terrain);
+    let end = actors.visible()[0].0.center;
+    let blocked = |center| {
+        zc_voxel::collides_with_world(zc_voxel::Aabb::from_center_size(center, Vec3::ONE), |p| {
+            terrain.block(p).unwrap()
+        })
+    };
+    assert!(blocked(start.lerp(end, 0.5)));
+    for i in 0..=16 {
+        let point = actors.sample(i as f32 / 16.)[0].0.center;
+        assert!(!blocked(point), "sample {i}: {point:?}");
+    }
+}
+
+#[test]
 fn presentation_replays_at_30_60_and_144_hz() -> anyhow::Result<()> {
     let run = |fps: u32| -> anyhow::Result<_> {
         let mut game = session();

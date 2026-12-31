@@ -10,6 +10,11 @@
     },
     { "ticks": 9, "capture": "rest.png" },
     { "input": { "commands": ["break"] }, "ticks": 7, "capture": "strike.png" },
-    { "ticks": 10, "capture": "recovered.png" }
+    { "ticks": 10, "capture": "recovered.png" },
+    { "angles": [0, -32], "input": { "commands": ["place"] }, "expect": [[[11, 65, 8], "dirt"]] },
+    { "angles": [0, 70], "ticks": 6, "capture": "place.png" },
+    { "ticks": 10 },
+    { "angles": [0, -32], "input": { "commands": ["break"] }, "expect": [[[11, 65, 8], "air"]] },
+    { "angles": [0, 70], "ticks": 6, "capture": "break.png" }
   ]
 }
