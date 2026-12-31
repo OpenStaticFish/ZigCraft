@@ -63,6 +63,7 @@ pub enum InputEvent {
 pub struct InputFrame {
     pub events: Vec<InputEvent>,
     pointer_times: Vec<Option<u64>>,
+    pointer_scale: Vec2,
     pub pointer: Vec2,
     pub delta: Vec2,
     pub scroll: Vec2,
@@ -84,6 +85,7 @@ impl Default for InputFrame {
         Self {
             events: Vec::new(),
             pointer_times: Vec::new(),
+            pointer_scale: Vec2::ONE,
             pointer: Vec2::ZERO,
             delta: Vec2::ZERO,
             scroll: Vec2::ZERO,
@@ -103,6 +105,19 @@ impl Default for InputFrame {
 }
 
 impl InputFrame {
+    /// Logical window units to framebuffer pixels for this entire poll.
+    pub fn pointer_scale(&self) -> Vec2 {
+        self.pointer_scale
+    }
+
+    pub fn set_pointer_scale(&mut self, scale: Vec2) {
+        // Minimized windows can temporarily report a zero framebuffer.
+        if scale.is_finite() && scale.min_element() > 0. && scale != self.pointer_scale {
+            self.pointer = self.pointer / self.pointer_scale * scale;
+            self.pointer_scale = scale;
+        }
+    }
+
     pub fn begin(&mut self) {
         self.events.clear();
         self.pointer_times.clear();
@@ -237,7 +252,8 @@ impl InputFrame {
         });
     }
 
-    pub(crate) fn translate(&mut self, event: Event, scale: Vec2) {
+    pub(crate) fn translate(&mut self, event: Event) {
+        let scale = self.pointer_scale;
         match event {
             Event::Quit { .. } => self.quit = true,
             Event::Window { win_event, .. } => match win_event {
@@ -451,16 +467,13 @@ mod tests {
         };
         f.button(key, true);
         f.delta = Vec2::ONE;
-        f.translate(window(WindowEvent::Minimized), Vec2::ONE);
-        f.translate(
-            Event::TextInput {
-                timestamp: 0,
-                window_id: 1,
-                text: "old".into(),
-            },
-            Vec2::ONE,
-        );
-        f.translate(window(WindowEvent::Restored), Vec2::ONE);
+        f.translate(window(WindowEvent::Minimized));
+        f.translate(Event::TextInput {
+            timestamp: 0,
+            window_id: 1,
+            text: "old".into(),
+        });
+        f.translate(window(WindowEvent::Restored));
         assert!(f.interrupted() && !f.minimized);
         assert!(!f.held(key) && f.events.is_empty());
         assert_eq!(f.delta, Vec2::ZERO);

@@ -57,6 +57,7 @@ pub struct Map {
     drag_idle: f32,
     last_motion_ns: Option<u64>,
     pointer: Option<Vec2>,
+    pointer_scale: Vec2,
     rasters: raster::Rasters,
 }
 
@@ -76,6 +77,7 @@ impl Default for Map {
             drag_idle: 0.,
             last_motion_ns: None,
             pointer: None,
+            pointer_scale: Vec2::ONE,
             rasters: raster::Rasters::default(),
         }
     }

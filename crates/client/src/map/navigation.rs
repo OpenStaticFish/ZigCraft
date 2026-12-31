@@ -114,6 +114,19 @@ impl Map {
         }
         let dt = dt.clamp(0., 0.1);
         let viewport = Viewport::new(extent);
+        let scale = inputs.pointer_scale();
+        if scale != self.pointer_scale {
+            // Preserve the logical anchor even if the first poll on the
+            // new display has no motion event, or only a button release.
+            let rebase = |p: Vec2| p / self.pointer_scale * scale;
+            self.pointer = self.pointer.map(rebase);
+            if let Some(last) = self.drag {
+                self.drag = Some(rebase(last));
+                self.velocity = Vec2::ZERO;
+                self.drag_idle = 0.;
+            }
+            self.pointer_scale = scale;
+        }
         let mut pointer = self.pointer.unwrap_or(inputs.pointer);
         self.pointer = Some(inputs.pointer);
         let mut direct = self.drag.is_some();
@@ -320,6 +333,52 @@ impl Map {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn captured_drag_rebases_across_displays_without_a_jump_or_coast() {
+        for scale in [Vec2::splat(2.), Vec2::new(1.5, 1.25)] {
+            for movement in [0., 12.] {
+                let mut map = Map::default();
+                let mut f = InputFrame::default();
+                let tick = |map: &mut Map, f: &mut InputFrame| {
+                    let size = Vec2::new(1280., 720.) * f.pointer_scale();
+                    map.input(
+                        f,
+                        &Bindings::default(),
+                        Vec3::ZERO,
+                        size.as_uvec2().to_array(),
+                        0.016,
+                    );
+                    f.begin();
+                };
+                f.push(InputEvent::Pointer(Vec2::new(620., 360.)));
+                f.button(ButtonId::Mouse(1), true);
+                f.push(InputEvent::Pointer(Vec2::new(640., 360.)));
+                tick(&mut map, &mut f);
+                assert_ne!(map.velocity, Vec2::ZERO);
+                let before = map.center;
+                f.set_pointer_scale(scale);
+                if movement != 0. {
+                    tick(&mut map, &mut f);
+                    assert_eq!(map.center, before);
+                    assert_eq!(map.velocity, Vec2::ZERO);
+                    f.push(InputEvent::Pointer(
+                        Vec2::new(640. + movement, 360.) * scale,
+                    ));
+                }
+                assert_eq!(f.pointer, Vec2::new(640. + movement, 360.) * scale);
+                f.button(ButtonId::Mouse(1), false);
+                tick(&mut map, &mut f);
+                let dx = movement * scale.x * 1024. / (720. * scale.y * SCREEN_FRACTION);
+                assert!((map.center.x - before.x + f64::from(dx)).abs() < 0.001);
+                assert_eq!(map.center.y, before.y);
+                if movement == 0. {
+                    tick(&mut map, &mut f);
+                    assert_eq!(map.center, before);
+                }
+            }
+        }
+    }
 
     #[test]
     fn same_poll_focus_recovery_accepts_only_the_new_drag() {

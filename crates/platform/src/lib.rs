@@ -93,6 +93,7 @@ impl Platform {
             let (px, py) = window.size_in_pixels();
             Vec2::new(px as f32 / w.max(1) as f32, py as f32 / h.max(1) as f32)
         });
+        self.input.set_pointer_scale(scale);
         for event in self.event_pump.poll_iter() {
             if matches!(
                 event,
@@ -101,7 +102,7 @@ impl Platform {
             {
                 self.controller = self.gamepads.as_ref().and_then(open_controller);
             }
-            self.input.translate(event, scale);
+            self.input.translate(event);
         }
         self.input.controller(self.controller.as_ref());
         &self.input
