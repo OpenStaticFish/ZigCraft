@@ -246,7 +246,9 @@ fn overlays_hold_the_camera_and_block_edits_while_world_ticks_continue() -> anyh
     game.toggle_clock();
     let frozen = game.environment.clock.fraction();
     let drift = game.environment.snapshot().drift;
+    let start = game.elapsed_seconds();
     assert_eq!(game.advance_without_player(&mut terrain, TICK * 6.25)?, 6);
+    assert!((game.elapsed_seconds() - start - TICK * 6.25).abs() < 1e-9);
     assert_eq!(game.eye(), eye);
     assert_eq!(game.environment.clock.fraction(), frozen);
     assert_ne!(game.environment.snapshot().drift, drift);

@@ -385,6 +385,8 @@ pub struct Light {
 pub struct Frame {
     pub camera: Camera,
     pub sky: Sky,
+    /// Simulation seconds modulo 512, independent of sky time and camera history.
+    pub water_seconds: f32,
     pub settings: Settings,
     pub draws: Vec<Draw>,
     pub lights: Vec<Light>,

@@ -809,6 +809,93 @@ fn water_uses_true_scene_depth_and_scissored_planar_reflection() -> Result<()> {
 
 #[test]
 #[ignore = "requires Vulkan and validation layers"]
+fn water_waves_follow_world_positions_and_calm_in_shallows() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.reflections = false;
+    f.settings.water_level = 0.;
+    f.camera.forward = Vec3::NEG_Y;
+    f.camera.up = Vec3::NEG_Z;
+    f.camera.fov_y = 90_f32.to_radians();
+    f.sky.sun_dir = Vec3::new(0.8, 0.6, 0.);
+    f.sky.sun_color = Vec3::ZERO; // isolate diffuse response from the moving glint
+    let mut plane = quad();
+    for v in &mut plane {
+        v.normal = 0x7fff0000;
+        v.pos = [v.pos[0] * 48., 0., -v.pos[1] * 48.];
+    }
+    let mesh = r.upload_mesh(&plane)?;
+    let origin = Vec3::X * -512.;
+    f.draws.push(Draw::new(mesh, origin, Layer::Water));
+    // At this height each block spans ten pixels. Cross both a chunk
+    // boundary and the surface origin wrap with the sun and waves frozen.
+    f.camera.position = origin + Vec3::new(-1., 9., 0.);
+    let first = capture(&mut r, &f)?;
+    f.camera.position.x += 2.;
+    let second = capture(&mut r, &f)?;
+    let difference = |a: &Capture, b: &Capture, shift| -> u32 {
+        let mut error = 0;
+        for y in 50..130 {
+            for x in 110..190 {
+                let left = pixel(a, x + shift, y);
+                let right = pixel(b, x, y);
+                error += u32::from(left[1].abs_diff(right[1]));
+            }
+        }
+        error
+    };
+    let aligned = difference(&first, &second, 20);
+    let fixed = difference(&first, &second, 0);
+    assert!(aligned * 3 < fixed, "world {aligned}, screen {fixed}");
+    f.water_seconds = 1.;
+    let deep = difference(&second, &capture(&mut r, &f)?, 0);
+    f.draws
+        .push(Draw::new(mesh, origin - Vec3::Y, Layer::Opaque));
+    let shallow = capture(&mut r, &f)?;
+    f.water_seconds = 0.;
+    let sheltered = difference(&shallow, &capture(&mut r, &f)?, 0);
+    assert!(deep > 3200 && deep > 2 * sheltered, "{deep} vs {sheltered}");
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn water_pack_detail_survives_greedy_uv_changes() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    let mut water = quad();
+    for v in &mut water {
+        v.normal = 0x7fff0000;
+        v.packed_meta |= 17;
+    }
+    let mut atlas = [255; 128 * 128 * 4];
+    // Change only the left half of tile 17. Fluids take straight color,
+    // even from transparent texels.
+    for y in 8..16 {
+        for x in 8..12 {
+            let i = (128 * y + x) * 4;
+            atlas[i..i + 4].fill(0);
+        }
+    }
+    let original = r.upload_mesh(&water)?;
+    for v in &mut water {
+        v.uv = [0, 0];
+    }
+    let repacked = r.upload_mesh(&water)?;
+    for filtered in [false, true] {
+        f.settings.atlas_mipmaps = filtered;
+        f.draws = vec![Draw::new(original, Vec3::NEG_Z * 3., Layer::Water)];
+        r.set_texture(TextureId::ATLAS, 128, 128, &[255; 128 * 128 * 4])?;
+        let white = capture(&mut r, &f)?;
+        r.set_texture(TextureId::ATLAS, 128, 128, &atlas)?;
+        let pattern = capture(&mut r, &f)?;
+        assert!(changed_pixels(&white, &pattern) > 500);
+        f.draws[0].mesh = repacked;
+        assert_eq!(changed_pixels(&pattern, &capture(&mut r, &f)?), 0);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
 fn temporal_reprojection_blends_edges_then_rejects_stale_history() -> Result<()> {
     let (mut r, mut f) = fixture()?;
     let mesh = r.upload_mesh(&quad())?;
