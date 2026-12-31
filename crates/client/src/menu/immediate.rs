@@ -3,7 +3,7 @@
 use super::{Action, Modal, Page, TABS};
 use egui::{
     Align, Align2, Button, Color32 as Color, Context, FontId, Frame, Key, Layout, Margin, Pos2,
-    Rect, RichText, ScrollArea, Shape, Stroke, TextEdit, Ui, UiBuilder, Vec2, Widget, pos2, vec2,
+    Rect, RichText, ScrollArea, Stroke, TextEdit, Ui, UiBuilder, Vec2, Widget, pos2, vec2,
 };
 
 use crate::gui::theme::*;
@@ -97,8 +97,11 @@ pub(crate) fn shade(ui: &Ui, alpha: u8) {
 fn cube(ui: &Ui, center: Pos2, r: f32) {
     let face = |points: [[f32; 2]; 4], color| {
         let points = points.map(|[x, y]| center + vec2(x, y) * r);
-        ui.painter()
-            .add(Shape::convex_polygon(points.to_vec(), color, Stroke::NONE));
+        ui.painter().add(egui::Shape::convex_polygon(
+            points.to_vec(),
+            color,
+            Stroke::NONE,
+        ));
     };
     face([[-0.88, -0.50], [0., -1.], [0.88, -0.50], [0., 0.]], MINT);
     face(
@@ -703,17 +706,13 @@ mod tests {
         };
         let _ = run();
         let output = run();
-        assert!(
-            output.shapes.iter().any(
-                |s| matches!(&s.shape, Shape::Rect(r) if r.fill == MINT && r.rect.width() == 4.)
-            )
-        );
-        assert!(
-            output.shapes.iter().any(
-                |s| matches!(&s.shape, Shape::Rect(r) if r.stroke == Stroke::new(2_f32, TEXT))
-            )
-        );
-        assert!(output.shapes.iter().any(|s| matches!(&s.shape, Shape::LineSegment {points, ..} if points[0].x < points[1].x && points[0].y > points[1].y)));
+        assert!(output.shapes.iter().any(
+            |s| matches!(&s.shape, egui::Shape::Rect(r) if r.fill == MINT && r.rect.width() == 4.)
+        ));
+        assert!(output.shapes.iter().any(
+            |s| matches!(&s.shape, egui::Shape::Rect(r) if r.stroke == Stroke::new(2_f32, TEXT))
+        ));
+        assert!(output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::LineSegment {points, ..} if points[0].x < points[1].x && points[0].y > points[1].y)));
     }
 
     #[test]

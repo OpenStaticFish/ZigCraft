@@ -36,6 +36,34 @@ fn create(step: usize, name: &str) -> Page {
 }
 
 #[test]
+fn cancelled_play_click_replaces_keyboard_focus_on_quit() {
+    let _lock = GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let mut renderer = Renderer::new(Recorder {
+        size: [1280, 720],
+        ..Default::default()
+    });
+    let mut runtime = RmlUi::new(&assets).unwrap();
+    let mut input = InputFrame::default();
+    input.button(ButtonId::Key(0x4000_0052), true);
+    input.button(ButtonId::Key(0x4000_0052), false);
+    input.pointer = [210., 286.].into();
+    input.button(ButtonId::Mouse(1), true);
+    input.pointer = [800., 286.].into();
+    input.button(ButtonId::Mouse(1), false);
+    let mut render = |input: &InputFrame| {
+        runtime
+            .render(&Page::Home, input, None, &mut renderer, &mut Ui::default())
+            .unwrap()
+    };
+    assert!(render(&input).is_empty());
+    input.begin();
+    input.button(ButtonId::Key(13), true);
+    assert_eq!(render(&input), [Action::Play]);
+    runtime.shutdown(&mut renderer);
+}
+
+#[test]
 fn home_tab_uses_shift_at_keydown() {
     let _lock = GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
     let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");

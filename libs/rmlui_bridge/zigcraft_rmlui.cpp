@@ -428,6 +428,12 @@ bool zigcraft_rmlui_document_focus(ZigCraftRmlUiDocument *document, const char *
     return element && element->Focus(focus_visible);
 }
 
+bool zigcraft_rmlui_context_has_focus(ZigCraftRmlUiContext *context, const char *element_id) {
+    if (!context || !element_id) return false;
+    auto *focused = as_context(context)->GetFocusElement();
+    return focused && focused->GetId() == element_id;
+}
+
 bool zigcraft_rmlui_process_sdl_event(
     ZigCraftRmlUi *rmlui, ZigCraftRmlUiContext *context, SDL_Window *window, const SDL_Event *event) {
     if (!rmlui || !context || !event) return true;

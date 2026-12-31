@@ -15,7 +15,6 @@ pub struct RmlUi {
     drawing: Rc<RefCell<Drawing>>,
     documents: PathBuf,
     page: Option<Page>,
-    home_focus: usize,
     layout: Layout,
     scale: f32,
 }
@@ -32,7 +31,6 @@ impl RmlUi {
             drawing,
             documents,
             page: None,
-            home_focus: 0,
             layout: Layout::default(),
             scale: 1.,
         })
@@ -62,9 +60,7 @@ impl RmlUi {
         self.drawing.borrow_mut().begin(extent);
         let mut frame = self.bridge.begin(window, extent, self.scale)?;
         if self.page.as_ref() != Some(page) {
-            if matches!(page, Page::Home) {
-                self.home_focus = self.page.as_ref().map_or(0, Page::home_origin);
-            }
+            let origin = self.page.as_ref().map_or(0, Page::home_origin);
             let document = page.document();
             if self
                 .page
@@ -85,7 +81,7 @@ impl RmlUi {
             // frame of a tab change, modal or newly opened page.
             frame.update()?;
             if matches!(page, Page::Home) {
-                frame.focus(crate::HOME[self.home_focus].0)?;
+                frame.focus(crate::HOME[origin].0)?;
             } else if layout.focus != self.layout.focus
                 && let Some(id) = layout.focus
             {
@@ -94,7 +90,7 @@ impl RmlUi {
             self.page = Some(page.clone());
             self.layout = layout;
         }
-        let mut actions = frame.input(page, input, &mut self.home_focus)?;
+        let mut actions = frame.input(page, input)?;
         frame.update()?;
         // A click or Enter may commit a value edited in this same frame.
         // Present values to the model before its submit action.

@@ -55,12 +55,21 @@ impl Frame<'_> {
         });
     }
 
-    pub fn input(
-        &mut self,
-        page: &Page,
-        input: &InputFrame,
-        home_focus: &mut usize,
-    ) -> Result<Vec<Action>> {
+    // Pointer presses can change native focus even when a drag cancels the
+    // click. Query it at keydown rather than tracking a second selection.
+    fn home_focus(&self) -> Result<usize> {
+        for (index, (id, ..)) in HOME.iter().enumerate() {
+            let id = CString::new(*id)?;
+            // SAFETY: the frame owns the live context; the ID remains valid
+            // for this synchronous comparison and no element pointer escapes.
+            if unsafe { ffi::zigcraft_rmlui_context_has_focus(self.context(), id.as_ptr()) } {
+                return Ok(index);
+            }
+        }
+        Ok(0)
+    }
+
+    pub fn input(&mut self, page: &Page, input: &InputFrame) -> Result<Vec<Action>> {
         let mut actions = Vec::new();
         for event in &input.events {
             // The generic Enter shortcut activates the page default. Home
@@ -87,10 +96,10 @@ impl Frame<'_> {
                 };
                 if let Some(delta) = delta {
                     if *down && !repeat {
-                        *home_focus = (*home_focus + delta) % HOME.len();
-                        self.focus(HOME[*home_focus].0)?;
+                        let next = (self.home_focus()? + delta) % HOME.len();
+                        self.focus(HOME[next].0)?;
                         if delta == 0 {
-                            actions.push(HOME[*home_focus].2.clone());
+                            actions.push(HOME[next].2.clone());
                         }
                     }
                     continue;
