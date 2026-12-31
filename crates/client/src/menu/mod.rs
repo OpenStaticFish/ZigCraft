@@ -49,6 +49,8 @@ pub struct Menu {
     pub screen: Screen,
     pub bindings: Bindings,
     pub draft: Preferences,
+    active: Preferences,
+    feedback: Option<(&'static str, f64)>,
     parent: Screen,
     catalog: Catalog,
     worlds: Vec<Entry>,
@@ -133,6 +135,8 @@ impl Menu {
                 Screen::Home
             },
             draft: Preferences::new(settings, &bindings),
+            active: Preferences::new(settings, &bindings),
+            feedback: None,
             bindings,
             parent: Screen::Home,
             catalog: Catalog::new(&paths.saves),
@@ -218,10 +222,31 @@ impl Menu {
                 terrains: GeneratorId::ALL.into_iter().map(terrain).collect(),
                 selected: self.form.generator.index(),
             },
-            Screen::Settings => Page::Settings {
-                tab: self.draft.tab,
-                rows: self.draft.rows(&self.presets, None)?,
-            },
+            Screen::Settings => {
+                let dirty = self.changed();
+                let mut rows = self.draft.rows(&self.presets, None)?;
+                if dirty {
+                    self.active.tab = self.draft.tab;
+                    for (i, (row, original)) in rows
+                        .iter_mut()
+                        .zip(self.active.rows(&self.presets, None)?)
+                        .enumerate()
+                    {
+                        let recording = self.draft.tab == 5
+                            && self.draft.capture.is_some_and(|(action, _)| {
+                                crate::bindings::Action::ALL.get(i) == Some(&action)
+                            });
+                        if row.value != original.value && !recording {
+                            row.active = Some(original.value);
+                        }
+                    }
+                }
+                Page::Settings {
+                    tab: self.draft.tab,
+                    rows,
+                    dirty,
+                }
+            }
             Screen::ResourcePacks | Screen::Environment => {
                 let packs = self.screen == Screen::ResourcePacks;
                 let active = if packs {
@@ -230,7 +255,7 @@ impl Menu {
                     &self.draft.settings.environment_map
                 };
                 let selected = self.choices.iter().position(|s| s == active);
-                let status = format!("Active   /   {active}");
+                let status = format!("Active: {active}");
                 let rows = self
                     .choices
                     .iter()
@@ -274,14 +299,34 @@ impl Menu {
     pub fn applied(&mut self) {
         self.bindings.clone_from(&self.draft.bindings);
         if self.screen == Screen::Settings {
+            if self.changed() {
+                self.feedback = Some(("Settings applied", 2.5));
+            }
             self.screen = self.parent;
         }
+    }
+
+    fn changed(&self) -> bool {
+        self.draft.settings != self.active.settings || self.draft.bindings != self.active.bindings
+    }
+
+    pub(crate) fn feedback(&mut self, dt: f64) -> Option<&'static str> {
+        let (message, remaining) = self.feedback?;
+        if remaining <= dt || !matches!(self.screen, Screen::Home | Screen::Paused) {
+            self.feedback = None;
+            return None;
+        }
+        self.feedback = Some((message, remaining - dt));
+        Some(message)
     }
 
     fn confirm(&mut self) -> Result<()> {
         match &self.modal {
             Some(Modal::Rename(text)) => {
-                self.catalog.rename(&self.selection()?.dir, name(text)?)?
+                // A bad draft already has inline feedback. Preserve the field,
+                // selection and caret instead of rescanning the catalog.
+                let Ok(valid) = name(text) else { return Ok(()) };
+                self.catalog.rename(&self.selection()?.dir, valid)?
             }
             Some(Modal::Delete) => self.catalog.delete(&self.selection()?.dir)?,
             Some(Modal::Clear) => {
@@ -318,6 +363,7 @@ impl Menu {
             (S::Paused, A::QuitToTitle) => return Ok(Transition::Title),
             (S::Home | S::Paused, A::Settings) => {
                 self.draft = Preferences::new(settings, &self.bindings);
+                self.active = Preferences::new(settings, &self.bindings);
                 self.parent = self.screen;
                 self.screen = S::Settings;
             }
@@ -343,7 +389,12 @@ impl Menu {
                     return Ok(Transition::Apply);
                 }
             }
-            (S::Settings, A::Cancel | A::Back) => self.screen = self.parent,
+            (S::Settings, A::Cancel | A::Back) => {
+                if self.changed() {
+                    self.feedback = Some(("Changes discarded", 2.5));
+                }
+                self.screen = self.parent;
+            }
             (S::Settings, A::Tab(i)) if i < TABS.len() => self.draft.tab = i,
             (S::Settings, A::Adjust(i, dir)) => {
                 self.draft.rows(&self.presets, Some((i, dir)))?;
@@ -375,19 +426,28 @@ impl Menu {
                     self.form.generator = generator;
                 }
             }
-            (S::Create, A::Continue) => {
-                let name = name(&self.form.name)?.to_owned();
+            (S::Create, action @ (A::Continue | A::QuickCreate))
+                if self.form.step == 0 || action == A::Continue =>
+            {
+                let Ok(name) = name(&self.form.name) else {
+                    return Ok(Transition::None);
+                };
+                if zc_rmlui::seed_help(&self.form.seed).is_err() {
+                    return Ok(Transition::None);
+                }
                 if self.form.seed.trim().is_empty() {
                     self.form.seed = random_seed();
                 }
-                if self.form.step < 2 {
+                if self.form.step < 2 && action == A::Continue {
                     self.form.step += 1;
                 } else {
                     let entry = self.catalog.create(
-                        &name,
+                        name,
                         zc_worldgen::parse_seed(&self.form.seed),
                         self.form.generator,
                     )?;
+                    // A new world supersedes any older library selection.
+                    self.selected = None;
                     return Ok(Transition::Open(entry));
                 }
             }
@@ -463,6 +523,104 @@ mod tests {
     }
 
     #[test]
+    fn default_creation_and_invalid_submissions_preserve_the_draft() -> Result<()> {
+        use Action::*;
+        let dir = tempfile::tempdir()?;
+        let mut m = menu(dir.path());
+        let s = crate::Settings::default();
+        for action in [
+            Play,
+            NewWorld,
+            Seed("18446744073709551616".into()),
+            Continue,
+            QuickCreate,
+        ] {
+            assert!(matches!(m.act(action, &s)?, Transition::None));
+        }
+        assert_eq!(m.form.step, 0);
+        assert!(m.catalog.scan()?.is_empty());
+        m.act(Seed(String::new()), &s)?;
+        let Transition::Open(entry) = m.act(QuickCreate, &s)? else {
+            panic!()
+        };
+        assert_eq!(entry.level.generator, GeneratorId::default());
+        assert_eq!(entry.level.seed.to_string(), m.form.seed);
+        m.library()?;
+        for action in [Rename, RenameText("   ".into()), Confirm] {
+            m.act(action, &s)?;
+        }
+        assert_eq!(m.modal, Some(Modal::Rename("   ".into())));
+        assert_eq!(m.catalog.scan()?[0].level.name, "World 1");
+        let long = "W".repeat(64);
+        m.act(RenameText(long.clone()), &s)?;
+        m.act(Confirm, &s)?;
+        assert_eq!(m.selection()?.level.name, long);
+        assert_eq!(m.selection()?.dir, entry.dir);
+        Ok(())
+    }
+
+    #[test]
+    fn controller_wraps_a_long_library_and_cannot_move_a_pending_deletion() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut m = menu(dir.path());
+        let s = crate::Settings::default();
+        for seed in 0..24 {
+            m.catalog
+                .create(&format!("World {seed}"), seed, GeneratorId::Flat)?;
+        }
+        m.library()?;
+        let mut frame = InputFrame::default();
+        frame.button(ButtonId::Pad(PadButton::Up), true);
+        m.route_input(&mut frame, false);
+        assert_eq!(m.selected, Some(23));
+        let selected = m.selection()?.dir.clone();
+        m.act(Action::Delete, &s)?;
+        frame.button(ButtonId::Pad(PadButton::Down), true);
+        m.route_input(&mut frame, false);
+        m.act(Action::Cancel, &s)?;
+        m.library()?;
+        assert_eq!(m.selection()?.dir, selected);
+        assert_eq!(m.worlds.len(), 24);
+        Ok(())
+    }
+
+    #[test]
+    fn draft_tracks_active_values_across_tabs_and_reports_only_successful_apply() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut m = menu(dir.path());
+        let s = crate::Settings::default();
+        for a in [Action::Settings, Action::Tab(1), Action::Adjust(0, 1)] {
+            m.act(a, &s)?;
+        }
+        let Some(Page::Settings {
+            rows, dirty: true, ..
+        }) = m.page()?
+        else {
+            panic!()
+        };
+        assert_eq!(rows[0].active, Some(format!("{:.0}°", s.fov)));
+        assert!(rows[0].detail.contains("30–120"));
+        m.act(Action::Tab(4), &s)?;
+        assert!(matches!(
+            m.page()?,
+            Some(Page::Settings { dirty: true, .. })
+        ));
+        m.act(Action::Tab(1), &s)?;
+        m.act(Action::Adjust(0, -1), &s)?;
+        assert!(matches!(
+            m.page()?,
+            Some(Page::Settings { dirty: false, .. })
+        ));
+        m.act(Action::Adjust(0, 1), &s)?;
+        assert!(matches!(m.act(Action::Apply, &s)?, Transition::Apply));
+        assert_eq!(m.feedback(0.), None);
+        m.applied();
+        assert_eq!(m.feedback(0.), Some("Settings applied"));
+        assert_eq!(m.feedback(3.), None);
+        Ok(())
+    }
+
+    #[test]
     fn changes_can_be_discarded_and_settings_return_to_pause() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let mut m = menu(dir.path());
@@ -478,6 +636,7 @@ mod tests {
         }
         assert_ne!(m.draft.settings, s);
         assert_eq!(m.screen, Screen::Paused);
+        assert_eq!(m.feedback(0.), Some("Changes discarded"));
         m.act(Action::Settings, &s)?;
         assert_eq!(m.draft.settings, s);
         Ok(())

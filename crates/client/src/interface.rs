@@ -431,8 +431,10 @@ impl Interface {
             self.warning = None;
         }
         let failures = self.save_alert.count(&view.play.world);
+        let feedback = self.menu.feedback(view.dt);
         if gameplay_hud
             || page.is_some()
+            || feedback.is_some()
             || failures > 0
             || self.warning.is_some()
             || matches!(self.menu.screen, Screen::Inventory | Screen::Map)
@@ -499,6 +501,25 @@ impl Interface {
                         if self.overlays.interactive {
                             self.overlays.menu(ctx, view.settings, view.play, wireframe);
                         }
+                    }
+                    if let Some(message) = feedback {
+                        let painter = ctx.layer_painter(egui::LayerId::new(
+                            egui::Order::Foreground,
+                            "menu-feedback".into(),
+                        ));
+                        let center = ctx.content_rect().center_bottom() - egui::vec2(0., 28.);
+                        painter.rect_filled(
+                            egui::Rect::from_center_size(center, egui::vec2(220., 40.)),
+                            6,
+                            crate::gui::theme::PANEL,
+                        );
+                        painter.text(
+                            center,
+                            egui::Align2::CENTER_CENTER,
+                            message,
+                            egui::FontId::proportional(crate::gui::theme::BODY),
+                            crate::gui::theme::MINT,
+                        );
                     }
                     if failures > 0 || self.warning.is_some() {
                         egui::Area::new("alert".into())

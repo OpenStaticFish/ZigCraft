@@ -9,12 +9,7 @@ use zc_platform::{ButtonId, InputFrame};
 use zc_rmlui::Setting;
 
 pub const TABS: [&str; 6] = [
-    "Display",
-    "Camera",
-    "World",
-    "Rendering",
-    "Audio",
-    "Controls",
+    "Display", "Camera", "World", "Graphics", "Sound", "Controls",
 ];
 const SIZES: [(u32, u32); 7] = [
     (1280, 720),
@@ -85,6 +80,7 @@ impl Preferences {
                     detail: $detail.into(),
                     value: $value.into(),
                     toggle: $toggle,
+                    active: None,
                 })
             };
         }
@@ -103,7 +99,17 @@ impl Preferences {
                     s.$field = ((s.$field as f64 + f64::from(direction) * $step as f64)
                         .clamp($min as f64, $max as f64)) as _;
                 }
-                row!($title, $detail, format!($fmt, s.$field), false);
+                let limits = if ($max as f64) == i32::MAX as f64 {
+                    format!("{}+", $min)
+                } else {
+                    format!("{}–{}", $min, $max)
+                };
+                row!(
+                    $title,
+                    format!("{}   ·   {limits}", $detail),
+                    format!($fmt, s.$field),
+                    false
+                );
             }};
         }
         macro_rules! choice {

@@ -128,7 +128,7 @@ impl Session<'_> {
     fn change_world(&mut self, config: WorldConfig, preview: bool) -> Result<()> {
         self.play
             .prepare_close()
-            .context("finish saving current world")?;
+            .context("Could not save. Your world is still open. Check disk space and retry")?;
         let mut next = Play::open(config, &self.host.settings, self.host.materials.tiles, None)?;
         if preview {
             preview_camera(&mut next);
@@ -196,9 +196,9 @@ impl Session<'_> {
         match self.ui.menu.act(action, &self.host.settings)? {
             Transition::Exit => return Ok(true),
             Transition::None => {}
-            Transition::Title => {
-                self.change_world(preview_config(self.args, &self.host.settings), true)?
-            }
+            Transition::Title => self
+                .change_world(preview_config(self.args, &self.host.settings), true)
+                .context("Could not return to the menu")?,
             Transition::Open(entry) => {
                 let config = WorldConfig {
                     seed: entry.level.seed,
@@ -210,7 +210,8 @@ impl Session<'_> {
                     workers: self.args.worker_count(),
                     ..WorldConfig::default()
                 };
-                self.change_world(config, false)?;
+                self.change_world(config, false)
+                    .context("Could not open world")?;
             }
             Transition::Apply => self.apply()?,
         }
@@ -451,6 +452,11 @@ impl Session<'_> {
                     }
                 }
                 if before != self.ui.menu.screen {
+                    if matches!(before, Screen::Library | Screen::Create)
+                        && self.ui.menu.screen == Screen::Playing
+                    {
+                        loading = !no_hud && !freeze;
+                    }
                     tracing::debug!(screen=?self.ui.menu.screen,"screen changed");
                     clock.last = Instant::now();
                     break;

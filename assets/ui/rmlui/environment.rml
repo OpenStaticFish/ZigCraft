@@ -7,20 +7,18 @@
     <div class="page">
       <div class="shell medium">
         <div class="header">
-          <div class="kicker">LIGHT PROBE</div>
-          <h1>Environment</h1>
-          <p class="copy">Choose the sky probe that lights the scene. Changes apply immediately.</p>
-          <div id="status" class="header-meta">READY</div>
+          <div class="kicker">APPEARANCE</div>
+          <h1>Sky &amp; lighting</h1>
+          <p id="status" class="copy"></p>
         </div>
         <div class="content">
           <div class="pane">
-            <div class="pane-header"><span class="section-label">AVAILABLE ENVIRONMENTS</span></div>
             <div id="environment-list" class="pane-body"></div>
           </div>
         </div>
         <div class="footer">
-          <span class="status">HDR and EXR files in the working directory are listed here.</span>
-          <div class="footer-right"><button id="back">BACK</button></div>
+          <span class="status">Selecting an environment applies it immediately.</span>
+          <div class="footer-right"><button id="back">Back</button></div>
         </div>
       </div>
     </div>

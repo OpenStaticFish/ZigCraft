@@ -85,6 +85,7 @@ size_t zigcraft_rmlui_document_get_value(ZigCraftRmlUiDocument *document, const 
 bool zigcraft_rmlui_document_set_value(ZigCraftRmlUiDocument *document, const char *element_id, const char *value);
 bool zigcraft_rmlui_document_set_disabled(ZigCraftRmlUiDocument *document, const char *element_id, bool disabled);
 bool zigcraft_rmlui_document_focus(ZigCraftRmlUiDocument *document, const char *element_id, bool focus_visible);
+void zigcraft_rmlui_document_reveal(ZigCraftRmlUiDocument *document, const char *element_id);
 bool zigcraft_rmlui_context_has_focus(ZigCraftRmlUiContext *context, const char *element_id);
 bool zigcraft_rmlui_activate_focused_button(ZigCraftRmlUiContext *context);
 

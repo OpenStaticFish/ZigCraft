@@ -207,6 +207,30 @@ impl Frame<'_> {
                     ..
                 } => match button {
                     PadButton::South => self.confirm(page, &mut actions),
+                    PadButton::Up | PadButton::Down => {
+                        // The client handles selection in the library. On other
+                        // pages traverse native focus just like Shift+Tab / Tab.
+                        let modifiers = if *button == PadButton::Up {
+                            SDL_KMOD_SHIFT
+                        } else {
+                            SDL_KMOD_NONE
+                        };
+                        for down in [true, false] {
+                            self.event(SDL_Event {
+                                key: SDL_KeyboardEvent {
+                                    r#type: if down {
+                                        SDL_EVENT_KEY_DOWN
+                                    } else {
+                                        SDL_EVENT_KEY_UP
+                                    },
+                                    key: SDLK_TAB,
+                                    r#mod: modifiers,
+                                    down,
+                                    ..Default::default()
+                                },
+                            });
+                        }
+                    }
                     PadButton::East | PadButton::Back | PadButton::Start => {
                         actions.extend(page.escape())
                     }

@@ -7,20 +7,18 @@
     <div class="page">
       <div class="shell medium">
         <div class="header">
-          <div class="kicker">ASSETS</div>
-          <h1>Resource Packs</h1>
-          <p class="copy">Choose the block texture pack used by your worlds. Changes apply immediately.</p>
-          <div id="status" class="header-meta">READY</div>
+          <div class="kicker">APPEARANCE</div>
+          <h1>Resource packs</h1>
+          <p id="status" class="copy"></p>
         </div>
         <div class="content">
           <div class="pane">
-            <div class="pane-header"><span class="section-label">AVAILABLE PACKS</span></div>
             <div id="pack-list" class="pane-body"></div>
           </div>
         </div>
         <div class="footer">
-          <span class="status">Your selection is saved immediately.</span>
-          <div class="footer-right"><button id="back">BACK</button></div>
+          <span class="status">Selecting a pack applies it immediately.</span>
+          <div class="footer-right"><button id="back">Back</button></div>
         </div>
       </div>
     </div>

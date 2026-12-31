@@ -271,6 +271,14 @@ impl Frame<'_> {
         Ok(())
     }
 
+    pub fn reveal(&mut self, id: &str) -> Result<()> {
+        let document = self.document()?;
+        let element = CString::new(id)?;
+        // SAFETY: the live document and element id are borrowed only for this call.
+        unsafe { zigcraft_rmlui_document_reveal(document, element.as_ptr()) }
+        Ok(())
+    }
+
     pub fn update(&mut self) -> Result<()> {
         // SAFETY: a live context is held exclusively by this frame.
         let success = unsafe { zigcraft_rmlui_context_update(self.context()) };

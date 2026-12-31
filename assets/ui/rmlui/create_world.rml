@@ -7,9 +7,9 @@
     <div class="page">
       <div class="shell medium">
         <div class="header">
-          <div class="kicker">NEW WORLD</div>
-          <h1>CREATE WORLD</h1>
-          <p id="wizard-subtitle" class="copy">Name the world and choose how its seed is generated.</p>
+          <div class="kicker">WORLD LIBRARY</div>
+          <h1>New world</h1>
+          <p id="wizard-subtitle" class="copy"></p>
         </div>
 
         <div class="content">
@@ -21,19 +21,19 @@
 
           <div class="wizard-body">
             <div id="details-page" class="wizard-page active">
-              <label for="world-name">WORLD NAME</label>
-              <input id="world-name" type="text" maxlength="64" placeholder="ENTER A WORLD NAME" />
+              <label for="world-name">World name</label>
+              <input id="world-name" type="text" maxlength="64" placeholder="Enter a world name" />
               <div id="name-error" class="field-error"></div>
-              <label for="world-seed">SEED</label>
+              <label for="world-seed">Seed (optional)</label>
               <div class="input-row">
-                <div class="input-grow"><input id="world-seed" type="text" maxlength="32" placeholder="LEAVE BLANK FOR RANDOM" /></div>
-                <button id="random-seed">RANDOMIZE</button>
+                <div class="input-grow"><input id="world-seed" type="text" maxlength="64" placeholder="Leave blank for a random seed" /></div>
+                <button id="random-seed">Randomize</button>
               </div>
-              <span class="help">A blank seed creates a new random world.</span>
+              <span class="help" id="seed-help"></span>
             </div>
 
             <div id="terrain-page" class="wizard-page">
-              <p class="copy">Pick the generator that will shape this world.</p>
+              <p class="copy">Select a generator, then review the details.</p>
               <div id="terrain-rows" class="cards"></div>
             </div>
 
@@ -45,7 +45,10 @@
 
         <div class="footer">
           <button id="wizard-back">CANCEL</button>
-          <div class="footer-right"><button id="wizard-continue" class="primary">CONTINUE</button></div>
+          <div class="footer-right">
+            <button id="wizard-continue" class="primary">Choose terrain</button>
+            <button id="quick-create" class="primary">Create and play</button>
+          </div>
         </div>
       </div>
     </div>
