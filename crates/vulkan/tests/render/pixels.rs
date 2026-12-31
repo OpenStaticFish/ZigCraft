@@ -48,6 +48,90 @@ fn changed_pixels(a: &Capture, b: &Capture) -> usize {
 
 #[test]
 #[ignore = "requires Vulkan and validation layers"]
+fn atlas_repeats_filter_inside_one_tile_and_keep_cutout_coverage() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.debug_channel = 6;
+    f.settings.anisotropic_filtering = 16;
+    // A green checkerboard surrounded by red on every side. Even the
+    // coarsest mip must average only the 16x16 texels of tile 17.
+    let mut atlas = [255, 0, 0, 255].repeat(256 * 256);
+    for y in 16..32 {
+        for x in 16..32 {
+            let i = (y * 256 + x) * 4;
+            let green = if (x + y) % 2 == 0 { 255 } else { 0 };
+            atlas[i..i + 4].copy_from_slice(&[0, green, 0, 255]);
+        }
+    }
+    // Compare identical draws with different neighbours. Tone mapping
+    // mixes RGB channels, so even a pure green input can read back red.
+    let mut control = atlas.clone();
+    for texel in control.as_chunks_mut::<4>().0 {
+        if texel[0] == 255 {
+            texel.copy_from_slice(&[0, 0, 255, 255]);
+        }
+    }
+    for repeats in [0x3c00, 0x5000, 0x5c00] {
+        // 1, 32, 256 in binary16
+        let mut vertices = quad();
+        for v in &mut vertices {
+            v.packed_meta |= 17;
+            v.uv = v.uv.map(|u| if u == 0 { 0 } else { repeats });
+        }
+        let mesh = r.upload_mesh(&vertices)?;
+        f.draws = vec![Draw::new(mesh, Vec3::NEG_Z * 3., Layer::Opaque)];
+        r.set_texture(TextureId::ATLAS, 256, 256, &atlas)?;
+        f.settings.atlas_mipmaps = false;
+        let point = capture(&mut r, &f)?;
+        f.settings.atlas_mipmaps = true;
+        let filtered = capture(&mut r, &f)?;
+        r.set_texture(TextureId::ATLAS, 256, 256, &control)?;
+        let blue_neighbours = capture(&mut r, &f)?;
+        assert_eq!(changed_pixels(&filtered, &blue_neighbours), 0, "tile bleed");
+        if repeats == 0x3c00 {
+            assert_eq!(changed_pixels(&point, &filtered), 0, "magnification");
+        } else {
+            for y in 65..115 {
+                for x in 135..185 {
+                    let [red, green, blue, _] = pixel(&filtered, x, y);
+                    assert!(green > 80 && green > red.max(blue), "alias at {x},{y}");
+                }
+            }
+            assert!(changed_pixels(&point, &filtered) > 2000);
+        }
+    }
+    for texel in atlas.as_chunks_mut::<4>().0 {
+        texel[3] = texel[1];
+    }
+    r.set_texture(TextureId::ATLAS, 256, 256, &atlas)?;
+    let filtered = capture(&mut r, &f)?;
+    f.settings.atlas_mipmaps = false;
+    let point = capture(&mut r, &f)?;
+    assert_eq!(changed_pixels(&point, &filtered), 0, "cutout mask");
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn scaled_scene_keeps_single_pixel_ui_at_display_resolution() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.ui.rect([159., 89., 1., 1.], [1., 0., 0., 1.]);
+    f.settings.resolution_scale = 0.5;
+    for (adaptive, expected) in [(false, 0.5), (true, 0.75), (false, 0.5)] {
+        f.settings.dynamic_resolution_enabled = adaptive;
+        f.settings.dynamic_resolution_max_scale = 0.75;
+        let output = r.render(&f)?;
+        assert_eq!(output.stats.resolution_scale, expected);
+        let image = output.capture.unwrap();
+        assert_eq!([image.width, image.height], [320, 180]);
+        assert_eq!(pixel(&image, 159, 89), [255, 0, 0, 255]);
+        assert_ne!(pixel(&image, 160, 89), [255, 0, 0, 255]);
+    }
+    assert_eq!(r.backend().validation_errors(), 0);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
 fn debug_views_read_the_packed_channels_and_all_four_cascades() -> Result<()> {
     let (mut r, mut f) = fixture()?;
     r.set_texture(TextureId::ATLAS, 16, 16, &[15, 255, 20, 255].repeat(256))?;

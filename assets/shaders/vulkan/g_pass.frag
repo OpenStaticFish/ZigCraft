@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "atlas.glsl"
 
 layout(location = 1) flat in vec3 vNormal;
 layout(location = 2) in vec2 vTexCoord;
@@ -35,18 +37,11 @@ layout(set = 0, binding = 0) uniform GlobalUniforms {
 
 void main() {
     vec3 N = normalize(vNormal);
-    // Calculate UV coordinates in atlas
-    vec2 atlasSize = vec2(16.0, 16.0);
-    vec2 tileSize = 1.0 / atlasSize;
-    vec2 tilePos = vec2(mod(float(vTileID), atlasSize.x), floor(float(vTileID) / atlasSize.x));
-    vec2 tiledUV = fract(vTexCoord);
-    tiledUV = clamp(tiledUV, 0.001, 0.999);
-    vec2 uv = (tilePos + tiledUV) * tileSize;
-
-    if (texture(uTexture, uv).a < 0.1) discard;
+    AtlasUV uv = atlasUV(vTileID, vTexCoord);
+    if (atlasPoint(uTexture, uv).a < 0.1) discard;
 
     if (global.lighting.z > 0.5 && global.pbr_params.x > 1.5) {
-        vec3 normalMapValue = texture(uNormalMap, uv).rgb * 2.0 - 1.0;
+        vec3 normalMapValue = atlasSample(uNormalMap, uv, global.render_flags.x > 0.5).rgb * 2.0 - 1.0;
         mat3 TBN = mat3(normalize(vTangent), normalize(vBitangent), N);
         N = normalize(TBN * normalMapValue);
     }

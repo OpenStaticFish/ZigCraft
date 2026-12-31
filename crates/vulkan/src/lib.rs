@@ -263,6 +263,28 @@ impl Vulkan {
                 self.targets = None;
             }
             let next = Targets::new(&self.gpu, key, self.targets.as_deref())?;
+            if !scale_only {
+                let atlas = self.textures.get(TextureId::ATLAS);
+                let settings = commands.frame.settings;
+                let filtered =
+                    settings.atlas_mipmaps && atlas.linear_filter && atlas.range.level_count > 1;
+                tracing::info!(
+                    display = ?key.output,
+                    scene = ?key.size,
+                    msaa = key.samples.as_raw(),
+                    taa = key.taa,
+                    fxaa = key.fxaa,
+                    tile = atlas.extent.width / 16,
+                    levels = atlas.range.level_count,
+                    filtered,
+                    anisotropy = if filtered && self.gpu.anisotropy {
+                        f32::from(settings.anisotropic_filtering).clamp(1., self.gpu.limits.max_sampler_anisotropy)
+                    } else {
+                        1.
+                    },
+                    "Vulkan scene targets"
+                );
+            }
             if let Some(old) = self.targets.replace(Box::new(next))
                 && old.initialized
                 && self.slots[other].submitted.is_some()

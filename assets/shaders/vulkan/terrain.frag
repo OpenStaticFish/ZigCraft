@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "atlas.glsl"
 
 layout(location = 0) in vec3 vColor;
 layout(location = 1) flat in vec3 vNormal;
@@ -28,7 +30,7 @@ layout(set = 0, binding = 0) uniform GlobalUniforms {
     vec4 reserved0;
     vec4 params; // x = time, y = fog_density, z = fog_enabled, w = sun_intensity
     vec4 lighting; // x = ambient, y = use_texture, z = pbr_enabled, w = reserved
-    vec4 render_flags; // z = PBR material maps enabled
+    vec4 render_flags; // x = atlas mipmaps, z = post effects
     vec4 shadow_params; // x = pcf_samples, y = cascade_blend, z = shadow strength, w = apply to beauty
     vec4 pbr_params; // x = pbr_quality, y = exposure, z = saturation, w = ssao_strength
     vec4 volumetric_params; // x = enabled, y = density, z = steps, w = scattering
@@ -76,23 +78,19 @@ layout(set = 0, binding = 11) uniform sampler3D uLPVGrid;       // LPV SH Red ch
 layout(set = 0, binding = 12) uniform sampler3D uLPVGridG;      // LPV SH Green channel
 layout(set = 0, binding = 13) uniform sampler3D uLPVGridB;      // LPV SH Blue channel
 
-vec3 sampleTileAverage(vec2 tileBase) {
-    const float TILE_SIZE = 1.0 / 16.0;
-    vec4 s0 = texture(uTexture, tileBase + vec2(0.25, 0.25) * TILE_SIZE);
-    vec4 s1 = texture(uTexture, tileBase + vec2(0.75, 0.25) * TILE_SIZE);
-    vec4 s2 = texture(uTexture, tileBase + vec2(0.25, 0.75) * TILE_SIZE);
-    vec4 s3 = texture(uTexture, tileBase + vec2(0.75, 0.75) * TILE_SIZE);
-
-    vec4 samples[4] = vec4[](s0, s1, s2, s3);
+vec3 sampleTileAverage(AtlasUV uv) {
     vec3 sum = vec3(0.0);
     float weight = 0.0;
     for (int i = 0; i < 4; i++) {
-        float w = smoothstep(0.05, 0.5, samples[i].a);
-        sum += samples[i].rgb * w;
+        uv.local = vec2(0.25) + vec2(i % 2, i / 2) * 0.5;
+        vec4 texel = atlasPoint(uTexture, uv);
+        float w = smoothstep(0.05, 0.5, texel.a);
+        sum += texel.rgb * w;
         weight += w;
     }
     if (weight <= 0.001) {
-        return texture(uTexture, tileBase + vec2(0.5) * TILE_SIZE).rgb;
+        uv.local = vec2(0.5);
+        return atlasPoint(uTexture, uv).rgb;
     }
     return sum / weight;
 }
@@ -498,16 +496,14 @@ void main() {
     float viewDistance = length(vFragPosWorld);
     float textureDetail = 1.0 - smoothstep(TEXTURE_FADE_START, TEXTURE_FADE_END, viewDistance);
 
-    vec2 tileBase = vec2(mod(float(vTileID), 16.0), floor(float(vTileID) / 16.0)) * (1.0 / 16.0);
-    vec2 tiledUV = fract(vTexCoord);
-    tiledUV = clamp(tiledUV, 0.001, 0.999);
-    vec2 uv = tileBase + tiledUV * (1.0 / 16.0);
+    AtlasUV uv = atlasUV(vTileID, vTexCoord);
+    bool mipmaps = global.render_flags.x > 0.5;
 
     bool isCloud = vCloud > 0.5;
     vec3 N = normalize(vNormal);
     vec4 normalMapSample = vec4(0.5, 0.5, 1.0, 0.0);
     if (!isCloud && global.lighting.z > 0.5 && global.pbr_params.x > 1.5 && textureDetail > 0.2) {
-        normalMapSample = texture(uNormalMap, uv);
+        normalMapSample = atlasSample(uNormalMap, uv, mipmaps);
         vec3 T = normalize(vTangent - N * dot(N, vTangent));
         float handedness = dot(cross(N, T), vBitangent) < 0.0 ? -1.0 : 1.0;
         mat3 TBN = mat3(T, normalize(cross(N, T)) * handedness, N);
@@ -542,15 +538,22 @@ void main() {
     float ao = mix(1.0, vAO, mix(0.4, 0.05, clamp(viewDistance / AO_FADE_DISTANCE, 0.0, 1.0)));
 
     vec3 albedo = vColor;
+    vec4 texColor = vec4(1.0);
     float roughness = 0.85;
     if (!isCloud && global.lighting.y > 0.5) {
-        vec4 texColor = texture(uTexture, uv);
-        if (texColor.a < 0.1) discard;
-        outputAlpha = texColor.a;
-        vec3 flatTexColor = sampleTileAverage(tileBase) * vColor;
-        albedo = mix(flatTexColor, texColor.rgb * vColor, textureDetail);
+        // Keep the same binary coverage as depth and shadow draws.
+        vec4 base = atlasPoint(uTexture, uv);
+        outputAlpha = base.a;
+        if (outputAlpha < 0.1) discard;
+        texColor = atlasSample(uTexture, uv, mipmaps);
+        // Atlas blits average straight RGB, including arbitrary colours in
+        // transparent texels. Don't tint the surviving cutout fragments.
+        if (texColor.a < 1.0) texColor = base;
+        albedo = texColor.rgb * vColor;
+        if (textureDetail < 1.0)
+            albedo = mix(sampleTileAverage(uv) * vColor, albedo, textureDetail);
         if (global.lighting.z > 0.5 && global.pbr_params.x > 0.5) {
-            roughness = texture(uRoughnessMap, uv).r;
+            roughness = atlasSample(uRoughnessMap, uv, mipmaps).r;
         }
     }
     vec3 V = normalize(-vFragPosWorld);
@@ -605,7 +608,6 @@ void main() {
                 color = vec3(fract(tid * 0.618), fract(tid * 0.381), fract(tid * 0.236));
             }
         } else if (debugChannel < DEBUG_TEX_COLOR + 0.5) {
-            vec4 texColor = texture(uTexture, uv);
             color = texColor.rgb;
         } else if (debugChannel < DEBUG_DIRECT_KEY + 0.5) {
             color = mix(vec3(0.02, 0.02, 0.02), vec3(1.0, 0.80, 0.28), debugDirectKey);

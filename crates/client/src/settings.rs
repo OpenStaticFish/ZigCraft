@@ -201,7 +201,7 @@ impl Default for Settings {
             indirect: false,
             gpu_culling: false,
             shadow_indirect: true,
-            atlas_mipmaps: false,
+            atlas_mipmaps: true,
             resolution_scale: 1.,
             debug_channel: 0,
             extensions: BTreeMap::new(),
@@ -443,7 +443,6 @@ impl Settings {
             .map_or(self.lpv_quality_preset.min(2), |i| i as u32);
         self.taa_blend_factor = self.taa_blend_factor.clamp(0., 1.);
         self.taa_velocity_rejection = self.taa_velocity_rejection.clamp(0., 1.);
-        self.fxaa_enabled &= !self.taa_enabled;
         self.volumetric_steps = self.volumetric_steps.clamp(1, 128);
         self.dynamic_resolution_min_scale = self.dynamic_resolution_min_scale.clamp(0.25, 1.);
         self.dynamic_resolution_max_scale = self
@@ -486,6 +485,7 @@ impl Settings {
         self.water_quality = 0;
     }
     pub fn lighting_fixture(&mut self) {
+        self.atlas_mipmaps = false;
         self.window_width = 1920;
         self.window_height = 1080;
         self.render_distance = 4;
@@ -563,7 +563,9 @@ impl Settings {
             taa_velocity_rejection: self.taa_velocity_rejection,
             anisotropic_filtering: self.anisotropic_filtering,
             atlas_mipmaps: self.atlas_mipmaps,
-            fxaa: self.fxaa_enabled && !self.taa_enabled,
+            // The pass graph gives active TAA priority. Retain the user's
+            // fallback if the geometry prepass is unavailable.
+            fxaa: self.fxaa_enabled,
             bloom: self.bloom_enabled,
             bloom_intensity: self.bloom_intensity,
             vignette: if self.vignette_enabled {
@@ -588,6 +590,29 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn saved_sampling_choices_survive_temporal_aa_and_prepass_changes() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("graphics.json");
+        let mut settings = Settings {
+            atlas_mipmaps: false,
+            resolution_scale: 0.75,
+            taa_enabled: true,
+            fxaa_enabled: true,
+            ..Default::default()
+        };
+        settings.save(&path)?;
+        settings = Settings::load(&path)?;
+        assert!(settings.render(false).taa_active());
+        settings.geometry_prepass = false;
+        let render = settings.render(false);
+        assert!(!render.taa_active() && render.fxaa);
+        assert!(!render.atlas_mipmaps);
+        assert_eq!(render.resolution_scale, 0.75);
+        settings.fxaa_enabled = false;
+        assert!(!settings.render(false).fxaa);
+        Ok(())
+    }
     #[test]
     fn legacy_debug_flags_respect_priority_and_a_saved_off_selection() -> Result<()> {
         let dir = tempfile::tempdir()?;
@@ -671,6 +696,7 @@ mod tests {
         };
         for name in presets.names() {
             presets.apply(&mut s, name).unwrap();
+            assert_eq!(s.atlas_mipmaps, !name.eq_ignore_ascii_case("low"));
         }
         s.set_lpv_quality(2);
         presets.apply(&mut s, "low").unwrap();

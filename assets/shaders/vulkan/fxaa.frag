@@ -43,7 +43,8 @@ void main() {
     vec2 dir;
     dir.x = -((lumaNW + lumaNE) - (lumaSW + lumaSE));
     dir.y =  ((lumaNW + lumaSW) - (lumaNE + lumaSE));
-    if (all(equal(dir, vec2(0.0)))) {
+    float contrast = lumaMax - lumaMin;
+    if (contrast < max(0.03125, lumaMax * 0.125)) {
         outColor = vec4(rgbM, 1.0);
         return;
     }
@@ -72,9 +73,19 @@ void main() {
     float lumaB = luminance(rgbB);
     
     // Choose between rgbA and rgbB based on edge detection quality
-    if (lumaB < lumaMin || lumaB > lumaMax) {
-        outColor = vec4(rgbA, 1.0);
-    } else {
-        outColor = vec4(rgbB, 1.0);
+    vec3 result = (lumaB < lumaMin || lumaB > lumaMax) ? rgbA : rgbB;
+
+    // Opposing diagonals cancel at single-pixel peaks and thin silhouettes.
+    // Only blend high-contrast outliers: a straight block edge has just one
+    // opposing axial neighbour, and a square corner has two.
+    if (contrast > 0.125) {
+        vec3 axial = 0.25 * (
+            texelFetch(uColorBuffer, ivec2(lo.x, p.y), 0).rgb +
+            texelFetch(uColorBuffer, ivec2(hi.x, p.y), 0).rgb +
+            texelFetch(uColorBuffer, ivec2(p.x, lo.y), 0).rgb +
+            texelFetch(uColorBuffer, ivec2(p.x, hi.y), 0).rgb);
+        float outlier = abs(luminance(axial) - lumaM) / contrast;
+        result = mix(result, axial, 0.375 * smoothstep(0.5, 1.0, outlier));
     }
+    outColor = vec4(result, 1.0);
 }

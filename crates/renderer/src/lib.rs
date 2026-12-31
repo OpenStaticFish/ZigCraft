@@ -404,7 +404,7 @@ fn globals(
         // Post effects are independent of the material atlas. In particular,
         // explicit grain and grading work with a non-PBR texture pack.
         render_flags: [
-            0.,
+            flag(s.atlas_mipmaps),
             0.,
             flag(s.vignette > 0. || s.film_grain > 0. || s.color_grading > 0.),
             0.,
