@@ -16,6 +16,7 @@ struct Recording {
     steps: Vec<Step>,
     #[serde(default)]
     show_hand: bool,
+    lpv: Option<bool>,
 }
 
 #[derive(Default, Deserialize)]
@@ -57,6 +58,9 @@ pub fn run<B: Backend>(
     let recording: Recording = serde_json::from_slice(&data)?;
     ensure!(!recording.steps.is_empty(), "empty replay");
     let mut settings = settings.clone();
+    if let Some(enabled) = recording.lpv {
+        settings.lpv_enabled = enabled;
+    }
     play.settle()?;
     scene.sync(renderer, &mut play.world, usize::MAX)?;
     for (index, step) in recording.steps.into_iter().enumerate() {
@@ -117,6 +121,10 @@ pub fn run<B: Backend>(
         let mut input = step.input;
         let ticks = step.ticks.unwrap_or(1);
         ensure!(!step.live || ticks > 0, "live step {index} needs a tick");
+        // Keep PNG compression out of the edit window. Readback still waits
+        // for its submission; this checks frame ordering, not wall-clock time.
+        let mut captures = Vec::new();
+        let mut capture_bytes = 0;
         for tick in 0..ticks {
             play.advance(TICK, input.clone())?;
             input.commands.clear();
@@ -135,13 +143,14 @@ pub fn run<B: Backend>(
                     frame.capture = step.capture_ticks;
                     let rendered = renderer.render(&frame)?;
                     ensure!(rendered.rendered, "skipped live frame in step {index}");
-                    if step.capture_ticks
-                        && let Some(name) = &step.capture
-                    {
-                        crate::capture::write(
-                            &out.join(format!("{name}.{:02}.png", tick + 1)),
-                            &rendered.capture.context("missing live frame")?,
-                        )?;
+                    if step.capture_ticks {
+                        let capture = rendered.capture.context("missing live frame")?;
+                        capture_bytes += capture.rgba.len();
+                        ensure!(
+                            capture_bytes <= 256 << 20,
+                            "step {index} exceeds 256 MiB of live captures"
+                        );
+                        captures.push(capture);
                     }
                 }
             }
@@ -215,9 +224,12 @@ pub fn run<B: Backend>(
         ensure!(rendered.rendered, "replay frame was skipped");
         if let Some(name) = step.capture {
             crate::capture::write(
-                &out.join(name),
+                &out.join(&name),
                 &rendered.capture.context("missing replay capture")?,
             )?;
+            for (i, capture) in captures.iter().enumerate() {
+                crate::capture::write(&out.join(format!("{name}.{:02}.png", i + 1)), capture)?;
+            }
         }
         tracing::info!(
             step = index,

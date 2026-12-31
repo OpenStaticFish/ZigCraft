@@ -3,6 +3,7 @@ use super::{
     jobs::{Completed, DIRECTIONS, MeshInputs, Output, Task, Work},
 };
 use glam::Vec2;
+use std::collections::BTreeSet;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -217,6 +218,10 @@ impl World {
         });
         self.wanted.clear();
         self.wanted.extend(targets.iter().copied());
+        self.edit_seams.retain_mut(|group| {
+            group.retain(|p| self.wanted.contains(p));
+            group.len() > 1
+        });
         self.targets = targets;
         self.center = Some(center);
         self.plan = Some(plan);
@@ -529,17 +534,72 @@ impl World {
         self.drain_meshes_budget(usize::MAX)
     }
 
+    pub(super) fn link_edit(&mut self, a: ChunkPos, b: ChunkPos) {
+        // Coalesce overlapping edits, including both edges of a corner.
+        let mut group = BTreeSet::from([a, b]);
+        self.edit_seams.retain_mut(|other| {
+            if other.contains(&a) || other.contains(&b) {
+                group.append(other);
+                false
+            } else {
+                true
+            }
+        });
+        self.edit_seams.push(group);
+    }
+
+    fn upload_order(&mut self, bytes: usize) -> Vec<ChunkPos> {
+        let mut keys = Vec::with_capacity(self.changed.len());
+        let mut grouped = BTreeSet::new();
+        let mut remaining = bytes;
+        self.edit_seams.retain_mut(|group| {
+            group.retain(|p| self.wanted.contains(p) && self.chunks.contains_key(p));
+            if group.len() < 2 {
+                return false;
+            }
+            let size = group.iter().try_fold(0usize, |total, pos| {
+                let entry = &self.chunks[pos];
+                if entry.dirty != 0 || !self.light_queue.settled(*pos) {
+                    return None;
+                }
+                Some(total + entry.mesh.as_ref()?.bytes())
+            });
+            // A group larger than an entire frame must still make progress
+            // under the normal per-mesh budget once all members are ready.
+            if size.is_some_and(|n| n > bytes) && bytes != 0 {
+                return false;
+            }
+            grouped.extend(group.iter().copied());
+            if let Some(n) = size
+                && n <= remaining
+                && bytes != 0
+            {
+                remaining -= n;
+                keys.extend(group.iter().copied());
+                return false;
+            }
+            true
+        });
+        let first = keys.len();
+        keys.extend(self.changed.difference(&grouped).copied());
+        if let Some(center) = self.center {
+            // Keep the nearest mesh first on upload failure without letting
+            // ordinary uploads consume the bytes reserved for edited seams.
+            let (reserved, ordinary) = keys.split_at_mut(first);
+            for batch in [reserved, ordinary] {
+                batch.sort_unstable_by_key(|&p| (distance(center, p), p));
+            }
+        }
+        keys
+    }
+
     /// Coalesce updates by coordinate. Removals cost no upload budget. An
     /// individual mesh larger than the budget may proceed alone to avoid
     /// starving a high-detail chunk indefinitely.
     pub fn drain_meshes_budget(&mut self, bytes: usize) -> Vec<MeshChange> {
         let mut out = Vec::new();
         let mut used = 0;
-        let mut keys: Vec<_> = self.changed.iter().copied().collect();
-        if let Some(center) = self.center {
-            keys.sort_unstable_by_key(|&p| (distance(center, p), p));
-        }
-        for pos in keys {
+        for pos in self.upload_order(bytes) {
             let (mesh, revision) = if let Some(entry) = self.chunks.get(&pos) {
                 if entry.dirty != 0 || !self.light_queue.settled(pos) {
                     continue;
@@ -780,6 +840,100 @@ mod tests {
         assert_eq!(world.stats().ready, disk_count(6));
         world.load_arrival(center, Vec2::ZERO)?;
         assert_eq!(world.stats().ready, 9);
+        Ok(())
+    }
+
+    #[test]
+    fn a_delayed_border_mesh_keeps_both_old_sides_visible() -> Result<()> {
+        let mut world = World::new(WorldConfig {
+            workers: 1,
+            generator: GeneratorId::Flat,
+            render_distance: 1,
+            ..Default::default()
+        })?;
+        let center = ChunkPos::new(0, 0);
+        let east = ChunkPos::new(1, 0);
+        world.settle(center)?;
+        world.drain_meshes();
+        for block in [BlockId::GLOWSTONE, BlockId::AIR] {
+            world.set_block(15, 70, 8, block)?;
+            world.process_light(usize::MAX);
+            // Accept just one completion, independent of worker speed.
+            world.schedule()?;
+            let first = world.pool.next(true)?.unwrap();
+            assert_eq!(first.pos, center);
+            world.accept(first)?;
+            assert!(!world.changed.contains(&east));
+            assert!(world.changed.contains(&center));
+            assert!(world.drain_meshes().is_empty());
+            world.settle_loaded()?;
+            assert!(world.drain_meshes_budget(0).is_empty());
+            let changes = world.drain_meshes_budget(16 << 20);
+            for pos in [center, east] {
+                assert!(
+                    changes
+                        .iter()
+                        .any(|c| c.pos == pos && world.mesh_is_current(c))
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn upload_budget_defers_an_entire_second_edge_but_never_starves_it() -> Result<()> {
+        let mut world = World::new(WorldConfig {
+            workers: 1,
+            generator: GeneratorId::Flat,
+            render_distance: 2,
+            ..Default::default()
+        })?;
+        world.settle(ChunkPos::new(0, 0))?;
+        world.drain_meshes();
+        for x in [15, -17] {
+            world.set_block(x, 70, 8, BlockId::GLASS)?;
+        }
+        world.settle_loaded()?;
+        let size = |x| {
+            world.chunks[&ChunkPos::new(x, 0)]
+                .mesh
+                .as_ref()
+                .unwrap()
+                .bytes()
+        };
+        // Either pair fits, but accepting a third mesh would split the second pair.
+        let budget = size(0) + size(1) + size(-1) + size(-2) - 1;
+        let first = world.drain_meshes_budget(budget);
+        assert_eq!(first.len(), 2);
+        assert!(first.iter().all(|c| c.pos.x >= 0));
+        // A budget smaller than a single mesh retains the existing one-at-a-time fallback.
+        for _ in 0..2 {
+            let next = world.drain_meshes_budget(1);
+            assert_eq!(next.len(), 1);
+            assert!(next[0].pos.x < 0);
+        }
+        assert!(!world.terrain_pending());
+        Ok(())
+    }
+
+    #[test]
+    fn an_evicted_edit_partner_does_not_block_the_remaining_mesh() -> Result<()> {
+        let mut world = World::new(WorldConfig {
+            workers: 1,
+            generator: GeneratorId::Flat,
+            render_distance: 1,
+            ..Default::default()
+        })?;
+        let center = ChunkPos::new(0, 0);
+        world.settle(center)?;
+        world.drain_meshes();
+        world.set_block(15, 70, 15, BlockId::GLOWSTONE)?;
+        world.set_render_distance(0);
+        world.settle(center)?;
+        let changes = world.drain_meshes_budget(1);
+        assert_eq!(changes.len(), 5);
+        assert!(changes.iter().any(|c| c.pos == center && c.mesh.is_some()));
+        assert!(!world.terrain_pending());
         Ok(())
     }
 

@@ -206,6 +206,9 @@ pub struct World {
     light_queue: lighting::Frontier,
     changed: BTreeSet<ChunkPos>,
     published: HashSet<ChunkPos>,
+    /// Already visible meshes sharing a directly edited edge. Workers may
+    /// finish in different frames, but the old pair can stay visible together.
+    edit_seams: Vec<BTreeSet<ChunkPos>>,
     map_revision: u64,
     map_worker: Option<map::MapWorker>,
     geometry_revision: u64,
@@ -265,6 +268,7 @@ impl World {
             light_queue: lighting::Frontier::default(),
             changed: BTreeSet::new(),
             published: HashSet::new(),
+            edit_seams: Vec::new(),
             map_revision: 0,
             map_worker: None,
             geometry_revision: 0,
@@ -409,6 +413,13 @@ impl World {
         entry.save_needed = entry.persisted;
         entry.save_failed = false;
         self.invalidate(key, local, section_mask(local.y));
+        if self.published.contains(&key) {
+            for other in edge_neighbors(key, local) {
+                if self.published.contains(&other) && self.chunks.contains_key(&other) {
+                    self.link_edit(key, other);
+                }
+            }
+        }
         if old.def().is_opaque() != block.def().is_opaque()
             || old.def().light_emission != block.def().light_emission
             || old.light_attenuation() != block.light_attenuation()
@@ -420,20 +431,26 @@ impl World {
 
     fn invalidate(&mut self, key: ChunkPos, local: LocalPos, mask: u16) {
         self.chunks.get_mut(&key).unwrap().dirty |= mask;
-        for (dx, dz) in jobs::DIRECTIONS {
-            let edge = (dx < 0 && local.x == 0)
-                || (dx > 0 && local.x == 15)
-                || (dz < 0 && local.z == 0)
-                || (dz > 0 && local.z == 15);
-            if edge
-                && let Some(neighbor) = key
-                    .checked_offset(dx, dz)
-                    .and_then(|p| self.chunks.get_mut(&p))
-            {
+        for pos in edge_neighbors(key, local) {
+            if let Some(neighbor) = self.chunks.get_mut(&pos) {
                 neighbor.dirty |= mask;
             }
         }
     }
+}
+
+fn edge_neighbors(key: ChunkPos, local: LocalPos) -> impl Iterator<Item = ChunkPos> {
+    jobs::DIRECTIONS.into_iter().filter_map(move |(dx, dz)| {
+        let edge = (dx < 0 && local.x == 0)
+            || (dx > 0 && local.x == 15)
+            || (dz < 0 && local.z == 0)
+            || (dz > 0 && local.z == 15);
+        if edge {
+            key.checked_offset(dx, dz)
+        } else {
+            None
+        }
+    })
 }
 
 fn section_mask(y: u8) -> u16 {
