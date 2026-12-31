@@ -37,7 +37,7 @@ pub fn requirements(pass: Pass) -> Requirements {
         Pass::CloudLayer => (&[Scene], &[CloudLayer]),
         Pass::Cloud | Pass::CloudBehindWater => (&[Scene, CloudLayer], &[Scene]),
         Pass::Opaque | Pass::Entity => (&[Indirect, Shadows, Radiance, Occlusion], &[Scene]),
-        Pass::Water => (&[Geometry, Reflection, Scene], &[Scene]),
+        Pass::Water => (&[Geometry, Reflection, Scene, Shadows], &[Scene]),
         Pass::Outline | Pass::Hand => (&[Scene], &[Scene]),
         Pass::Taa => (&[Scene, Geometry, History], &[Temporal]),
         Pass::Bloom => (&[Scene, Temporal], &[Bloom]),
@@ -64,7 +64,7 @@ pub fn validate(passes: &[Pass]) -> Result<()> {
     available[Geometry as usize] =
         !produced[Geometry as usize] && !passes.iter().any(|p| matches!(p, Pass::Taa | Pass::Ssao));
     for optional in [
-        Indirect, Radiance, Shadows, Occlusion, Reflection, CloudLayer, Bloom, Temporal,
+        Indirect, Radiance, Shadows, Occlusion, Reflection, Bloom, Temporal,
     ] {
         available[optional as usize] = !produced[optional as usize];
     }
@@ -141,6 +141,10 @@ mod tests {
     #[test]
     fn optional_fallbacks_do_not_hide_out_of_order_producers() {
         assert!(validate(&[Pass::Opaque, Pass::Compose]).is_ok());
+        for composite in [Pass::Cloud, Pass::CloudBehindWater] {
+            assert!(validate(&[Pass::Opaque, composite]).is_err());
+            assert!(validate(&[Pass::Opaque, Pass::CloudLayer, composite]).is_ok());
+        }
         for passes in [
             [Pass::Ssao, Pass::Geometry],
             [Pass::Opaque, Pass::Culling],

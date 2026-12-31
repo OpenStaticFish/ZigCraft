@@ -276,7 +276,12 @@ pub struct Device {
 }
 
 impl Device {
-    pub fn new(window: Option<&Window>, validation: bool, profiling: bool) -> Result<Gpu> {
+    pub fn new(
+        window: Option<&Window>,
+        validation: bool,
+        profiling: bool,
+        allow_sample_shading: bool,
+    ) -> Result<Gpu> {
         let host = Host::new(window, validation)?;
         let (physical, family, timestamp_bits) = host.select()?;
         // SAFETY: All queries use the selected device and structures with
@@ -370,7 +375,7 @@ impl Device {
                     .map(|properties| properties.sample_counts)
                     .map_err(|_| RenderError::Unsupported("HDR color and D32 depth attachments"))
             };
-            let sample_shading = features.sample_rate_shading != 0;
+            let sample_shading = allow_sample_shading && features.sample_rate_shading != 0;
             // The fallback cloud resolve writes one 32-bit sample mask.
             let mut samples = limits.framebuffer_color_sample_counts
                 & limits.framebuffer_depth_sample_counts

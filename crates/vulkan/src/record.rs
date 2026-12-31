@@ -72,7 +72,7 @@ pub(super) fn prepare(
             Pass::Reflection => &[Reflection],
             Pass::Sky => &[Sky],
             Pass::CloudLayer if commands.passes.contains(&Pass::Water) => &[WaterDepth, Cloud],
-            Pass::CloudLayer => &[Cloud],
+            Pass::CloudLayer => &[CloudDry],
             Pass::Cloud | Pass::CloudBehindWater => &[CloudComposite],
             Pass::Entity => &[Terrain],
             Pass::Opaque if commands.frame.settings.wireframe && gpu.caps.wireframe => &[Wireframe],

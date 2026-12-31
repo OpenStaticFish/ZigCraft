@@ -4,9 +4,8 @@ layout(location = 3) flat in vec3 color;
 layout(location = 4) flat in vec3 horizon;
 layout(location = 5) flat in vec2 weather;
 layout(location = 0) out vec4 front;
-layout(location = 1) out vec4 behind;
 
-void accumulateCloud(float water) {
+vec4 cloudContribution() {
     float alpha = 1.0;
     if (material.b > 0.25) {
         vec2 opacity = smoothstep(vec2(0.0), vec2(14.0 / 255.0), weather.x - material.rg);
@@ -21,8 +20,15 @@ void accumulateCloud(float water) {
     float thickness = -log2(max(1.0 - alpha, 1.0 / 65536.0));
     if (material.b > 0.75) thickness *= 0.5;
     thickness *= smoothstep(0.15, 3.0, distanceToEye);
-    vec4 contribution = vec4(shaded, 1.0) * thickness;
+    return vec4(shaded, 1.0) * thickness;
+}
+
+#ifndef CLOUD_DRY
+layout(location = 1) out vec4 behind;
+void accumulateCloud(float water) {
+    vec4 contribution = cloudContribution();
     bool submerged = gl_FragCoord.z < water;
     front = submerged ? vec4(0.0) : contribution;
     behind = submerged ? contribution : vec4(0.0);
 }
+#endif

@@ -64,15 +64,28 @@ impl Recording<'_> {
             Program::Shadow => set(&[diffuse, instances]),
             Program::Sky => set(&[globals, shadows, cmp]),
             Program::Geometry => set(&[globals, diffuse, instances, normal]),
-            Program::Outline | Program::WaterDepth => set(&[globals, instances]),
+            Program::Outline | Program::WaterDepth | Program::CloudDry => {
+                set(&[globals, instances])
+            }
             Program::Cloud => set(&[
                 globals,
-                self.sampled(&t.clouds.as_ref().unwrap().water_depth, Sampler::Nearest),
+                self.sampled(
+                    &t.clouds
+                        .as_ref()
+                        .unwrap()
+                        .water
+                        .as_ref()
+                        .unwrap()
+                        .water_depth,
+                    Sampler::Nearest,
+                ),
                 instances,
             ]),
             Program::Water => set(&[
                 globals,
                 diffuse,
+                shadows,
+                cmp,
                 instances,
                 environment,
                 self.sampled(&t.fixed.reflection, Sampler::Linear),
@@ -168,29 +181,30 @@ impl Recording<'_> {
 
     pub(super) fn cloud_layer(&mut self) -> Result<()> {
         let t = self.resources.targets.clouds.as_ref().unwrap();
-        self.begin(&[], Some((&t.water_depth, None)), None, false)?;
+        let depth = Some((&self.resources.targets.depth, None));
         if self.commands.passes.contains(&Pass::Water) {
+            let water = t.water.as_ref().unwrap();
+            self.begin(&[], Some((&water.water_depth, None)), None, false)?;
             self.draw(Program::WaterDepth, Layer::Water, None)?;
+            self.end();
+            water.water_depth.sampled(self.cmd);
+            self.begin(&[&t.front, &water.behind], depth, None, false)?;
+            self.draw(Program::Cloud, Layer::Cloud, None)?;
+            self.end();
+            water.behind.sampled(self.cmd);
+        } else {
+            self.begin(&[&t.front], depth, None, false)?;
+            self.draw(Program::CloudDry, Layer::Cloud, None)?;
+            self.end();
         }
-        self.end();
-        t.water_depth.sampled(self.cmd);
-        self.begin(
-            &[&t.front, &t.behind],
-            Some((&self.resources.targets.depth, None)),
-            None,
-            false,
-        )?;
-        self.draw(Program::Cloud, Layer::Cloud, None)?;
-        self.end();
         t.front.sampled(self.cmd);
-        t.behind.sampled(self.cmd);
         Ok(())
     }
 
     pub(super) fn composite_clouds(&mut self, pass: Pass) -> Result<()> {
         let t = self.resources.targets.clouds.as_ref().unwrap();
         let layer = if pass == Pass::CloudBehindWater {
-            &t.behind
+            &t.water.as_ref().unwrap().behind
         } else {
             &t.front
         };
@@ -260,13 +274,6 @@ impl Recording<'_> {
         };
         self.bind_scene(program)?;
         let p = self.pipeline(program);
-        // Without sample-rate shading the cloud fragment shader selects
-        // one water-depth sample and masks its output to that same sample.
-        let repetitions = if program == Program::Cloud && !self.gpu.sample_shading {
-            self.resources.targets.key.samples.as_raw()
-        } else {
-            1
-        };
         let mut page = None;
         let batch = self
             .batches
@@ -300,9 +307,10 @@ impl Recording<'_> {
                     && commands.frame.settings.projection_mode == ProjectionMode::Standard;
                 draw.tint.extend(if local { 2. } else { 1. }).to_array()
             };
-            let mut push = [0f32; 21];
+            let mut push = [0f32; 20];
             push[..16].copy_from_slice(&model.to_cols_array());
             push[16..20].copy_from_slice(&color);
+            p.push(self.cmd, &push);
             // SAFETY: Every slice is exclusively allocated inside this page,
             // retained to frame retirement and encoded with the checked ABI.
             unsafe {
@@ -315,16 +323,12 @@ impl Recording<'_> {
                     );
                     page = Some(slice.page);
                 }
-                for sample in 0..repetitions {
-                    push[20] = f32::from_bits(sample);
-                    p.push(self.cmd, &push);
-                    self.gpu
-                        .raw
-                        .cmd_draw(self.cmd, slice.count, 1, slice.first, 0);
-                }
+                self.gpu
+                    .raw
+                    .cmd_draw(self.cmd, slice.count, 1, slice.first, 0);
             }
-            vertices += u64::from(slice.count) * u64::from(repetitions);
-            calls += repetitions;
+            vertices += u64::from(slice.count);
+            calls += 1;
         }
         self.stats.draw_calls += calls;
         self.stats.vertices += vertices;

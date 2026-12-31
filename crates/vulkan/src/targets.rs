@@ -30,9 +30,17 @@ impl Key {
         if ![1, 2, 4, 8, 16, 32, 64].contains(&s.msaa_samples) {
             return Err(RenderError::Invalid("invalid MSAA count"));
         }
+        // A sample mask alone cannot evaluate gl_FragCoord.z at the
+        // selected water sample. Keep both layers on the same single
+        // sample on limited devices. Use settings, not transient visibility.
+        let requested = if !gpu.sample_shading && s.clouds && s.water {
+            1
+        } else {
+            s.msaa_samples
+        };
         let sample_count = [64, 32, 16, 8, 4, 2, 1]
             .into_iter()
-            .find(|&n| n <= s.msaa_samples && gpu.caps.msaa_samples & n != 0)
+            .find(|&n| n <= requested && gpu.caps.msaa_samples & n != 0)
             .unwrap_or(1);
         let shadows = if cmd.passes.contains(&Pass::Shadow(0)) {
             s.shadow_resolution
@@ -176,24 +184,34 @@ pub struct Targets {
 
 pub struct CloudTargets {
     pub front: Image,
+    pub water: Option<CloudWater>,
+}
+
+pub struct CloudWater {
     pub behind: Image,
     pub water_depth: Image,
 }
 
 impl Targets {
-    pub fn ensure_clouds(&mut self, gpu: &Gpu) -> Result<()> {
+    pub fn ensure_clouds(&mut self, gpu: &Gpu, water: bool) -> Result<()> {
+        let layer = |format| {
+            Image::new(
+                gpu,
+                ImageInfo {
+                    samples: self.key.samples,
+                    ..ImageInfo::target(self.key.size, format)
+                },
+            )
+        };
         if self.clouds.is_none() {
-            let layer = |format| {
-                Image::new(
-                    gpu,
-                    ImageInfo {
-                        samples: self.key.samples,
-                        ..ImageInfo::target(self.key.size, format)
-                    },
-                )
-            };
             self.clouds = Some(CloudTargets {
                 front: layer(HDR)?,
+                water: None,
+            });
+        }
+        let clouds = self.clouds.as_mut().unwrap();
+        if water && clouds.water.is_none() {
+            clouds.water = Some(CloudWater {
                 behind: layer(HDR)?,
                 water_depth: layer(DEPTH)?,
             });

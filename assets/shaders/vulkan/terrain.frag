@@ -100,17 +100,6 @@ vec3 sampleTileAverage(vec2 tileBase) {
     return sum / weight;
 }
 
-layout(set = 0, binding = 2) uniform ShadowUniforms {
-    mat4 light_space_matrices[4];
-    vec4 cascade_splits;
-    vec4 overlap_starts;
-    vec4 shadow_texel_sizes;
-    vec4 shadow_depth_spans;
-    vec4 shadow_params; // x = rasterization allowance in texels, y = inverse resolution
-    vec4 fade_params; // x = fade start, y = configured shadow distance
-} shadows;
-
-layout(set = 0, binding = 3) uniform sampler2DArrayShadow uShadowMaps;
 layout(set = 0, binding = 4) uniform sampler2DArray uShadowMapsRegular;
 
 layout(push_constant) uniform ModelUniforms {
@@ -458,19 +447,6 @@ vec3 computeTerrainLighting(vec3 albedo, vec3 N, vec3 V, vec3 L, float roughness
     blockLightOut = clamp(max(blockLight.r, max(blockLight.g, blockLight.b)), 0.0, 1.0);
     outdoorOut = outdoor;
     return direct + indirect;
-}
-
-// Simple shadow sampler for volumetric points, optimized
-float getVolShadow(vec3 p, float viewDepth) {
-    int layer = 3;
-    if (viewDepth < shadows.cascade_splits[0]) layer = 0;
-    else if (viewDepth < shadows.cascade_splits[1]) layer = 1;
-    else if (viewDepth < shadows.cascade_splits[2]) layer = 2;
-    vec4 lightSpacePos = shadows.light_space_matrices[layer] * vec4(p, 1.0);
-    vec3 proj = lightSpacePos.xyz / lightSpacePos.w;
-    proj.xy = proj.xy * 0.5 + 0.5;
-    if (proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0 || proj.z < 0.0 || proj.z > 1.0) return 1.0;
-    return texture(uShadowMaps, vec4(proj.xy, float(layer), proj.z + 0.002));
 }
 
 // Henyey-Greenstein Phase Function for Mie Scattering (Phase 4)

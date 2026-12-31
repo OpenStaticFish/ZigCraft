@@ -133,6 +133,7 @@ impl Host {
                 height,
                 skip_present: args.skip_present,
                 validation: args.validation,
+                disable_sample_shading: false,
                 vsync: settings.vsync,
                 mesh_budget: args
                     .mesh_budget()

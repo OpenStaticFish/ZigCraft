@@ -15,6 +15,7 @@ use vk::{
 struct Key {
     colors: [vk::Format; 2],
     depth: bool,
+    resolve: bool,
     samples: Samples,
     load: Load,
     depth_load: Load,
@@ -30,6 +31,7 @@ impl Key {
         Self {
             colors,
             depth,
+            resolve: false,
             samples,
             load: Load::CLEAR,
             depth_load: Load::CLEAR,
@@ -85,8 +87,8 @@ impl Key {
             subpass = subpass.depth_stencil_attachment(&depth);
         }
         let resolve;
-        if self.samples != Samples::TYPE_1 && colors.len() == 1 {
-            // The scene resolves to HDR. The two cloud targets retain
+        if self.resolve {
+            // The scene resolves to HDR. Cloud targets retain
             // individual samples for compositing on either side of water.
             resolve = [attach(
                 self.colors[0],
@@ -128,9 +130,12 @@ impl RenderPasses {
         colors: &[vk::Format],
         depth: bool,
         samples: Samples,
+        resolve: bool,
     ) -> Result<vk::RenderPass> {
         // Load/store operations do not affect render pass compatibility.
-        self.get(device, Key::new(colors.iter().copied(), depth, samples))
+        let mut key = Key::new(colors.iter().copied(), depth, samples);
+        key.resolve = resolve;
+        self.get(device, key)
     }
 
     pub fn destroy(&mut self, device: &ash::Device) {
@@ -209,7 +214,10 @@ impl Framebuffers {
             key.depth_load = binding.load_op;
         }
         let clear_count = colors.len() + usize::from(depth.is_some());
-        let resolve = samples != Samples::TYPE_1 && colors.len() == 1;
+        let resolve = colors
+            .first()
+            .is_some_and(|c| c.resolve_image_view != vk::ImageView::null());
+        key.resolve = resolve;
         if resolve {
             views[clear_count] = colors[0].resolve_image_view;
             assert_ne!(views[clear_count], vk::ImageView::null());

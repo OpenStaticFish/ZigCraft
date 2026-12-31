@@ -30,6 +30,8 @@ pub struct VulkanOptions {
     pub skip_present: bool,
     pub vsync: bool,
     pub validation: bool,
+    /// Exercise the compatibility path on devices with optional sample shading.
+    pub disable_sample_shading: bool,
     pub mesh_budget: u64,
 }
 impl Default for VulkanOptions {
@@ -40,6 +42,7 @@ impl Default for VulkanOptions {
             skip_present: false,
             vsync: true,
             validation: false,
+            disable_sample_shading: false,
             mesh_budget: 512 << 20,
         }
     }
@@ -80,7 +83,12 @@ impl Vulkan {
             Some(window.ok_or(RenderError::Invalid("missing presentation window"))?)
         };
         let profile = profile::Profile::from_env();
-        let gpu = Device::new(window, options.validation, profile.is_some())?;
+        let gpu = Device::new(
+            window,
+            options.validation,
+            profile.is_some(),
+            !options.disable_sample_shading,
+        )?;
         let chain = if options.skip_present {
             None
         } else {
@@ -106,6 +114,9 @@ impl Vulkan {
         })
     }
 
+    pub fn supports_sample_shading(&self) -> bool {
+        self.gpu.sample_shading
+    }
     pub fn validation_errors(&self) -> u32 {
         self.gpu.validation_errors()
     }
@@ -280,7 +291,10 @@ impl Vulkan {
         self.meshes.compact_uploads();
         let t = self.targets.as_mut().unwrap();
         if commands.passes.contains(&zc_render_api::Pass::CloudLayer) {
-            t.ensure_clouds(&self.gpu)?;
+            t.ensure_clouds(
+                &self.gpu,
+                commands.passes.contains(&zc_render_api::Pass::Water),
+            )?;
         }
         let slot = &mut self.slots[index];
         slot.begin()?;
