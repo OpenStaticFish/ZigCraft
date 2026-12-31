@@ -50,7 +50,7 @@
     "assets/shaders/vulkan/ui_rml_tex.frag": 664,
     "assets/shaders/vulkan/ui_tex.frag": 1408,
     "assets/shaders/vulkan/ui_tex.vert": 1344,
-    "assets/shaders/vulkan/water.frag": 37720,
+    "assets/shaders/vulkan/water.frag": 41092,
     "assets/shaders/vulkan/water.vert": 7588,
     "assets/shaders/vulkan/water_depth.frag": 180,
     "assets/shaders/vulkan/water_depth.vert": 3516

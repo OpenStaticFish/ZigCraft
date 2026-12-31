@@ -48,61 +48,14 @@ const vec3 WATER_MID = vec3(0.08, 0.34, 0.70);
 const vec3 WATER_DEEP = vec3(0.02, 0.12, 0.42);
 const float WATER_MAX_DEPTH = 14.0;
 
-const float WAVE_AMPLITUDE = 0.5;
-const float WAVE_FREQUENCY = 1.5;
-const float WAVE_SPEED = 0.8;
-
-float hash21(vec2 p) {
-    p = fract(p * vec2(123.34, 456.21));
-    p += dot(p, p + 45.32);
-    return fract(p.x * p.y);
-}
-
-float valueNoise(vec2 p) {
-    vec2 i = floor(p);
-    vec2 f = fract(p);
-    vec2 u = f * f * (3.0 - 2.0 * f);
-
-    float a = hash21(i);
-    float b = hash21(i + vec2(1.0, 0.0));
-    float c = hash21(i + vec2(0.0, 1.0));
-    float d = hash21(i + vec2(1.0, 1.0));
-
-    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
-}
-
-float fbm(vec2 p) {
-    float sum = 0.0;
-    float amp = 0.5;
-    mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
-
-    for (int i = 0; i < 4; i++) {
-        sum += valueNoise(p) * amp;
-        p = rot * p * 2.03 + vec2(11.7, -5.4);
-        amp *= 0.5;
-    }
-
-    return sum;
-}
-
-vec3 fbmNormal(vec2 p, float time) {
-    vec2 driftA = vec2(time * 0.045, -time * 0.030);
-    vec2 driftB = vec2(-time * 0.026, time * 0.038);
-    float e = 0.08;
-
-    float h = fbm(p + driftA) * 0.62 + fbm(p * 1.9 + driftB) * 0.38;
-    float hx = fbm(p + vec2(e, 0.0) + driftA) * 0.62 + fbm((p + vec2(e, 0.0)) * 1.9 + driftB) * 0.38;
-    float hy = fbm(p + vec2(0.0, e) + driftA) * 0.62 + fbm((p + vec2(0.0, e)) * 1.9 + driftB) * 0.38;
-
-    return normalize(vec3((h - hx) * 2.4, 1.0, (h - hy) * 2.4));
-}
+#include "water_surface.glsl"
 
 float linearizeDepthReverseZ(float depth, float near, float far) {
     return (near * far) / (near + depth * (far - near));
 }
 
 void main() {
-    float time = global.params.x;
+    float time = global.render_flags.y;
 
     vec3 base_normal = normalize(vNormal);
     // Keep voxel water top faces lit like a block surface instead of flipping
@@ -112,14 +65,6 @@ void main() {
     }
 
     vec3 V = normalize(-vFragPosWorld);
-
-    vec3 noise_normal = fbmNormal(vFragPosWorld.xz * 0.10, time);
-    vec3 N = normalize(base_normal + noise_normal * 0.16);
-
-    vec3 L = normalize(global.sun_dir.xyz);
-    float NdotL = max(dot(N, L), 0.0);
-
-    float fresnel = waterFresnel(N, V);
 
     vec2 screenUV = vClipPos.xy / vClipPos.w * 0.5 + 0.5;
     // vClipPos already includes the Vulkan Y inversion. A planar view mirrors
@@ -134,25 +79,24 @@ void main() {
     float water_depth = scene_depth_linear - surface_depth;
     water_depth = max(water_depth, 0.0);
 
+    vec3 water_tex;
+    vec3 N = waterSurface(base_normal, time, water_depth, water_tex);
+
+    vec3 L = normalize(global.sun_dir.xyz);
+    float NdotL = max(dot(N, L), 0.0);
+
+    float fresnel = waterFresnel(N, V);
+
     float depth_factor = smoothstep(0.0, 1.0, clamp(water_depth / WATER_MAX_DEPTH, 0.0, 1.0));
     float distance_water_mass = smoothstep(96.0, 520.0, vDistance);
     float water_mass = max(depth_factor, distance_water_mass);
     float edge_depth = 1.0 - smoothstep(0.0, 2.5, water_depth);
-
-    AtlasUV uv = atlasUV(vTileID, vTexCoord + vec2(time * 0.025, time * 0.012));
-    AtlasUV uv2 = atlasUV(vTileID, vTexCoord * 0.5 + vec2(-time * 0.018, time * 0.020));
-    // Fluids compute their own opacity and bind the straight RGB atlas.
-    vec3 texA = atlasSample(uTexture, uv, global.render_flags.x).rgb;
-    vec3 texB = atlasSample(uTexture, uv2, global.render_flags.x).rgb;
-    vec3 water_tex = mix(texA, texB, 0.35);
 
     vec3 depth_color = mix(WATER_SHALLOW, mix(WATER_MID, WATER_DEEP, depth_factor), depth_factor);
     vec3 tint = mix(vec3(1.0), clamp(vColor * 1.35, 0.0, 1.0), 0.25);
     float texture_mix = 0.42;
     vec3 waterColor = mix(depth_color, water_tex * depth_color * 1.8, texture_mix) * tint;
 
-    float tile_grid = max(smoothstep(0.030, 0.0, fract(vTexCoord.x)), smoothstep(0.030, 0.0, fract(vTexCoord.y)));
-    waterColor *= 1.0 - tile_grid * 0.045;
     waterColor = mix(waterColor, WATER_SHALLOW * 1.18, edge_depth * 0.18);
     waterColor = mix(waterColor, mix(WATER_MID, WATER_DEEP, water_mass), water_mass * 0.34);
 

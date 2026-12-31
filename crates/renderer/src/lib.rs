@@ -423,7 +423,7 @@ fn globals(
             } else {
                 0.
             },
-            0.,
+            frame.water_seconds,
             flag(s.vignette > 0. || s.film_grain > 0. || s.color_grading > 0.),
             0.,
         ],

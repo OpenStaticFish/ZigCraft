@@ -32,6 +32,7 @@ pub struct Globals {
     pub water_projection: [f32; 4],
     pub params: [f32; 4],
     pub lighting: [f32; 4],
+    /// Atlas tap limit, water animation seconds, post effects, reserved.
     pub render_flags: [f32; 4],
     pub shadow_params: [f32; 4],
     pub pbr_params: [f32; 4],

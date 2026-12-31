@@ -270,6 +270,7 @@ impl Scene {
         let snapshot = game.environment.snapshot();
         let sky = snapshot.sky;
         let mut frame = Frame {
+            water_seconds: (game.elapsed_seconds() % 512.) as f32,
             camera: Camera {
                 position: eye,
                 forward: game.player.forward(),
