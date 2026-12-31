@@ -33,6 +33,14 @@ pub enum PadButton {
     Right,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ButtonModifiers {
+    pub shift: bool,
+    pub ctrl: bool,
+    pub alt: bool,
+    pub cmd: bool,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum InputEvent {
     Button {
@@ -40,6 +48,8 @@ pub enum InputEvent {
         down: bool,
         repeat: bool,
         pointer: Vec2,
+        /// Captured by `InputFrame::push` before subsequent events or remapping.
+        modifiers: ButtonModifiers,
     },
     Pointer(Vec2),
     Scroll(Vec2),
@@ -175,30 +185,41 @@ impl InputFrame {
         self.pointer_times.push(Some(nanos));
     }
 
+    pub fn modifiers(&self) -> ButtonModifiers {
+        ButtonModifiers {
+            shift: self.shift(),
+            ctrl: self.ctrl(),
+            alt: self.alt(),
+            cmd: self.cmd(),
+        }
+    }
+
     /// Public for deterministic input replays and platform tests.
-    pub fn push(&mut self, event: InputEvent) {
-        match &event {
+    pub fn push(&mut self, mut event: InputEvent) {
+        match &mut event {
             InputEvent::Button {
                 button,
                 down,
                 pointer,
                 repeat,
+                modifiers,
             } => {
-                if !down {
+                if !*down {
                     self.held.remove(button);
                     self.muted.remove(button);
-                } else if !repeat {
+                } else if !*repeat {
                     // Repeats still reach text/UI consumers, but must not
                     // recreate a held key discarded on focus loss.
                     self.held.insert(*button);
                 }
                 self.pointer = *pointer;
+                *modifiers = self.modifiers();
             }
             InputEvent::Scroll(lines) => self.scroll += *lines,
             InputEvent::Pointer(pos) => self.pointer = *pos,
             InputEvent::Focus(focused) => {
                 self.focused = *focused;
-                if !focused {
+                if !*focused {
                     self.interrupt();
                 }
             }
@@ -212,6 +233,7 @@ impl InputFrame {
             down,
             repeat: false,
             pointer: self.pointer,
+            modifiers: Default::default(),
         });
     }
 
@@ -243,6 +265,7 @@ impl InputFrame {
                     down: true,
                     repeat,
                     pointer: self.pointer,
+                    modifiers: Default::default(),
                 });
             }
             Event::KeyUp {
@@ -282,6 +305,7 @@ impl InputFrame {
                         down: matches!(event, Event::MouseButtonDown { .. }),
                         repeat: false,
                         pointer: Vec2::new(x, y) * scale,
+                        modifiers: Default::default(),
                     },
                     timestamp,
                 );
@@ -397,6 +421,7 @@ mod tests {
             down: true,
             repeat: true,
             pointer: Vec2::ZERO,
+            modifiers: Default::default(),
         });
         assert!(f.held(key));
         assert!(!f.pressed(key));

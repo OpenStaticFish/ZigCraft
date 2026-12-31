@@ -418,6 +418,9 @@ impl Interface {
             )?;
             None
         } else {
+            if let Some(rml) = self.rml.as_mut() {
+                rml.leave_menu();
+            }
             page
         };
         if self
@@ -734,6 +737,7 @@ mod tests {
                         down: true,
                         repeat: true,
                         pointer: f.pointer,
+                        modifiers: Default::default(),
                     }),
                     _ => {}
                 }

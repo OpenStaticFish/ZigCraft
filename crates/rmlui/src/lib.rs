@@ -4,6 +4,18 @@
 #[cfg(any(feature = "native", test))]
 mod documents;
 
+/// Shared form rule for both presentations and the client commit path.
+pub fn world_name(text: &str) -> Result<&str, &'static str> {
+    let text = text.trim();
+    if text.is_empty() {
+        Err("Enter a world name")
+    } else if text.chars().count() > 64 || text.chars().any(char::is_control) {
+        Err("World names must contain at most 64 printable characters")
+    } else {
+        Ok(text)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
     pub title: String,
@@ -67,7 +79,25 @@ pub enum Page {
     },
 }
 
+/// Document id, accessible label and activation in keyboard traversal order.
+pub const HOME: [(&str, &str, Action); 5] = [
+    ("play", "Play", Action::Play),
+    ("settings", "Settings", Action::Settings),
+    ("resource-packs", "Resource packs", Action::ResourcePacks),
+    ("environment", "Sky & lighting", Action::Environment),
+    ("exit", "Quit game", Action::Exit),
+];
+
 impl Page {
+    pub fn home_origin(&self) -> usize {
+        match self {
+            Self::Settings { .. } => 1,
+            Self::ResourcePacks { .. } => 2,
+            Self::Environment { .. } => 3,
+            _ => 0,
+        }
+    }
+
     /// Shared keyboard and controller actions. Destructive dialogs always
     /// require an explicit choice, never the default confirm shortcut.
     pub fn escape(&self) -> Option<Action> {

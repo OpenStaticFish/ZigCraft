@@ -3,7 +3,7 @@
 //! pixels. Mouse-button events also carry the target position in replays.
 
 use super::{Frame, ffi};
-use crate::{Action, Page};
+use crate::{Action, HOME, Page};
 use anyhow::Result;
 use sdl3::sys::{events::*, keycode::*};
 use std::{ffi::CString, ptr::null_mut};
@@ -55,41 +55,115 @@ impl Frame<'_> {
         });
     }
 
-    pub fn input(&mut self, page: &Page, input: &InputFrame) -> Result<Vec<Action>> {
-        let modifiers = [
-            (input.ctrl(), SDL_KMOD_CTRL),
-            (input.shift(), SDL_KMOD_SHIFT),
-            (input.alt(), SDL_KMOD_ALT),
-            (input.cmd(), SDL_KMOD_GUI),
-        ]
-        .into_iter()
-        .fold(
-            0,
-            |bits, (active, flag)| if active { bits | flag.0 } else { bits },
+    // Pointer presses can change native focus even when a drag cancels the
+    // click. Query it at keydown rather than tracking a second selection.
+    fn home_focus(&self) -> Result<usize> {
+        for (index, (id, ..)) in HOME.iter().enumerate() {
+            let id = CString::new(*id)?;
+            // SAFETY: the frame owns the live context; the ID remains valid
+            // for this synchronous comparison and no element pointer escapes.
+            if unsafe { ffi::zigcraft_rmlui_context_has_focus(self.context(), id.as_ptr()) } {
+                return Ok(index);
+            }
+        }
+        Ok(0)
+    }
+
+    fn confirm(&mut self, page: &Page, actions: &mut Vec<Action>) {
+        // SAFETY: the live context synchronously dispatches to the same
+        // document listener as a pointer click. No Drawing borrow is held.
+        if unsafe { ffi::zigcraft_rmlui_activate_focused_button(self.context()) } {
+            let start = actions.len();
+            self.drain_clicks(page, actions);
+            // Pointer clicks remain selection-only. A preceding click in
+            // this poll takes effect before Enter, even on the same snapshot.
+            if let [Action::Select(index)] = &actions[start..] {
+                actions[start] = page.confirm_row(*index, &actions[..start]);
+            }
+        } else {
+            actions.extend(page.enter());
+        }
+    }
+
+    fn drain_clicks(&self, page: &Page, actions: &mut Vec<Action>) {
+        actions.extend(
+            self.runtime
+                .drawing
+                .borrow_mut()
+                .clicks
+                .drain(..)
+                .filter_map(|id| page.click(&id)),
         );
+    }
+
+    pub fn input(&mut self, page: &Page, input: &InputFrame) -> Result<Vec<Action>> {
         let mut actions = Vec::new();
         for event in &input.events {
+            // The generic Enter shortcut activates the page default. Home
+            // instead activates the same item as Tab and the directional pad.
+            if matches!(page, Page::Home)
+                && let InputEvent::Button {
+                    button,
+                    down,
+                    repeat,
+                    modifiers,
+                    ..
+                } = event
+            {
+                let delta = match button {
+                    ButtonId::Key(9) if modifiers.shift => Some(HOME.len() - 1),
+                    ButtonId::Key(0x4000_0052) | ButtonId::Pad(PadButton::Up) => {
+                        Some(HOME.len() - 1)
+                    }
+                    ButtonId::Key(9 | 0x4000_0051) | ButtonId::Pad(PadButton::Down) => Some(1),
+                    ButtonId::Key(13 | 32 | 0x4000_0058) | ButtonId::Pad(PadButton::South) => {
+                        Some(0)
+                    }
+                    _ => None,
+                };
+                if let Some(delta) = delta {
+                    if *down && !repeat {
+                        let next = (self.home_focus()? + delta) % HOME.len();
+                        self.focus(HOME[next].0)?;
+                        if delta == 0 {
+                            actions.push(HOME[next].2.clone());
+                        }
+                    }
+                    continue;
+                }
+            }
             match event {
                 InputEvent::Button {
                     button: ButtonId::Key(code),
                     down,
                     repeat,
+                    modifiers,
                     ..
                 } => {
                     let key = SDL_Keycode(*code);
-                    let shortcut = if key == SDLK_ESCAPE {
-                        page.escape()
-                    } else if key == SDLK_RETURN || key == SDLK_KP_ENTER {
-                        page.enter()
-                    } else {
-                        None
-                    };
-                    if let Some(action) = shortcut {
+                    if key == SDLK_RETURN || key == SDLK_KP_ENTER {
                         if *down && !repeat {
-                            actions.push(action);
+                            self.confirm(page, &mut actions);
                         }
                         continue;
                     }
+                    if key == SDLK_ESCAPE {
+                        if *down && !repeat {
+                            actions.extend(page.escape());
+                        }
+                        continue;
+                    }
+                    let modifiers = [
+                        (modifiers.ctrl, SDL_KMOD_CTRL),
+                        (modifiers.shift, SDL_KMOD_SHIFT),
+                        (modifiers.alt, SDL_KMOD_ALT),
+                        (modifiers.cmd, SDL_KMOD_GUI),
+                    ]
+                    .into_iter()
+                    .fold(
+                        0,
+                        |bits, (active, flag)| if active { bits | flag.0 } else { bits },
+                    );
                     self.event(SDL_Event {
                         key: SDL_KeyboardEvent {
                             r#type: if *down {
@@ -131,14 +205,13 @@ impl Frame<'_> {
                     down: true,
                     repeat: false,
                     ..
-                } => {
-                    let action = match button {
-                        PadButton::South => page.enter(),
-                        PadButton::East | PadButton::Back | PadButton::Start => page.escape(),
-                        _ => None,
-                    };
-                    actions.extend(action);
-                }
+                } => match button {
+                    PadButton::South => self.confirm(page, &mut actions),
+                    PadButton::East | PadButton::Back | PadButton::Start => {
+                        actions.extend(page.escape())
+                    }
+                    _ => {}
+                },
                 InputEvent::Pointer(p) => self.pointer(p.x, p.y),
                 InputEvent::Scroll(lines) if lines.is_finite() => self.event(SDL_Event {
                     wheel: SDL_MouseWheelEvent {
@@ -167,14 +240,18 @@ impl Frame<'_> {
                 // SDL emits a separate committed Text event for IME input.
                 _ => {}
             }
-            actions.extend(
-                self.runtime
-                    .drawing
-                    .borrow_mut()
-                    .clicks
-                    .drain(..)
-                    .filter_map(|id| page.click(&id)),
-            );
+            self.drain_clicks(page, &mut actions);
+        }
+        // The entire poll targets one document. Once a different tab opens,
+        // later row indices no longer describe the controls on that tab.
+        if let Page::Settings { tab, .. } = page {
+            let mut active = *tab;
+            actions.retain(|action| {
+                if let Action::Tab(next) = action {
+                    active = *next;
+                }
+                active == *tab || !matches!(action, Action::Adjust(..))
+            });
         }
         Ok(actions)
     }

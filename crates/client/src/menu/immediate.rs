@@ -2,18 +2,12 @@
 //! action. The page snapshot never holds a filesystem or renderer handle.
 use super::{Action, Modal, Page, TABS};
 use egui::{
-    Align, Align2, Button, Color32 as Color, Context, FontId, Frame, Key, Layout, Margin, Mesh,
-    Pos2, Rect, RichText, ScrollArea, Shape, Stroke, TextEdit, Ui, UiBuilder, Vec2, pos2, vec2,
+    Align, Align2, Button, Color32 as Color, Context, FontId, Frame, Key, Layout, Margin, Pos2,
+    Rect, RichText, ScrollArea, Stroke, TextEdit, Ui, UiBuilder, Vec2, Widget, pos2, vec2,
 };
 
-const INK: Color = Color::from_rgb(17, 27, 34);
-const PANEL: Color = Color::from_rgb(23, 34, 42);
-const ROW: Color = Color::from_rgb(36, 49, 57);
-const MINT: Color = Color::from_rgb(162, 233, 174);
-const MUTED: Color = Color::from_rgb(175, 194, 199);
-const TEXT: Color = Color::from_rgb(245, 248, 244);
-const WARN: Color = Color::from_rgb(255, 174, 150);
-const SELECT: Color = Color::from_rgb(45, 83, 73);
+use crate::gui::theme::*;
+use zc_rmlui::HOME;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Style {
@@ -24,7 +18,42 @@ enum Style {
     Selected,
 }
 
-fn button(text: impl Into<String>, style: Style, size: Vec2) -> Button<'static> {
+fn indicator(ui: &Ui, response: &egui::Response, selected: bool) {
+    let rect = response.rect;
+    let painter = ui.painter();
+    if selected {
+        painter.rect_filled(
+            Rect::from_min_size(rect.min, vec2(4., rect.height())),
+            2,
+            MINT,
+        );
+    }
+    if !response.enabled() {
+        painter.line_segment(
+            [rect.left_bottom(), rect.right_top()],
+            Stroke::new(1_f32, MUTED),
+        );
+        return;
+    }
+    if response.is_pointer_button_down_on() {
+        painter.rect_filled(rect, 5, Color::from_black_alpha(45));
+        painter.hline(rect.x_range(), rect.top() + 2., Stroke::new(3_f32, INK));
+    } else if response.hovered() {
+        painter.rect_filled(rect, 5, Color::from_white_alpha(25));
+    }
+    if response.has_focus() {
+        for (width, color) in [(4_f32, INK), (2., TEXT)] {
+            painter.rect_stroke(
+                rect.expand(2.),
+                7,
+                Stroke::new(width, color),
+                egui::StrokeKind::Middle,
+            );
+        }
+    }
+}
+
+fn button(text: impl Into<String>, style: Style, size: Vec2) -> impl Widget {
     let (bg, fg) = match style {
         Style::Primary => (MINT, INK),
         Style::Secondary => (ROW, TEXT),
@@ -32,19 +61,29 @@ fn button(text: impl Into<String>, style: Style, size: Vec2) -> Button<'static> 
         Style::Danger => (Color::from_rgb(63, 46, 46), WARN),
         Style::Selected => (SELECT, MINT),
     };
-    Button::new(RichText::new(text.into()).size(16.).color(fg))
+    let button = Button::new(RichText::new(text.into()).size(BODY).color(fg))
         .min_size(size)
         .fill(bg)
         .stroke(Stroke::NONE)
-        .corner_radius(5)
+        .corner_radius(5);
+    move |ui: &mut Ui| {
+        let padding = ui.spacing().button_padding;
+        if size.x <= TARGET {
+            ui.spacing_mut().button_padding.x = 6.;
+        }
+        let response = button.ui(ui);
+        ui.spacing_mut().button_padding = padding;
+        indicator(ui, &response, style == Style::Selected);
+        response
+    }
 }
 
 fn control(ui: &mut Ui, label: &str, style: Style) -> bool {
-    ui.add(button(label, style, vec2(100., 40.))).clicked()
+    ui.add(button(label, style, vec2(100., TARGET))).clicked()
 }
 
 fn detail(ui: &mut Ui, text: impl Into<String>) {
-    ui.label(RichText::new(text.into()).size(14.).color(MUTED));
+    ui.label(RichText::new(text.into()).size(DETAIL).color(MUTED));
 }
 
 fn label(ui: &mut Ui, text: impl Into<String>) {
@@ -62,8 +101,11 @@ pub(crate) fn shade(ui: &Ui, alpha: u8) {
 fn cube(ui: &Ui, center: Pos2, r: f32) {
     let face = |points: [[f32; 2]; 4], color| {
         let points = points.map(|[x, y]| center + vec2(x, y) * r);
-        ui.painter()
-            .add(Shape::convex_polygon(points.to_vec(), color, Stroke::NONE));
+        ui.painter().add(egui::Shape::convex_polygon(
+            points.to_vec(),
+            color,
+            Stroke::NONE,
+        ));
     };
     face([[-0.88, -0.50], [0., -1.], [0.88, -0.50], [0., 0.]], MINT);
     face(
@@ -78,69 +120,60 @@ fn cube(ui: &Ui, center: Pos2, r: f32) {
 
 fn home(ui: &mut Ui, actions: &mut Vec<Action>) {
     let screen = ui.max_rect();
-    let s = (screen.height() / 850.).clamp(0.83, 1.35);
-    let x = (screen.width() * 0.085).max(36.);
-    let w = 328. * s;
-    let mut gradient = Mesh::default();
-    let strong = Color::from_rgba_unmultiplied(8, 19, 26, 238);
-    let clear = Color::from_rgba_unmultiplied(8, 19, 26, 0);
-    let right = (x + w * 2.).min(screen.width());
-    for (x, color) in [
-        (0., strong),
-        (x + w * 0.58, Color::from_rgba_unmultiplied(8, 19, 26, 197)),
-        (right, clear),
-    ] {
-        gradient.colored_vertex(pos2(x, 0.), color);
-        gradient.colored_vertex(pos2(x, screen.height()), color);
-    }
-    gradient
-        .indices
-        .extend_from_slice(&[0, 1, 2, 2, 1, 3, 2, 3, 4, 4, 3, 5]);
-    ui.painter().add(Shape::mesh(gradient));
-    let top = screen.center().y - 202. * s;
-    cube(ui, pos2(x + 26. * s, top + 29. * s), 29. * s);
+    let x = screen.width() * 0.06 + 28.;
+    let top = screen.center().y - 226.;
+    let panel = Rect::from_min_size(pos2(x - 28., top), vec2(376., 452.));
+    ui.painter().rect_filled(panel, 12, PANEL);
+    cube(ui, pos2(x + 22., top + 56.), 24.);
     ui.painter().text(
-        pos2(x + 68. * s, top + 27. * s),
+        pos2(x + 60., top + 49.),
         Align2::LEFT_CENTER,
         "Craftination",
-        FontId::proportional(53. * s),
+        FontId::proportional(40.),
         TEXT,
     );
-    let links = [
-        ("Play", Action::Play),
-        ("Settings", Action::Settings),
-        ("Resource packs", Action::ResourcePacks),
-        ("Sky & lighting", Action::Environment),
-        ("Quit game", Action::Exit),
-    ];
-    for (i, (text, action)) in links.into_iter().enumerate() {
-        let y = top + (111. + i as f32 * 59. + if i == 4 { 15. } else { 0. }) * s;
-        let rect = Rect::from_min_size(pos2(x, y), vec2(w, 50. * s));
+    ui.painter().text(
+        pos2(x + 62., top + 83.),
+        Align2::LEFT_CENTER,
+        format!("Version {}", env!("CARGO_PKG_VERSION")),
+        FontId::proportional(DETAIL),
+        MUTED,
+    );
+    let restore = ui.data_mut(|data| data.remove_temp::<usize>(egui::Id::new("home-origin")));
+    let home_id = ui.id().with("home");
+    ui.memory_mut(|memory| {
+        if restore.is_some() || memory.focused().is_none() {
+            memory.request_focus(home_id.with(HOME[restore.unwrap_or_default()].0));
+        }
+    });
+    let mut y = top + 126.;
+    for (i, (id, text, action)) in HOME.into_iter().enumerate() {
+        let height = if i == 0 { 56. } else { 48. };
+        let rect = Rect::from_min_size(pos2(x, y), vec2(320., height));
+        y += height + GAP + if i == 3 { 12. } else { 0. };
         let response = ui
-            .interact(rect, ui.id().with(i), egui::Sense::click())
+            .interact(rect, home_id.with(id), egui::Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, text));
-        let hot = response.hovered() || response.has_focus();
-        let (bg, fg) = match (i, hot) {
-            (0, true) => (Color::from_rgb(191, 252, 195), INK),
-            (0, false) => (MINT, INK),
-            (_, true) => (Color::from_rgba_unmultiplied(79, 111, 113, 229), TEXT),
-            (4, _) => (Color::TRANSPARENT, MUTED),
-            _ => (Color::from_rgba_unmultiplied(34, 49, 60, 221), TEXT),
+        let (bg, fg) = match i {
+            0 => (MINT, INK),
+            4 => (Color::TRANSPARENT, MUTED),
+            _ => (ROW, TEXT),
         };
         let painter = ui.painter();
         painter.rect_filled(rect, 5, bg);
+        indicator(ui, &response, false);
         painter.text(
-            rect.left_center() + vec2(21. * s, 0.),
+            rect.left_center() + vec2(20., 0.),
             Align2::LEFT_CENTER,
             text,
-            FontId::proportional(18. * s),
+            FontId::proportional(if i == 0 { 20. } else { 18. }),
             fg,
         );
         if i != 4 {
-            let center = rect.right_center() - vec2(26. * s, 0.);
-            let a = 5. * s;
-            let stroke = Stroke::new(1.8 * s, fg);
+            let center = rect.right_center() - vec2(26., 0.);
+            let a = ICON / 4.;
+            let stroke = Stroke::new(1.8_f32, fg);
             painter.line_segment([center - vec2(a, a), center], stroke);
             painter.line_segment([center, center + vec2(-a, a)], stroke);
         }
@@ -148,13 +181,6 @@ fn home(ui: &mut Ui, actions: &mut Vec<Action>) {
             actions.push(action);
         }
     }
-    ui.painter().text(
-        pos2(x, screen.bottom() - 24. * s),
-        Align2::LEFT_BOTTOM,
-        format!("Craftination   /   {}", env!("CARGO_PKG_VERSION")),
-        FontId::proportional(13. * s),
-        MUTED,
-    );
 }
 
 fn panel(ui: &mut Ui, size: Vec2, heading: &str, add: impl FnOnce(&mut Ui)) {
@@ -216,22 +242,9 @@ fn option(ui: &mut Ui, title: &str, detail: &str, selected: bool) -> egui::Respo
     let (rect, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), 60.), egui::Sense::click());
     if ui.is_rect_visible(rect) {
-        let hot = response.hovered() || response.has_focus();
         let painter = ui.painter_at(rect);
-        painter.rect_filled(
-            rect,
-            5,
-            if selected {
-                SELECT
-            } else if hot {
-                Color::from_rgb(56, 73, 85)
-            } else {
-                ROW
-            },
-        );
-        if selected {
-            painter.rect_filled(Rect::from_min_size(rect.min, vec2(4., 60.)), 2, MINT);
-        }
+        painter.rect_filled(rect, 5, if selected { SELECT } else { ROW });
+        indicator(ui, &response, selected);
         painter.text(
             rect.min + vec2(17., 8.),
             Align2::LEFT_TOP,
@@ -251,7 +264,17 @@ fn option(ui: &mut Ui, title: &str, detail: &str, selected: bool) -> egui::Respo
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-fn line_edit(ui: &mut Ui, id: &str, value: &str, hint: &str) -> (egui::Response, String) {
+fn name_error(value: &str) -> Option<String> {
+    super::name(value).err().map(|error| error.to_string())
+}
+
+fn line_edit(
+    ui: &mut Ui,
+    id: &str,
+    value: &str,
+    hint: &str,
+    validate: impl FnOnce(&str) -> Option<String>,
+) -> (egui::Response, String) {
     let mut text = value.to_owned();
     let response = ui.add(
         TextEdit::singleline(&mut text)
@@ -262,6 +285,17 @@ fn line_edit(ui: &mut Ui, id: &str, value: &str, hint: &str) -> (egui::Response,
             .char_limit(64)
             .desired_width(f32::INFINITY),
     );
+    indicator(ui, &response, false);
+    if let Some(message) = validate(&text) {
+        let inner = response.rect.shrink(4.);
+        ui.painter()
+            .hline(inner.x_range(), inner.bottom(), Stroke::new(3_f32, WARN));
+        ui.label(
+            RichText::new(format!("Error: {message}"))
+                .size(DETAIL)
+                .color(WARN),
+        );
+    }
     (response, text)
 }
 
@@ -270,12 +304,12 @@ fn modal(ui: &mut Ui, dialog: &Modal, world: Option<&str>, actions: &mut Vec<Act
         Modal::Rename(_) => ("Rename world", "Rename"),
         Modal::Clear => ("Clear world library", "Delete all worlds"),
         Modal::Delete => ("Delete world", "Delete"),
-        Modal::Error(_) => ("World unavailable", "OK"),
+        Modal::Error(_) => ("World library error", "OK"),
     };
     panel(ui, vec2(510., 270.), heading, |ui| {
         match dialog {
             Modal::Rename(text) => {
-                let (resp, name) = line_edit(ui, "rename", text, "World name");
+                let (resp, name) = line_edit(ui, "rename", text, "World name", name_error);
                 if resp.changed() {
                     actions.push(Action::RenameText(name));
                 }
@@ -291,7 +325,9 @@ fn modal(ui: &mut Ui, dialog: &Modal, world: Option<&str>, actions: &mut Vec<Act
                 ui,
                 "Permanently remove every world listed in this library? This cannot be undone.",
             ),
-            Modal::Error(message) => label(ui, message),
+            Modal::Error(message) => {
+                ui.colored_label(WARN, format!("Error: {message}"));
+            }
         }
         ui.with_layout(Layout::bottom_up(Align::RIGHT), |ui| {
             ui.horizontal(|ui| {
@@ -324,6 +360,7 @@ fn settings(ui: &mut Ui, tab: usize, rows: &[zc_rmlui::Setting], actions: &mut V
     panel(ui, vec2(890., 720.), "Settings", |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.;
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
             let w = (ui.available_width() - 30.) / 6.;
             for (i, name) in TABS.iter().enumerate() {
                 let style = if i == tab {
@@ -331,10 +368,7 @@ fn settings(ui: &mut Ui, tab: usize, rows: &[zc_rmlui::Setting], actions: &mut V
                 } else {
                     Style::Secondary
                 };
-                if ui
-                    .add(button(*name, style, vec2(w, 38.)).truncate())
-                    .clicked()
-                {
+                if ui.add(button(*name, style, vec2(w, 38.))).clicked() {
                     actions.push(Action::Tab(i));
                 }
             }
@@ -518,14 +552,20 @@ fn contents(ui: &mut Ui, page: &Page, actions: &mut Vec<Action>) {
                 body(ui, ("create", step), |ui| match step {
                     0 => {
                         label(ui, "World name");
-                        let (resp, name) = line_edit(ui, "new-name", name, "World name");
+                        let (resp, name) =
+                            line_edit(ui, "new-name", name, "World name", name_error);
                         if resp.changed() {
                             actions.push(A::Name(name));
                         }
                         ui.add_space(10.);
                         label(ui, "Seed");
-                        let (resp, seed) =
-                            line_edit(ui, "new-seed", seed, "Leave blank for a random seed");
+                        let (resp, seed) = line_edit(
+                            ui,
+                            "new-seed",
+                            seed,
+                            "Leave blank for a random seed",
+                            |_| None,
+                        );
                         if resp.changed() {
                             actions.push(A::Seed(seed));
                         }
@@ -615,6 +655,9 @@ fn contents(ui: &mut Ui, page: &Page, actions: &mut Vec<Action>) {
 pub fn draw(ctx: &Context, page: &Page, actions: &mut Vec<Action>) {
     // Egui may do multiple layout passes. Keep only the last pass's actions.
     actions.clear();
+    if !matches!(page, Page::Home) {
+        ctx.data_mut(|data| data.insert_temp(egui::Id::new("home-origin"), page.home_origin()));
+    }
     egui::CentralPanel::default()
         .frame(Frame::NONE)
         .show(ctx, |ui| contents(ui, page, actions));
@@ -647,12 +690,72 @@ mod tests {
     use super::*;
 
     #[test]
+    fn tab_then_enter_restores_settings_after_return() {
+        let ctx = Context::default();
+        let frame = |page: &Page, key: Option<Key>| {
+            let mut actions = vec![];
+            let mut input = egui::RawInput::default();
+            if let Some(key) = key {
+                for pressed in [true, false] {
+                    input.events.push(egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed,
+                        repeat: false,
+                        modifiers: Default::default(),
+                    });
+                }
+            }
+            let _ = ctx.run(input, |ctx| draw(ctx, page, &mut actions));
+            actions
+        };
+        frame(&Page::Home, None);
+        frame(&Page::Home, Some(Key::Tab));
+        assert_eq!(frame(&Page::Home, Some(Key::Enter)), [Action::Settings]);
+        frame(
+            &Page::Settings {
+                tab: 0,
+                rows: vec![],
+            },
+            None,
+        );
+        frame(&Page::Home, None);
+        assert_eq!(frame(&Page::Home, Some(Key::Enter)), [Action::Settings]);
+    }
+
+    #[test]
+    fn selected_row_and_focused_field_have_independent_markers() {
+        let ctx = Context::default();
+        let run = || {
+            ctx.run(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    option(ui, "Overworld", "Terrain", true);
+                    line_edit(ui, "name", "", "Name", name_error)
+                        .0
+                        .request_focus();
+                    ui.add_enabled(false, button("Delete", Style::Danger, vec2(100., TARGET)));
+                });
+            })
+        };
+        let _ = run();
+        let output = run();
+        assert!(output.shapes.iter().any(
+            |s| matches!(&s.shape, egui::Shape::Rect(r) if r.fill == MINT && r.rect.width() == 4.)
+        ));
+        assert!(output.shapes.iter().any(
+            |s| matches!(&s.shape, egui::Shape::Rect(r) if r.stroke == Stroke::new(2_f32, TEXT))
+        ));
+        assert!(output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::LineSegment {stroke, ..} if *stroke == Stroke::new(3_f32, WARN))));
+        assert!(output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "Error: Enter a world name")));
+        assert!(output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::LineSegment {points, ..} if points[0].x < points[1].x && points[0].y > points[1].y)));
+    }
+
+    #[test]
     fn click_play_at_multiple_resolutions() {
         let ctx = Context::default();
         let mut actions = Vec::new();
         for [w, h] in [[760., 490.], [1280., 720.], [1920., 1080.], [3440., 1440.]] {
-            let s = (h / 850.0_f32).clamp(0.83, 1.35);
-            let pos = pos2(w * 0.085 + 164. * s, h / 2. - 66. * s);
+            let pos = pos2(w * 0.06 + 188., h / 2. - 72.);
             for pressed in [None, Some(true), Some(false)] {
                 let mut events = vec![egui::Event::PointerMoved(pos)];
                 if let Some(pressed) = pressed {

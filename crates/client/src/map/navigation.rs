@@ -487,6 +487,7 @@ mod tests {
                 down,
                 repeat: false,
                 pointer: Vec2::new(x, 360.),
+                modifiers: Default::default(),
             };
             let mut events = [
                 (1_000_000, button(true, 640.)),
