@@ -68,7 +68,7 @@ the cave mouth and into sealed rooms with and without glowstone. The
 [edit sequence](../tests/replays/surface-edits.json) uses ordinary placement,
 movement and break inputs in the test corridor. It checks both mesh handles
 on each edit. Compare `before.png` to `removed.png` and `closed.png` at the
-same pose. Each replay checkpoint settles the world before drawing.
+same pose. Both recordings settle the world before drawing.
 
 ```sh
 timeout 180s devenv shell --profile graphics -- cargo run --locked --release -p craftination -- \
@@ -136,6 +136,28 @@ wall-clock streaming latency. A separate fixed-camera cost check repeated
 the first noon step without readback for 121 frames, validation off. After
 discarding the first 20 of 119 GPU timings, median/p95 were 1.608/1.624 ms
 before and 1.579/1.597 ms after. Treat this as a local regression check.
+
+### Live streaming regression
+
+`cargo xtask graphics integration --release` runs the settled edits on Low
+and the [live recording](../tests/replays/surface-live.json) on Medium at
+960×540, radius 2. A `live` step advances the simulation and streams with
+the interactive 16 MiB upload budget once per rendered tick. Only the last
+frame of a step is read back. Each edit has 30 frames to replace both
+meshes; compare the result to the same view four ticks later. The movement
+samples `near`, `stride1` through `stride5` and `east` are consecutive
+frames. The outdoor sequence holds noon and advances cloud drift by one
+block every ten ticks while increasing coverage.
+
+In the [live captures](shaders/surface-live.webp), both edits were stable
+at frames 30 and 34. Full-frame linear luminance stayed between 0.1742
+and 0.1752 through the crossing, including the drop from 13 to 8 resident
+meshes and recovery to 13. The integration check allows a change of 0.01
+per frame and requires the outdoor sequence to darken at each checkpoint
+(0.282, 0.271, 0.243, 0.225 here). Repeating with the optional LPV + SSAO
+preset above gave 0.1549–0.1560 across the seam and identical pixels at
+frames 30 and 34 of each edit. These captures include the solar-body
+integration from `67c79cd6`.
 
 ## Grazing-light regression (#1043)
 

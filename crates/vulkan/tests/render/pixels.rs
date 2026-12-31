@@ -656,6 +656,33 @@ fn temporal_reprojection_blends_edges_then_rejects_stale_history() -> Result<()>
 
 #[test]
 #[ignore = "requires Vulkan and validation layers"]
+fn temporal_clamp_keeps_black_next_to_a_dim_red_edge() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.taa = true;
+    f.settings.debug_channel = 9;
+    let mut wall = quad();
+    for vertex in &mut wall {
+        vertex.blocklight = 5; // Linear (5/255, 0, 0), with negative Cg.
+    }
+    // The left edge stays between pixel centers. The second jitter samples
+    // history toward the interior, so the first red texel must stay solid.
+    f.draws.push(Draw::new(
+        r.upload_mesh(&wall)?,
+        Vec3::new(1., 0., -3.),
+        Layer::Opaque,
+    ));
+    for _ in 0..2 {
+        let image = capture(&mut r, &f)?;
+        let [red, green, blue, _] = pixel(&image, 160, 90);
+        assert!(red > green && red > blue, "{red} {green} {blue}");
+        assert_eq!(pixel(&image, 160, 90), pixel(&image, 161, 90));
+        assert_eq!(pixel(&image, 159, 90)[..3], [0; 3]);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
 fn attachment_lifetimes_survive_temporal_water_and_shadow_transitions() -> Result<()> {
     let (mut r, mut f) = fixture()?;
     let wall = r.upload_mesh(&quad())?;
@@ -764,6 +791,7 @@ fn voxel_lpv_respects_unlit_receivers_and_reinjects_after_same_count_edits() -> 
     f.draws[0] = Draw::new(r.upload_mesh(&wall)?, origin, Layer::Opaque);
     let red = center(&mut r, &f)?;
     assert!(red[0] > red[1] && red[0] > red[2], "{red:?}");
+    assert!(!r.render(&f)?.stats.lpv_updated);
     f.lights[0].color = Vec3::Z;
     f.voxel_light_revision = Some(2);
     let blue = center(&mut r, &f)?;

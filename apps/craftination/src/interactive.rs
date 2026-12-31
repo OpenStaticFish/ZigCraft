@@ -20,6 +20,8 @@ use zc_voxel::{BlockId, GeneratorId};
 use zc_world::WorldConfig;
 use zc_worldgen::parse_seed;
 
+pub(super) const FRAME_UPLOAD_BYTES: usize = 16 << 20;
+
 pub(super) fn preview_config(args: &Options, settings: &Settings) -> WorldConfig {
     WorldConfig {
         seed: args.seed.as_deref().map(parse_seed).unwrap_or(12345),
@@ -253,7 +255,7 @@ impl Session<'_> {
             glam::Vec3::Y,
         );
         h.platform.audio.update();
-        self.stream(16 << 20)?;
+        self.stream(FRAME_UPLOAD_BYTES)?;
         Ok(())
     }
 

@@ -1,5 +1,5 @@
 //! Deterministic, tick-based recordings exercise the same rules and renderer as
-//! interactive play. Every checkpoint waits for edited geometry and lighting.
+//! interactive play. Checkpoints settle by default; live steps draw every tick.
 use anyhow::{Context, Result, ensure};
 use glam::Vec3;
 use serde::Deserialize;
@@ -25,6 +25,8 @@ struct Step {
     /// Yaw and pitch in degrees.
     angles: Option<[f32; 2]>,
     ticks: Option<u32>,
+    /// Keep normal streaming budgets and temporal history between frames.
+    live: bool,
     input: Input,
     expect: Vec<([i32; 3], String)>,
     changed_chunks: Vec<[i32; 2]>,
@@ -81,7 +83,9 @@ pub fn run<B: Backend>(
             ensure!(point.is_finite(), "nonfinite replay position");
             play.game.player.teleport(point);
             play.game.release_input();
-            play.settle()?;
+            if !step.live {
+                play.settle()?;
+            }
             scene.reset_history = true;
         }
         if let Some([yaw, pitch]) = step.angles {
@@ -97,14 +101,34 @@ pub fn run<B: Backend>(
             })
             .collect();
         let mut input = step.input;
-        for _ in 0..step.ticks.unwrap_or(1) {
+        let ticks = step.ticks.unwrap_or(1);
+        ensure!(!step.live || ticks > 0, "live step {index} needs a tick");
+        for tick in 0..ticks {
             play.advance(TICK, input.clone())?;
             input.commands.clear();
             input.controls.look = glam::Vec2::ZERO;
             play.game.drain_events().for_each(drop);
+            if step.live {
+                scene.stream(
+                    renderer,
+                    &mut play.world,
+                    crate::interactive::FRAME_UPLOAD_BYTES,
+                )?;
+                // The last tick is drawn by the common checkpoint path.
+                if tick + 1 < ticks {
+                    let frame =
+                        scene.frame(renderer, play, materials, &settings, recording.show_hand)?;
+                    ensure!(
+                        renderer.render(&frame)?.rendered,
+                        "skipped live frame in step {index}"
+                    );
+                }
+            }
         }
-        play.settle()?;
-        scene.sync(renderer, &mut play.world, usize::MAX)?;
+        if !step.live {
+            play.settle()?;
+            scene.sync(renderer, &mut play.world, usize::MAX)?;
+        }
         if let Some(expected) = step.expect_grounded_actors {
             let actual = play
                 .game

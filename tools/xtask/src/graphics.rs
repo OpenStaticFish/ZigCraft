@@ -225,6 +225,7 @@ impl Args {
         app: &Path,
         root: &Path,
         name: &str,
+        world: &str,
         preset: &str,
         checks: &[(&str, &str, bool)],
     ) -> Result<()> {
@@ -236,7 +237,7 @@ impl Args {
                     "--preset",
                     preset,
                     "--auto-world",
-                    "flat",
+                    world,
                     "--width",
                     "960",
                     "--height",
@@ -435,6 +436,59 @@ pub fn run(args: Args) -> Result<()> {
     if matches!(args.suite, Suite::Integration | Suite::All) {
         args.tests("render", None, None)?;
         super::saved_edit(&app, &args.output.join("saved-edit"), true)?;
+        args.recording(
+            &app,
+            root,
+            "surface-edits",
+            "test",
+            "low",
+            &[
+                ("before", "placed", false),
+                ("before", "removed", true),
+                ("removed", "open", false),
+                ("before", "closed", true),
+            ],
+        )?;
+        args.recording(
+            &app,
+            root,
+            "surface-live",
+            "test",
+            "medium",
+            &[
+                ("before", "lit", false),
+                ("lit", "stable", true),
+                ("west", "east", false),
+                ("east-lit", "removed", false),
+                ("removed", "dark", true),
+                ("clear", "overcast", false),
+            ],
+        )?;
+        let live = args.output.join("surface-live");
+        let luminance =
+            |name: &str| super::images::mean_luminance(&live.join(format!("{name}.png")));
+        // A sixth of a block per frame moves the texture but should not
+        // flash the corridor when the streaming disk changes at x=16.
+        let mut previous = luminance("near")?;
+        for name in [
+            "stride1", "stride2", "stride3", "stride4", "stride5", "east",
+        ] {
+            let current = luminance(name)?;
+            ensure!(
+                (current - previous).abs() < 0.01,
+                "seam brightness jump at {name}: {previous} to {current}"
+            );
+            previous = current;
+        }
+        let mut previous = luminance("clear")?;
+        for name in ["gather", "cloudy", "overcast"] {
+            let current = luminance(name)?;
+            ensure!(
+                current < previous,
+                "expected darker frame at {name}: {previous} to {current}"
+            );
+            previous = current;
+        }
     }
     if matches!(args.suite, Suite::Ui | Suite::All) {
         args.ui(&app, root, 1.)?;
@@ -449,6 +503,7 @@ pub fn run(args: Args) -> Result<()> {
             &app,
             root,
             "weather",
+            "flat",
             "medium",
             &[
                 ("still", "wind", false),
@@ -466,6 +521,7 @@ pub fn run(args: Args) -> Result<()> {
             &app,
             root,
             "actors",
+            "flat",
             "low",
             &[
                 ("empty", "falling", false),
@@ -480,6 +536,7 @@ pub fn run(args: Args) -> Result<()> {
             &app,
             root,
             "hand",
+            "flat",
             "low",
             &[
                 ("equip", "rest", false),

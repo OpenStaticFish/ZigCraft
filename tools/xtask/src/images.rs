@@ -24,6 +24,19 @@ fn linear(v: u8) -> f64 {
     }
 }
 
+pub fn mean_luminance(path: &Path) -> Result<f64> {
+    let image = image::open(path)?.into_rgb8();
+    let lut: [f64; 256] = std::array::from_fn(|i| linear(i as u8) / 255.);
+    let sum = image
+        .pixels()
+        .map(|p| {
+            let [r, g, b] = p.0.map(|v| lut[v as usize]);
+            0.2126 * r + 0.7152 * g + 0.0722 * b
+        })
+        .sum::<f64>();
+    Ok(sum / (f64::from(image.width()) * f64::from(image.height())))
+}
+
 pub fn compare(expected: &Path, actual: &Path, difference: Option<&Path>) -> Result<Difference> {
     let a = image::open(expected)?.into_rgb8();
     let b = image::open(actual)?.into_rgb8();

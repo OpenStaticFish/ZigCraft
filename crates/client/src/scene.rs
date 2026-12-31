@@ -18,9 +18,33 @@ pub struct Scene {
     items: HashMap<BlockId, MeshId>,
     outline: Option<MeshId>,
     clouds: CloudLayer,
-    lpv: LpvGrid,
-    lpv_key: Option<(u64, Vec3, u32, f32)>,
+    lpv: VoxelLights,
     pub reset_history: bool,
+}
+
+#[derive(Default)]
+struct VoxelLights {
+    key: Option<(u64, Vec3, u32, f32)>,
+    grid: LpvGrid,
+    scratch: LpvGrid,
+    revision: u64,
+}
+
+impl VoxelLights {
+    fn update(&mut self, world: &World, origin: Vec3, size: u32, cell: f32) -> Result<()> {
+        let key = (world.geometry_revision(), origin, size, cell);
+        if self.key != Some(key) {
+            // Distant arrivals invalidate extraction, but only local changes
+            // should bypass the GPU propagation interval.
+            world.write_lpv_grid(origin, size, cell, 2048, &mut self.scratch)?;
+            if self.scratch != self.grid {
+                std::mem::swap(&mut self.grid, &mut self.scratch);
+                self.revision = self.revision.wrapping_add(1);
+            }
+            self.key = Some(key);
+        }
+        Ok(())
+    }
 }
 
 /// A cached field and its device mesh have different lifetimes. If the device
@@ -280,20 +304,17 @@ impl Scene {
             let size = frame.settings.lpv_grid_size;
             let cell = frame.settings.lpv_cell_size;
             let origin = zc_renderer::lpv_origin(eye, size, cell);
-            let key = (play.world.geometry_revision(), origin, size, cell);
-            if self.lpv_key != Some(key) {
-                play.world
-                    .write_lpv_grid(origin, size, cell, 2048, &mut self.lpv)?;
-                self.lpv_key = Some(key);
-            }
-            frame.voxel_light_revision = Some(play.world.geometry_revision());
-            frame.lpv_occlusion.clone_from(&self.lpv.occlusion);
-            frame.lights.extend(self.lpv.lights.iter().map(|l| Light {
-                position: Vec3::from_slice(&l.pos_radius),
-                radius: l.pos_radius[3],
-                color: Vec3::from_slice(&l.color),
-                intensity: l.color[3],
-            }));
+            self.lpv.update(&play.world, origin, size, cell)?;
+            frame.voxel_light_revision = Some(self.lpv.revision);
+            frame.lpv_occlusion.clone_from(&self.lpv.grid.occlusion);
+            frame
+                .lights
+                .extend(self.lpv.grid.lights.iter().map(|l| Light {
+                    position: Vec3::from_slice(&l.pos_radius),
+                    radius: l.pos_radius[3],
+                    color: Vec3::from_slice(&l.color),
+                    intensity: l.color[3],
+                }));
         }
         for (transform, appearance) in game.visible_actors() {
             let id = self.item(renderer, materials, appearance.block)?;
@@ -471,6 +492,33 @@ mod tests {
             ..Default::default()
         })
         .unwrap()
+    }
+
+    #[test]
+    fn lpv_ignores_distant_arrivals_but_tracks_local_lights_and_walls() -> Result<()> {
+        let mut world = flat();
+        let mut volume = VoxelLights::default();
+        let origin = Vec3::new(4., 96., 4.);
+        world.load_square(CENTER, 0)?;
+        world.set_block(8, 99, 8, BlockId::GLOWSTONE)?;
+        volume.update(&world, origin, 8, 1.)?;
+        assert_eq!(volume.grid.lights.len(), 1);
+        let initial = volume.revision;
+        let geometry = world.geometry_revision();
+        world.settle(CENTER)?;
+        assert_ne!(world.geometry_revision(), geometry);
+        volume.update(&world, origin, 8, 1.)?;
+        assert_eq!(volume.revision, initial);
+
+        world.set_block(8, 99, 8, BlockId::TORCH)?;
+        volume.update(&world, origin, 8, 1.)?;
+        assert_eq!(volume.grid.lights.len(), 1);
+        assert_ne!(volume.revision, initial);
+        let torch = volume.revision;
+        world.set_block(9, 99, 8, BlockId::STONE)?;
+        volume.update(&world, origin, 8, 1.)?;
+        assert_ne!(volume.revision, torch);
+        Ok(())
     }
 
     #[test]
