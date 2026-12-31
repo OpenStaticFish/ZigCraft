@@ -106,7 +106,7 @@ fn surroundings(world: &World, game: &zc_game::Session) -> Ambience {
             }
         }
     }
-    let shore = if world.get(BlockPos::from_point(game.player.position)) == B::WATER {
+    let shore = if game.player.ankles_in_water(|p| world.resident_block(p)) == Some(true) {
         1.
     } else {
         1. - nearest / 10.

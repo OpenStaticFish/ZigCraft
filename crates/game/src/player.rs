@@ -1,7 +1,7 @@
 use crate::{Controls, Event, TICK, Terrain};
 use glam::Vec3;
 use std::f32::consts::{FRAC_PI_2, TAU};
-use zc_voxel::{Aabb, BlockId, BlockPos, RayHit, move_and_collide, raycast};
+use zc_voxel::{Aabb, BlockId, BlockPos, Face, RayHit, move_and_collide, raycast};
 
 pub const GRAVITY: f32 = 32.;
 pub const TERMINAL_SPEED: f32 = 78.4;
@@ -15,6 +15,26 @@ const GROUND_SPRINT_FACTOR: f32 = 1.3;
 const FLIGHT_SPRINT_FACTOR: f32 = 5.;
 // Two footfalls per full cycle of the walking sway.
 pub(super) const STRIDE_PHASE: f32 = 1.8;
+
+fn ankle(feet: Vec3) -> BlockPos {
+    BlockPos::from_point(feet + Vec3::Y * 0.04)
+}
+
+// Both generators leave water above aquatic decorations, including stacked
+// kelp. Follow the column so the same plants placed on land stay dry.
+fn water_at(mut pos: BlockPos, block: impl Fn(BlockPos) -> Option<BlockId>) -> Option<bool> {
+    use BlockId as B;
+    while pos.local().is_some() {
+        match block(pos)? {
+            B::WATER => return Some(true),
+            B::SEAGRASS | B::TALL_SEAGRASS | B::KELP | B::SEAWEED | B::CORAL_FAN => {
+                pos = pos.neighbor(Face::Top);
+            }
+            _ => return Some(false),
+        }
+    }
+    Some(false)
+}
 
 #[derive(Clone, Debug)]
 pub struct Player {
@@ -153,16 +173,19 @@ impl Player {
         self.grounded = !self.flying && result.grounded;
     }
 
+    pub fn ankles_in_water(&self, block: impl Fn(BlockPos) -> Option<BlockId>) -> Option<bool> {
+        water_at(ankle(self.position), block)
+    }
+
     /// Sample both ends of this resolved step in the same terrain. Loading a
     /// chunk, teleporting or editing water under stationary feet isn't a splash.
     pub(super) fn contact(&mut self, world: &impl Terrain, was_grounded: bool) -> Option<Event> {
-        let ankle = |feet| BlockPos::from_point(feet + Vec3::Y * 0.04);
         let from = ankle(self.previous);
         let to = ankle(self.position);
-        let wet = world.block(to).map(|id| id == BlockId::WATER);
+        let wet = water_at(to, |p| world.block(p));
         if from != to
-            && let (Some(old), Some(entered)) = (world.block(from), wet)
-            && (old == BlockId::WATER) != entered
+            && let (Some(old), Some(entered)) = (water_at(from, |p| world.block(p)), wet)
+            && old != entered
         {
             self.stride = 0.;
             return Some(Event::Water { entered });
@@ -192,17 +215,31 @@ impl Player {
         } else {
             self.stride = 0.;
         }
-        // Feet can overhang a ledge. Don't turn unloaded collision guards into stone.
-        let below = self.position - Vec3::Y * 0.04;
-        let r = SIZE.x * 0.5 - 0.001;
+        self.support(world).map(if was_grounded {
+            Event::Footstep
+        } else {
+            Event::Landed
+        })
+    }
+
+    fn support(&self, world: &impl Terrain) -> Option<BlockId> {
+        // Prefer the centre, then the other cells under this sub-block footprint.
+        // A solid cell may only contain a lower slab or the low side of a stair.
+        let probe = Aabb::from_center_size(self.position - Vec3::Y * 0.02, SIZE.with_y(0.04));
+        let r = SIZE.x * 0.5;
         [(0., 0.), (r, r), (-r, r), (r, -r), (-r, -r)]
             .into_iter()
-            .filter_map(|(x, z)| world.block(BlockPos::from_point(below + Vec3::new(x, 0., z))))
-            .find(|id| id.def().is_solid)
-            .map(if was_grounded {
-                Event::Footstep
-            } else {
-                Event::Landed
+            .find_map(|(x, z)| {
+                let pos = BlockPos::from_point(self.position + Vec3::new(x, -0.04, z));
+                let id = world.block(pos)?;
+                let def = id.def();
+                (def.is_solid
+                    && def
+                        .render_shape
+                        .boxes()
+                        .iter()
+                        .any(|b| probe.overlaps(b.translated(pos.as_vec3()))))
+                .then_some(id)
             })
     }
 

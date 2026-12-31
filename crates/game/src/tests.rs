@@ -674,6 +674,66 @@ fn footsteps_follow_resolved_distance_and_support_across_catch_up_ticks() -> any
 }
 
 #[test]
+fn overhanging_a_lower_slab_keeps_the_actual_support_material() -> anyhow::Result<()> {
+    let mut level = Ground::default();
+    for z in -1..6 {
+        level.edit(BlockPos::new(0, 64, z), BlockId::STONE_SLAB)?;
+    }
+    for (x, support) in [(0.1, BlockId::GRASS), (0.5, BlockId::STONE_SLAB)] {
+        let mut game = session();
+        game.player.teleport(Vec3::new(x, 65., 0.5));
+        game.player.set_creative(false);
+        game.player.yaw = 0.;
+        for _ in 0..3 {
+            game.advance(&mut level, TICK * 8., Input::default())?;
+        }
+        let mut input = Input::default();
+        input.controls.movement.x = 1.;
+        for _ in 0..6 {
+            game.advance(&mut level, TICK * 8., input.clone())?;
+        }
+        assert_eq!(
+            game.drain_events().collect::<Vec<_>>(),
+            [Event::Landed(support), Event::Footstep(support)]
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn submerged_plants_are_continuous_water_but_dry_plants_are_not() -> anyhow::Result<()> {
+    let mut game = session();
+    game.player.teleport(Vec3::new(-0.5, 65., 0.5));
+    game.player.yaw = 0.;
+    game.player.set_creative(false);
+    let mut level = Ground::default();
+    for x in 0..5 {
+        for y in 65..68 {
+            level.edit(BlockPos::new(x, y, 0), BlockId::WATER)?;
+        }
+    }
+    level.edit(BlockPos::new(1, 65, 0), BlockId::SEAGRASS)?;
+    level.edit(BlockPos::new(3, 65, 0), BlockId::KELP)?;
+    level.edit(BlockPos::new(3, 66, 0), BlockId::KELP)?;
+    level.edit(BlockPos::new(6, 65, 0), BlockId::SEAGRASS)?;
+    let mut input = Input::default();
+    input.controls.movement.y = 1.;
+    for _ in 0..15 {
+        game.advance(&mut level, TICK * 8., input.clone())?;
+    }
+    assert_eq!(
+        game.drain_events().collect::<Vec<_>>(),
+        [
+            Event::Landed(BlockId::GRASS),
+            Event::Water { entered: true },
+            Event::Water { entered: false },
+            Event::Footstep(BlockId::GRASS)
+        ]
+    );
+    Ok(())
+}
+
+#[test]
 fn crossing_water_once_each_way_and_jumping_do_not_add_steps() -> anyhow::Result<()> {
     let mut game = session();
     game.player.teleport(Vec3::new(-0.5, 65., 0.5));
