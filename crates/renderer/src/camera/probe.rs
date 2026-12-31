@@ -42,9 +42,9 @@ fn lookup(shadows: &Shadows, samples: u8, depth: f32, relative: Vec3) -> ShadowP
     let preferred = shadows.splits[..3].partition_point(|&end| depth >= end);
     let kernel = match samples {
         0..=1 => 0.5,
-        2..=4 => 1.5,
-        5..=9 => 2.,
-        _ => 2.5,
+        2..=4 => 2.,
+        5..=9 => 2.5,
+        _ => 3.,
     };
     let margin = shadows.params[1] * kernel;
     let project = |index: usize| {
@@ -102,6 +102,10 @@ mod tests {
         let edge = Mat4::from_translation(Vec3::X * (1. - 2. / 1024.)).to_cols_array_2d();
         shadows.matrices[1] = edge;
         assert_eq!(lookup(&shadows, 1, 5., point).cascade, 1);
+        assert_eq!(lookup(&shadows, 4, 5., point).cascade, 2);
+        // The tap center fits at 1.75 texels, but its linear footprint does not.
+        shadows.matrices[1] =
+            Mat4::from_translation(Vec3::X * (1. - 3.5 / 1024.)).to_cols_array_2d();
         assert_eq!(lookup(&shadows, 4, 5., point).cascade, 2);
         shadows.matrices[2..].fill(edge);
         assert_eq!(lookup(&shadows, 4, 5., point).cascade, 0);

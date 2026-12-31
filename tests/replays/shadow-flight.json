@@ -1,0 +1,24 @@
+{
+  "steps": [
+    {
+      "feet": [0, 85, 0],
+      "angles": [0, -30],
+      "ticks": 14401
+    },
+    {
+      "input": { "commands": ["toggle_clock"] },
+      "expect_time": 0.7,
+      "capture": "flight-0.png"
+    },
+    { "ticks": 12, "input": { "controls": { "movement": [0, 1] } }, "capture": "flight-1.png" },
+    { "ticks": 12, "input": { "controls": { "movement": [0, 1] } }, "capture": "flight-2.png" },
+    { "ticks": 12, "input": { "controls": { "movement": [0, 1] } }, "capture": "flight-3.png" },
+    { "ticks": 12, "input": { "controls": { "movement": [0, 1] } }, "capture": "flight-4.png" },
+    {
+      "ticks": 12,
+      "input": { "controls": { "movement": [0, 1] } },
+      "expect_time": 0.7,
+      "capture": "flight-5.png"
+    }
+  ]
+}
