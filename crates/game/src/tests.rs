@@ -265,6 +265,94 @@ fn edit_ray_waits_for_the_chunk_between_two_loaded_corners() -> anyhow::Result<(
 }
 
 #[test]
+fn presentation_replays_at_30_60_and_144_hz() -> anyhow::Result<()> {
+    let run = |fps: u32| -> anyhow::Result<_> {
+        let mut game = session();
+        let mut terrain = Ground::default();
+        game.player.pitch = -65_f32.to_radians();
+        game.actors.0.spawn((
+            Transform::at(Vec3::new(12., 67., 8.)),
+            Body {
+                velocity: Vec3::X * 3.,
+                gravity: 0.,
+                ..Default::default()
+            },
+            Appearance::from(BlockId::STONE),
+        ));
+        let mut samples = Vec::new();
+        let mut edits = Vec::new();
+        let mut last_x = 12.;
+        for frame in 0..fps {
+            let mut input = Input::default();
+            if frame % (fps / 6) == 0 {
+                match frame / (fps / 6) {
+                    0 => input.commands.push(Command::Select(1)),
+                    1 | 3 => input.commands.push(Command::Place),
+                    2 | 4 => input.commands.push(Command::Break),
+                    _ => {}
+                }
+            }
+            game.advance(&mut terrain, 1. / f64::from(fps), input)?;
+            edits.extend(game.drain_events());
+            let x = game.visible_actors()[0].0.center.x;
+            if game.ticks > 1 {
+                assert!(x > last_x, "actor stalled at {fps} Hz frame {frame}");
+            }
+            last_x = x;
+            if (frame + 1) % (fps / 6) == 0 {
+                samples.push((game.hand_pose(), x));
+            }
+        }
+        assert_eq!(edits.len(), 4);
+        assert_eq!(game.hand_pose(), glam::Vec4::ZERO);
+        Ok((
+            samples,
+            edits,
+            terrain.0,
+            game.actors.snapshot()?,
+            game.player.position,
+        ))
+    };
+    let baseline = run(60)?;
+    assert_eq!(run(30)?, baseline);
+    assert_eq!(run(144)?, baseline);
+    Ok(())
+}
+
+#[test]
+fn presentation_snaps_on_interrupt_restore_and_teleport() -> anyhow::Result<()> {
+    let mut game = session();
+    let mut terrain = Ground::default();
+    let actor = game.actors.0.spawn((
+        Transform::at(Vec3::new(12., 70., 8.)),
+        Body::default(),
+        Appearance::from(BlockId::STONE),
+    ));
+    let click = || Input {
+        commands: vec![Command::Break],
+        ..Default::default()
+    };
+    game.advance(&mut terrain, 2.5 * TICK, click())?;
+    let current = game.actors.visible();
+    assert!(game.visible_actors()[0].0.center.y > current[0].0.center.y);
+    assert_ne!(game.hand_pose(), glam::Vec4::ZERO);
+    game.release_input();
+    assert_eq!(game.hand_pose(), glam::Vec4::ZERO);
+    assert_eq!(game.visible_actors(), current);
+    game.advance(&mut terrain, TICK, click())?;
+    let checkpoint = game.actors.snapshot()?;
+    game.actors.restore(&checkpoint)?;
+    assert_eq!(game.visible_actors(), game.actors.visible());
+    game.advance(&mut terrain, TICK, click())?;
+    game.actors.0.get::<&mut Transform>(actor).unwrap().center.x += 30.;
+    assert_eq!(game.visible_actors(), game.actors.visible());
+    game.inventory = Inventory::empty();
+    game.advance(&mut terrain, TICK, click())?;
+    assert_eq!(game.hand_pose(), glam::Vec4::ZERO);
+    Ok(())
+}
+
+#[test]
 fn movement_is_independent_of_display_rate() {
     let run = |fps: u32| {
         let mut game = session();

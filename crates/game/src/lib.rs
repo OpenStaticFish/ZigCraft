@@ -4,6 +4,7 @@
 
 pub mod actors;
 mod inventory;
+mod motion;
 mod player;
 pub mod scenes;
 
@@ -89,7 +90,7 @@ pub struct Session {
     pub environment: Environment,
     pub target: Option<RayHit>,
     pub ticks: u64,
-    pub swing: f32,
+    hand: motion::Hand,
     climate_column: Option<(i32, i32)>,
     accumulator: f64,
     pending: Input,
@@ -105,7 +106,7 @@ impl Session {
             environment: Environment::new(seed, profile),
             target: None,
             ticks: 0,
-            swing: 0.,
+            hand: Default::default(),
             climate_column: None,
             accumulator: 0.,
             pending: Input::default(),
@@ -118,8 +119,20 @@ impl Session {
     }
 
     pub fn eye(&self) -> Vec3 {
-        self.player
-            .interpolated_eye((self.accumulator / TICK) as f32)
+        self.player.interpolated_eye(self.fraction())
+    }
+
+    fn fraction(&self) -> f32 {
+        (self.accumulator / TICK) as f32
+    }
+
+    pub fn visible_actors(&self) -> Vec<(actors::Transform, actors::Appearance)> {
+        self.actors.sample(self.fraction())
+    }
+
+    /// Screen displacement, depth displacement and roll in radians.
+    pub fn hand_pose(&self) -> glam::Vec4 {
+        self.hand.sample(self.fraction())
     }
 
     pub fn drain_events(&mut self) -> impl Iterator<Item = Event> + '_ {
@@ -129,6 +142,8 @@ impl Session {
     /// A pause, menu or focus change cancels unconsumed pointer input.
     pub fn release_input(&mut self) {
         self.pending = Input::default();
+        self.hand = Default::default();
+        self.actors.reset_motion();
     }
 
     pub fn toggle_creative(&mut self) {
@@ -183,7 +198,9 @@ impl Session {
         terrain: &mut impl Terrain,
         elapsed: f64,
     ) -> anyhow::Result<u32> {
-        self.release_input();
+        // Actor time continues under overlays, including sub-tick frames.
+        self.pending = Input::default();
+        self.hand = Default::default();
         self.player.hold_pose();
         self.advance_ticks(terrain, elapsed, false)
     }
@@ -200,7 +217,6 @@ impl Session {
         let mut steps = 0;
         while self.accumulator + 1e-12 >= TICK && steps < MAX_STEPS {
             self.accumulator = (self.accumulator - TICK).max(0.);
-            self.swing = (self.swing - TICK as f32 * 4.5).max(0.);
             if player_active {
                 self.tick_player(terrain)?;
             }
@@ -236,21 +252,37 @@ impl Session {
             self.events.push(Event::Landed);
         }
         self.target = self.player.target(terrain);
+        let mut action = None;
+        let initial = self.hand_item();
         for command in commands {
             match command {
                 Command::Select(idx) => self.inventory.select(idx),
                 Command::Scroll(delta) => self.inventory.scroll(delta),
                 Command::Swap(a, b) => self.inventory.swap(a, b),
                 Command::Break | Command::Place => {
-                    self.swing = 1.;
-                    if let Some(hit) = self.target {
-                        self.interact(terrain, hit, command == Command::Break)?;
-                    }
+                    let breaking = command == Command::Break;
+                    let contact = match self.target {
+                        Some(hit) => self.interact(terrain, hit, breaking)?,
+                        None => false,
+                    };
+                    action = Some((self.hand_item(), motion::Action { breaking, contact }));
                 }
                 _ => {}
             }
         }
+        let held = self.hand_item();
+        self.hand.step(
+            &self.player,
+            !grounded && self.player.grounded,
+            held != initial,
+            action.filter(|(item, _)| *item == held).map(|(_, a)| a),
+            self.inventory.held().is_empty(),
+        );
         Ok(())
+    }
+
+    fn hand_item(&self) -> (usize, BlockId) {
+        (self.inventory.selected(), self.inventory.held().block)
     }
 
     fn interact(
@@ -258,27 +290,28 @@ impl Session {
         terrain: &mut impl Terrain,
         hit: RayHit,
         breaking: bool,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<bool> {
         let (pos, after) = if breaking {
             (hit.pos, BlockId::AIR)
         } else {
             let slot = self.inventory.held();
             let pos = hit.pos.neighbor(hit.face);
             if slot.is_empty() || !self.player.can_place(terrain, pos) {
-                return Ok(());
+                return Ok(false);
             }
             (pos, slot.block)
         };
         let Some(before) = terrain.block(pos) else {
-            return Ok(());
+            return Ok(false);
         };
         // Both legacy game modes provide unlimited blocks. Consumption belongs
         // here if survival rules are added, after a successful mutation.
-        if terrain.edit(pos, after)? {
+        let edited = terrain.edit(pos, after)?;
+        if edited {
             self.events.push(Event::Edited { pos, before, after });
             self.target = self.player.target(terrain);
         }
-        Ok(())
+        Ok(edited)
     }
 }
 

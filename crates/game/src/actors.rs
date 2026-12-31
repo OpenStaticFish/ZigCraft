@@ -84,11 +84,20 @@ impl From<BlockId> for Appearance {
 }
 
 #[derive(Default)]
-pub struct Actors(pub hecs::World);
+pub struct Actors(
+    pub hecs::World,
+    // Only body integration moves actors. Keep both endpoints so an external
+    // transform write (even a short teleport) invalidates the segment.
+    std::collections::HashMap<hecs::Entity, (Vec3, Vec3)>,
+);
 
 impl Actors {
     pub fn step(&mut self, terrain: &impl Terrain) {
-        for (transform, body) in self.0.query_mut::<(&mut Transform, &mut Body)>() {
+        self.1.clear();
+        for (id, transform, body) in self
+            .0
+            .query_mut::<(hecs::Entity, &mut Transform, &mut Body)>()
+        {
             if terrain
                 .block(zc_voxel::BlockPos::from_point(transform.center))
                 .is_none()
@@ -101,17 +110,34 @@ impl Actors {
             let result = move_and_collide(bounds, body.velocity, TICK as f32, |p| {
                 terrain.block(p).unwrap_or(BlockId::STONE)
             });
+            if result.position != transform.center {
+                self.1.insert(id, (transform.center, result.position));
+            }
             transform.center = result.position;
             body.velocity = result.velocity;
             body.grounded = result.grounded;
         }
     }
     pub fn visible(&self) -> Vec<(Transform, Appearance)> {
+        self.sample(1.)
+    }
+    pub(super) fn reset_motion(&mut self) {
+        self.1.clear();
+    }
+    pub(super) fn sample(&self, fraction: f32) -> Vec<(Transform, Appearance)> {
         self.0
-            .query::<(&Transform, &Appearance)>()
+            .query::<(hecs::Entity, &Transform, &Appearance)>()
             .iter()
-            .filter(|(_, appearance)| !appearance.hidden)
-            .map(|(transform, appearance)| (*transform, *appearance))
+            .filter(|(_, _, appearance)| !appearance.hidden)
+            .map(|(id, transform, appearance)| {
+                let mut sampled = *transform;
+                if let Some(&(from, to)) = self.1.get(&id)
+                    && to == sampled.center
+                {
+                    sampled.center = from.lerp(to, fraction);
+                }
+                (sampled, *appearance)
+            })
             .collect()
     }
 }
