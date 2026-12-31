@@ -163,6 +163,59 @@ fn controller_traverses_pause_and_long_library_selection_scrolls_into_view() {
     runtime.shutdown(&mut renderer);
 }
 
+// At 420×360 the kicker is hidden. Only the active value draws mint
+// glyphs in the fixed header above the scrolling content.
+fn compact_header_vertices(ui: &Ui) -> usize {
+    let mint = zc_renderer::UiVertex::linear_rgba([162, 233, 174, 255]);
+    ui.vertices
+        .iter()
+        .filter(|v| v.color == mint && v.position[1] < 52.)
+        .count()
+}
+
+#[test]
+fn compact_appearance_headers_identify_offscreen_selections() {
+    let _lock = GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let mut renderer = Renderer::new(Recorder {
+        size: [420, 360],
+        ..Default::default()
+    });
+    let mut runtime = RmlUi::new(&assets).unwrap();
+    for packs in [true, false] {
+        let mut header = |title: &str| {
+            let mut rows = vec![row(); 24];
+            rows[23].title = title.into();
+            let status = format!("Active: {title}");
+            let selected = Some(23);
+            let page = if packs {
+                Page::ResourcePacks {
+                    status,
+                    rows,
+                    selected,
+                }
+            } else {
+                Page::Environment {
+                    status,
+                    rows,
+                    selected,
+                }
+            };
+            let mut ui = Ui::default();
+            runtime
+                .render(&page, &InputFrame::default(), None, &mut renderer, &mut ui)
+                .unwrap();
+            compact_header_vertices(&ui)
+        };
+        let short = header("Dawn");
+        assert!(
+            short > 0 && header("Winter sunset") > short,
+            "packs: {packs}"
+        );
+    }
+    runtime.shutdown(&mut renderer);
+}
+
 #[test]
 fn compact_details_show_changed_generator_and_preserve_long_seed_pastes() {
     let _lock = GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -191,14 +244,7 @@ fn compact_details_show_changed_generator_and_preserve_long_seed_pastes() {
         let actions = runtime
             .render(&page, input, None, &mut renderer, &mut ui)
             .unwrap();
-        // Count visible mint glyphs in the fixed header, above the steps.
-        let mint = zc_renderer::UiVertex::linear_rgba([162, 233, 174, 255]);
-        let header = ui
-            .vertices
-            .iter()
-            .filter(|v| v.color == mint && v.position[1] < 52.)
-            .count();
-        (actions, header)
+        (actions, compact_header_vertices(&ui))
     };
     let (_, flat) = render(0, 0, &input);
     render(1, 1, &input);

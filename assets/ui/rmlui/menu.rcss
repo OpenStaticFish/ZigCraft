@@ -53,7 +53,7 @@ h2 { display: block; margin: 0 0 6dp; font-size: 22dp; }
 .copy { display: block; margin: 0; color: #AFC2C7; font-size: 14dp; line-height: 1.4; }
 #wizard-subtitle.generator { display: block; color: #A2E9AE; }
 .header-meta { position: absolute; right: 28dp; top: 35dp; color: #A2E9AE; font-size: 14dp; }
-#status { word-break: break-all; color: #A2E9AE; }
+#status { display: block; max-height: 40dp; overflow: auto; word-break: break-all; color: #A2E9AE; }
 
 .content { display: block; flex: 1 1 auto; min-height: 0; padding: 20dp 0; overflow: auto; }
 .footer { display: flex; flex: 0 0 auto; align-items: center; justify-content: space-between; padding-top: 16dp; border-top: 1dp #9CDDEF2E; }
