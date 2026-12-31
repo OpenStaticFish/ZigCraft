@@ -237,6 +237,29 @@ fn catalog_import_preserves_extensions_and_uses_directory_identity() {
 }
 
 #[test]
+fn legacy_extensions_named_like_the_envelope_survive_rewrites() {
+    for value in [
+        serde_json::json!("custom"),
+        serde_json::json!({"seed": 7, "map": true}),
+    ] {
+        let dir = tempdir().unwrap();
+        let original =
+            serde_json::json!({"seed": 42, "generator_index": 0, "craftination_v2": value});
+        fs::write(dir.path().join("level.dat"), original.to_string()).unwrap();
+        let level = Level::read(dir.path()).unwrap();
+        assert_eq!(level.extra["craftination_v2"], value);
+        SaveWorker::open(dir.path(), level)
+            .unwrap()
+            .save_metadata()
+            .unwrap();
+        let saved = Level::read(dir.path()).unwrap();
+        assert_eq!(saved.seed, 42);
+        assert_eq!(saved.overworld_revision, zc_voxel::OverworldRevision::V3);
+        assert_eq!(saved.extra["craftination_v2"], value);
+    }
+}
+
+#[test]
 fn original_overworld_keeps_its_full_extension_budget() {
     let dir = tempdir().unwrap();
     let file = dir.path().join("level.dat");

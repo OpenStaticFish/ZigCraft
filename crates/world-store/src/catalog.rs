@@ -78,6 +78,21 @@ enum Document {
     Original(Metadata),
 }
 
+// Old worlds could already have an extension called craftination_v2.
+// Only a second level identity makes the flat document ambiguous.
+fn check_envelope(extra: &BTreeMap<String, Value>) -> Result<()> {
+    if let Some(Value::Object(inner)) = extra.get("craftination_v2")
+        && inner.contains_key("seed")
+        && inner.contains_key("overworld_revision")
+        && ["generator_id", "generator_name", "generator_index"]
+            .iter()
+            .any(|key| inner.contains_key(*key))
+    {
+        return Err(Error::Metadata("ambiguous level envelope"));
+    }
+    Ok(())
+}
+
 fn revision<'de, D: serde::Deserializer<'de>>(
     input: D,
 ) -> std::result::Result<Option<u32>, D::Error> {
@@ -143,8 +158,8 @@ impl Level {
             Document::Versioned(envelope) => (envelope.craftination_v2, true),
             Document::Original(meta) => (meta, false),
         };
-        if meta.extra.contains_key("craftination_v2") {
-            return Err(Error::Metadata("ambiguous level envelope"));
+        if !versioned {
+            check_envelope(&meta.extra)?;
         }
         // The old menu wrote the index and optional ID. The save manager
         // wrote only the display name. Rust always supplies all three.
@@ -234,10 +249,11 @@ impl Level {
         // "generator_name" cannot override the real field in that reader.
         let known = serde_json::to_value(&meta)?;
         let fields = known.as_object().expect("metadata is a JSON object");
-        if self.extra.keys().any(|key| {
-            fields.contains_key(key)
-                || matches!(key.as_str(), "craftination_v2" | "overworld_revision")
-        }) {
+        if self
+            .extra
+            .keys()
+            .any(|key| fields.contains_key(key) || key == "overworld_revision")
+        {
             return Err(Error::Metadata("extension shadows a standard field"));
         }
         if versioned {
@@ -250,6 +266,7 @@ impl Level {
             }
             return Ok(bytes);
         }
+        check_envelope(&self.extra)?;
         let mut bytes = vec![b'{'];
         for (key, value) in fields.iter().chain(&self.extra) {
             if bytes.len() > 1 {
