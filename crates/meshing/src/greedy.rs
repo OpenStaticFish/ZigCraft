@@ -60,7 +60,7 @@ impl Slice {
         let hi = self.cell(s, u, v);
         let a = samples.block(lo);
         let b = samples.block(hi);
-        if a == b {
+        if a == b || (a.is_leaves() && b.is_leaves()) {
             return None;
         }
         let emits = |id: BlockId, other: BlockId| {
@@ -111,12 +111,27 @@ impl Slice {
         let center = std::array::from_fn(|i| (a[i] + b[i]) * 0.5);
         let ao = points.map(|p| samples.ao(p, center, face));
         let [width, height] = [b[self.u] - a[self.u], b[self.v] - a[self.v]];
-        let uv = match self.face {
-            Face::Top => [[0., 0.], [width, 0.], [width, height], [0., height]],
-            Face::East => [[0., width], [height, width], [height, 0.], [0., 0.]],
-            _ => [[0., height], [width, height], [width, 0.], [0., 0.]],
-        };
         let tile = tile(tiles[key.block.0 as usize], face);
+        let uv = if tile & crate::LEAF_TILE != 0 && key.block.is_leaves() {
+            // Fold one continuous pattern around the canopy. Each axis
+            // advances a different fraction of a tile, so front and rear
+            // holes don't coincide. Sixteenths wrap exactly across chunk
+            // and section boundaries, even in the packed half-float UVs.
+            let y0 = self.origin[1] as f32;
+            points.map(|[x, y, z]| {
+                let y = y - y0;
+                [
+                    (13. * x - 3. * y - 11. * z) / 16.,
+                    (4. * x - 13. * y + 9. * z) / 16.,
+                ]
+            })
+        } else {
+            match self.face {
+                Face::Top => [[0., 0.], [width, 0.], [width, height], [0., height]],
+                Face::East => [[0., width], [height, width], [height, 0.], [0., 0.]],
+                _ => [[0., height], [width, height], [width, 0.], [0., 0.]],
+            }
+        };
         let color = key.tint.map(|v| v * face.shade());
         let quad: [Vertex; 4] = std::array::from_fn(|i| {
             let [sky, r, g, b] = samples.smooth_light(points[i], face, key.light);

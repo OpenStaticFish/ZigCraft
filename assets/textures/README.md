@@ -4,6 +4,14 @@ The textures in `default/` are development placeholders used for local visual te
 
 Some placeholder textures are imported from external Minecraft-compatible resource packs, including Classic Faithful 64x Jappa. They are not final Craftination art, and this project does not claim ownership of third-party texture assets.
 
+The six 64×64 foliage tiles (`leaves.png` and the spruce, birch, acacia,
+jungle and mangrove `_leaves.png` variants) are original Craftination art
+for #1053, under the repository's MIT license. They were drawn procedurally
+from overlapping tapered blades and stems on a wrapping grid, with separate
+branch spacing, blade shapes and highlights for each species. No pixels from
+the previous placeholders were used. The diffuse maps were processed at
+native size with `cargo xtask assets process <source-pack> 64`.
+
 Before public release or redistribution, replace placeholder textures with original assets or assets with license terms that are explicitly compatible with the project.
 
 When adding or replacing textures:

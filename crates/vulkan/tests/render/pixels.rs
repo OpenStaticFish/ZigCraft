@@ -121,6 +121,100 @@ fn atlas_repeats_filter_inside_one_tile_and_keep_cutout_coverage() -> Result<()>
 
 #[test]
 #[ignore = "requires Vulkan and validation layers"]
+fn minified_leaf_mask_ignores_subpixel_pinholes_but_keeps_canopy_gaps() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.debug_channel = 6;
+    f.settings.ssao = true;
+    let mut vertices = quad();
+    for v in &mut vertices {
+        v.packed_meta |= 0x100 | 17;
+        v.uv = v.uv.map(|u| if u == 0 { 0 } else { 0x4c00 }); // 16 repeats.
+    }
+    let mesh = r.upload_mesh(&vertices)?;
+    let background = capture(&mut r, &f)?;
+    f.draws
+        .push(Draw::new(mesh, Vec3::NEG_Z * 3., Layer::Opaque));
+    // The right quarter is air. Within the rest alternate isolated holes
+    // every fourth texel; the minified silhouette should stay unchanged.
+    for filtered in [false, true] {
+        f.settings.atlas_mipmaps = filtered;
+        let mut reference = None;
+        for pinholes in [false, true] {
+            let mut atlas = [255, 0, 0, 255].repeat(1024 * 1024);
+            for y in 64..128 {
+                for x in 64..128 {
+                    let offset = (y * 1024 + x) * 4;
+                    let gap = x >= 112 || (pinholes && (x + y) % 4 == 0);
+                    atlas[offset..offset + 4].copy_from_slice(if gap {
+                        &[255, 0, 0, 0]
+                    } else {
+                        &[0, 255, 0, 255]
+                    });
+                }
+            }
+            r.set_texture(TextureId::ATLAS, 1024, 1024, &atlas)?;
+            let image = capture(&mut r, &f)?;
+            let mut mask = Vec::new();
+            for y in 62..118 {
+                for x in 132..188 {
+                    let pixel_value = pixel(&image, x, y);
+                    let visible = pixel_value != pixel(&background, x, y);
+                    if visible {
+                        assert!(pixel_value[1] > pixel_value[0], "tile bleed at {x},{y}");
+                    }
+                    mask.push(visible);
+                }
+            }
+            let count = mask.iter().filter(|&&value| value).count();
+            assert!(
+                (1900..2700).contains(&count),
+                "unexpected coverage: {count}"
+            );
+            if let Some(expected) = reference {
+                assert_eq!(mask, expected);
+            }
+            reference = Some(mask);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn sparse_leaf_fade_keeps_the_visible_color_when_all_probes_miss() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    let mut vertices = quad();
+    for v in &mut vertices {
+        v.packed_meta |= 0x100 | 17; // Leaf material, tile (1, 1).
+        v.uv = [0x3000; 2]; // 1/8, away from the center and quarter probes.
+    }
+    let mesh = r.upload_mesh(&vertices)?;
+    let mut draw = Draw::new(mesh, Vec3::NEG_Z * 140., Layer::Opaque);
+    draw.model *= Mat4::from_scale(Vec3::splat(50.));
+    f.draws.push(draw);
+    f.camera.far = 256.;
+    f.sky.sun_intensity = 0.;
+    f.sky.ambient = 1.;
+    for side in [256, 1024] {
+        let mut atlas = [255, 0, 0, 0].repeat(side * side);
+        let xy = side / 16 + side / 128;
+        let offset = (xy * side + xy) * 4;
+        atlas[offset..offset + 4].copy_from_slice(&[0, 255, 0, 255]);
+        r.set_texture(TextureId::ATLAS, side as u32, side as u32, &atlas)?;
+        for filtered in [false, true] {
+            f.settings.atlas_mipmaps = filtered;
+            let [red, green, blue] = center(&mut r, &f)?;
+            assert!(
+                green > 80 && green > red.max(blue),
+                "{side} {red},{green},{blue}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
 fn oblique_repeats_keep_transverse_stripes_at_every_tile_phase() -> Result<()> {
     let (mut r, mut f) = fixture()?;
     f.settings.debug_channel = 6;
