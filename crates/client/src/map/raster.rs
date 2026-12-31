@@ -31,10 +31,22 @@ fn span(view: MapView) -> f32 {
     view.scale * view.width as f32
 }
 
-fn coverage(image: MapView, camera: MapView) -> f32 {
-    let half = (span(image) + span(camera)) * 0.5;
-    let overlap = |delta: f32| (half - delta.abs()).clamp(0., span(image).min(span(camera)));
-    overlap(image.center_x - camera.center_x) * overlap(image.center_z - camera.center_z)
+/// Visible terrain is measured against the unpadded display square, never
+/// against a worker footprint enlarged to compensate for f32 rounding.
+#[derive(Clone, Copy)]
+struct Display {
+    center: DVec2,
+    span: f64,
+}
+
+impl Display {
+    fn coverage(self, image: MapView) -> f64 {
+        let width = f64::from(span(image));
+        let half = (width + self.span) * 0.5;
+        let overlap = |delta: f64| (half - delta.abs()).clamp(0., width.min(self.span));
+        overlap(f64::from(image.center_x) - self.center.x)
+            * overlap(f64::from(image.center_z) - self.center.y)
+    }
 }
 
 #[derive(Debug, Default)]
@@ -100,7 +112,7 @@ impl Rasters {
     fn install<B: Backend>(
         &mut self,
         image: MapImage,
-        camera: MapView,
+        camera: Display,
         renderer: &mut Renderer<B>,
     ) -> Result<()> {
         let view = image.view;
@@ -110,7 +122,7 @@ impl Rasters {
                 || self
                     .deferred
                     .as_ref()
-                    .is_some_and(|old| old.request == image.request && old.pass == MapPass::Full))
+                    .is_some_and(|old| old.view == view && old.pass == MapPass::Full))
         {
             return Ok(());
         }
@@ -120,8 +132,7 @@ impl Rasters {
             self.detail.map(|v| v.0)
         };
         if let Some(old) = old
-            && view != camera
-            && coverage(view, camera) < coverage(old, camera)
+            && camera.coverage(view) < camera.coverage(old)
         {
             // The worker won't redeliver a completed request. Keep its
             // newest pass until it covers at least as much of the camera.
@@ -146,7 +157,7 @@ impl Rasters {
     fn poll<B: Backend>(
         &mut self,
         incoming: Option<MapImage>,
-        camera: MapView,
+        camera: Display,
         renderer: &mut Renderer<B>,
     ) -> Result<()> {
         if let Some(image) = incoming
@@ -158,7 +169,7 @@ impl Rasters {
         if self
             .deferred
             .as_ref()
-            .is_some_and(|image| coverage(image.view, camera) > 0.)
+            .is_some_and(|image| camera.coverage(image.view) > 0.)
             && let Some(image) = self.deferred.take()
         {
             self.install(image, camera, renderer)?;
@@ -214,12 +225,20 @@ impl Rasters {
 }
 
 impl Map {
+    fn display(&self) -> Display {
+        Display {
+            center: self.center,
+            span: f64::from(self.zoom * MAP_UNITS),
+        }
+    }
+
     pub fn update<B: Backend>(
         &mut self,
         source: &mut impl MapSource,
         renderer: &mut Renderer<B>,
     ) -> Result<()> {
-        self.rasters.poll(source.poll()?, self.view(), renderer)?;
+        self.rasters
+            .poll(source.poll()?, self.display(), renderer)?;
         let destination = Self::raster(self.target_center, self.target_zoom);
         let previous = self.rasters.destination.replace(destination);
         let moving =
@@ -257,19 +276,56 @@ mod tests {
             ..Default::default()
         };
         rasters.requested(1, destination);
-        let first_overlap = Map::raster(DVec2::X, 4.);
+        let first_overlap = Display {
+            center: DVec2::X,
+            span: 1024.,
+        };
         rasters.poll(
             Some(image(1, destination, MapPass::Full)),
             first_overlap,
             &mut renderer,
         )?;
         for x in [1., 256., 513., 1024.] {
-            let camera = Map::raster(DVec2::new(x, 0.), 4.);
+            let camera = Display {
+                center: DVec2::new(x, 0.),
+                ..first_overlap
+            };
             rasters.poll(None, camera, &mut renderer)?;
-            let visible = coverage(rasters.detail.unwrap().0, camera);
+            let visible = camera.coverage(rasters.detail.unwrap().0);
             assert!(visible >= 512. * 1024.);
         }
         assert_eq!(rasters.detail, Some((destination, MapPass::Full)));
+        Ok(())
+    }
+
+    #[test]
+    fn padded_worker_overlap_cannot_displace_visible_detail() -> Result<()> {
+        let mut renderer = Renderer::new(Recorder::default());
+        let origin = DVec2::new(1_073_741_824., 0.);
+        let mut map = Map {
+            center: origin + DVec2::X * 55.,
+            zoom: 0.05,
+            ..Default::default()
+        };
+        map.interrupt();
+        let visible = Map::raster(origin + DVec2::X * 128., 160. / MAP_UNITS);
+        let offscreen = Map::raster(origin, 50. / MAP_UNITS);
+        assert!(map.display().coverage(visible) > 0.);
+        assert_eq!(map.display().coverage(offscreen), 0.);
+        map.rasters.detail = Some((visible, MapPass::Full));
+        let mut worker = Delayed {
+            id: 1,
+            active: Some(offscreen),
+            incoming: Some(image(1, offscreen, MapPass::Full)),
+            polled: false,
+        };
+        map.rasters.requested(1, offscreen);
+        map.update(&mut worker, &mut renderer)?;
+        assert_eq!(map.rasters.detail, Some((visible, MapPass::Full)));
+        let destination = map.view();
+        worker.incoming = Some(image(worker.id, destination, MapPass::Full));
+        map.update(&mut worker, &mut renderer)?;
+        assert!(map.ready());
         Ok(())
     }
 
@@ -297,12 +353,13 @@ mod tests {
         worker.id += 1;
         map.update(&mut worker, &mut renderer)?;
         assert_eq!(map.rasters.detail, Some((initial, MapPass::Full)));
+        worker.incoming = Some(image(worker.id, destination, MapPass::Coarse));
         for _ in 0..60 {
             tick(&mut map, &f);
             map.update(&mut worker, &mut renderer)?;
         }
         assert!(map.ready());
-        assert!(!map.rasters.received);
+        assert_eq!(map.rasters.detail, Some((destination, MapPass::Full)));
         worker.incoming = Some(image(worker.id, destination, MapPass::Full));
         map.update(&mut worker, &mut renderer)?;
         assert!(map.rasters.received);
@@ -364,11 +421,11 @@ mod tests {
                 map.update(&mut worker, &mut renderer)?;
                 f.begin();
             }
-            let dragged = map.view();
+            let dragged = map.display();
             assert_eq!(map.rasters.detail, Some((initial, MapPass::Coarse)));
-            assert!(coverage(initial, dragged) > 0.);
+            assert!(dragged.coverage(initial) > 0.);
             let wide = worker.active.unwrap();
-            assert!(span(wide) >= 2. * span(dragged));
+            assert!(f64::from(span(wide)) >= 2. * dragged.span);
             worker.incoming = Some(image(2, wide, MapPass::Full));
             f.push(InputEvent::Pointer(Vec2::new(1450., 360.)));
             map.input(&f, &keys, eye, [1280, 720], 1. / hz as f32);
@@ -376,8 +433,8 @@ mod tests {
             map.update(&mut worker, &mut renderer)?;
             assert_eq!(map.view(), outside);
             assert_eq!(map.rasters.overview, Some(wide));
-            assert_eq!(coverage(initial, outside), 0.);
-            assert!(coverage(wide, outside) > 0.);
+            assert_eq!(map.display().coverage(initial), 0.);
+            assert!(map.display().coverage(wide) > 0.);
             f.begin();
             f.push(InputEvent::Focus(false));
             f.push(InputEvent::Focus(true));

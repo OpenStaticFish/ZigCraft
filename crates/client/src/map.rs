@@ -94,11 +94,16 @@ impl Map {
         let quantized = center.as_vec2();
         // Cover the true viewport even when the nearest worker coordinate
         // lies outside it. Reprojection uses the actual raster span.
-        let padding = (center - quantized.as_dvec2()).abs().max_element() as f32;
+        let padding = (center - quantized.as_dvec2()).abs().max_element();
+        let width = f64::from(zoom * MAP_UNITS) + padding * 2.;
+        let mut rounded = width as f32;
+        if f64::from(rounded) < width {
+            rounded = rounded.next_up();
+        }
         MapView {
             center_x: quantized.x,
             center_z: quantized.y,
-            scale: (zoom * MAP_UNITS + padding * 2.) / SIZE as f32,
+            scale: rounded / SIZE as f32,
             width: SIZE,
             height: SIZE,
         }
