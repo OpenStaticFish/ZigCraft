@@ -1,10 +1,21 @@
 use clap::Parser;
 use std::io::{self, BufWriter, Write};
+use zc_voxel::ChunkPos;
 use zc_worldgen::report::{Area, REPRESENTATIVE_SEEDS, TerrainReport};
+use zc_worldgen::{Generator, GeneratorId, OverworldRevision};
 
 /// Survey terrain and compare the five region roles.
 #[derive(Parser)]
 struct Args {
+    /// Survey revision 3, as used by saves without revision metadata.
+    #[arg(long)]
+    legacy: bool,
+    /// Time full chunk generation near spawn separately from the column survey.
+    #[arg(long)]
+    time_chunks: bool,
+    /// Split submerged terrain into ocean and inland water, excluding dry banks.
+    #[arg(long)]
+    water_coverage: bool,
     /// Defaults to all five representative seeds. Repeat to survey more seeds.
     #[arg(long)]
     seed: Vec<u64>,
@@ -32,11 +43,45 @@ fn main() -> io::Result<()> {
         &args.seed
     };
     let mut out = BufWriter::new(io::stdout().lock());
+    let revision = if args.legacy {
+        OverworldRevision::V3
+    } else {
+        OverworldRevision::default()
+    };
     for (i, &seed) in seeds.iter().enumerate() {
         if i > 0 {
             writeln!(out)?;
         }
-        TerrainReport::sample(seed, area)?.write(&mut out)?;
+        let report = TerrainReport::sample_revision(seed, area, revision)?;
+        report.write(&mut out)?;
+        if args.water_coverage {
+            let stats = &report.statistics;
+            writeln!(
+                out,
+                "submerged: ocean={:.2}% inland={:.2}%",
+                stats.ocean_water_ratio * 100.,
+                stats.inland_water_ratio * 100.
+            )?;
+        }
+        if args.time_chunks {
+            let generator = Generator::with_revision(
+                GeneratorId::Overworld,
+                seed,
+                Default::default(),
+                revision,
+            );
+            let start = std::time::Instant::now();
+            for z in -4..4 {
+                for x in -4..4 {
+                    std::hint::black_box(generator.generate(ChunkPos::new(x, z)));
+                }
+            }
+            writeln!(
+                out,
+                "64 chunks: {:.3} ms/chunk",
+                start.elapsed().as_secs_f64() * 1000. / 64.
+            )?;
+        }
     }
     out.flush()
 }

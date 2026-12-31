@@ -1,4 +1,5 @@
 use super::{Controls, Overworld, Sample, TerrainModifier, lerp, noise::smoothstep, region};
+use crate::OverworldRevision;
 
 fn continental_height(c: f32) -> f32 {
     if c < 0.44 {
@@ -13,6 +14,43 @@ fn continental_height(c: f32) -> f32 {
 }
 
 impl Overworld {
+    // Continuous fields shape the relief before biome selection. In particular
+    // neither a change of surface material nor a region edge can cut a cliff.
+    fn relief(
+        &self,
+        x: f32,
+        z: f32,
+        r: u8,
+        controls: Controls,
+        c: f32,
+        erosion: f32,
+    ) -> (f32, f32, f32) {
+        let f = &self.fields;
+        let short = 3u8.saturating_sub(r).max(1);
+        // Use a signed contour rather than the minima of ridged noise. The
+        // offset keeps the common noise lattice origin out of the channel.
+        let distance = (f.river.sample(x, z, 480., 4 - r / 2) - 0.19).abs();
+        let width = 0.021 + controls.river * 0.012;
+        let river = 1. - smoothstep(width, width * 2.5, distance);
+        let shelf = 64. - (0.37 - c).max(0.) * (100. + 45. * smoothstep(0., 0.12, 0.37 - c));
+        let shore = smoothstep(0.37, 0.47, c);
+        let inland = smoothstep(0.45, 0.68, c);
+        let ridge = inland
+            * smoothstep(0.04, 0.48, f.ridge.sample(x, z, 280., short))
+            * (1. - smoothstep(0.42, 0.73, erosion));
+        let hills =
+            f.base.sample(x, z, 240., 5 - r) * 16. + f.detail.sample(x, z, 55., short) * 2.5;
+        let highland = smoothstep(0.51, 0.78, c);
+        let land = shore * (5. + hills * (0.42 + 0.48 * controls.height))
+            + highland * (24. + 19. * controls.height)
+            + ridge * (29. + 35. * controls.drama);
+        // Broad valley shoulders leave a walkable approach even where a
+        // narrow channel crosses a high ridge. Continue below sea at mouths.
+        let bank = smoothstep(width, width + 0.13, distance);
+        let height = shelf + land * bank;
+        (lerp(height, height.min(60.), river), river * shore, ridge)
+    }
+
     pub(super) fn terrain(
         &self,
         wx: f32,
@@ -26,6 +64,20 @@ impl Overworld {
         let c = f.continentalness(x, z, r);
         let erosion = (f.erosion.sample(x, z, 360., 4 - r / 2) + 1.) * 0.5;
         let (temperature, humidity) = f.climate(x, z, r);
+        if self.revision == OverworldRevision::V4 {
+            let (height, river, ridge) = self.relief(x, z, r, controls, c, erosion);
+            return Sample {
+                height: height as i32,
+                raw_height: height,
+                continentalness: c,
+                erosion,
+                river,
+                temperature: (temperature - (height - 64.).max(0.) / 2048.).clamp(0., 1.),
+                humidity,
+                ridge,
+                ocean: self.options.water && c < 0.37,
+            };
+        }
         let signal = f.river.fractal(x, z, 800., (4 - r).max(1), 0.5, true);
         let river = smoothstep(0.86, 0.93, 1. - signal);
         let ridge = if c <= 0.48 {

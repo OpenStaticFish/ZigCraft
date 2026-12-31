@@ -2,6 +2,7 @@ use anyhow::{Context, Result};
 use clap::{Parser, ValueEnum};
 use std::io::{self, BufWriter, Write};
 use std::path::PathBuf;
+use zc_worldgen::OverworldRevision;
 use zc_worldgen::climate::{ClimateGrid, Field};
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -13,6 +14,9 @@ enum Format {
 /// Export deterministic overworld climate samples as JSON or a PPM heatmap.
 #[derive(Parser)]
 struct Args {
+    /// Sample revision 3, as used by saves without revision metadata.
+    #[arg(long)]
+    legacy: bool,
     #[arg(long, default_value_t = 42)]
     seed: u64,
     #[arg(long,default_value_t=-256,allow_negative_numbers=true)]
@@ -50,7 +54,11 @@ fn main() -> Result<()> {
         step: args.step,
         reduction: args.reduction,
     }
-    .capture()?;
+    .capture_revision(if args.legacy {
+        OverworldRevision::V3
+    } else {
+        OverworldRevision::default()
+    })?;
     let writer: Box<dyn Write> = if args.output.as_os_str() == "-" {
         Box::new(io::stdout().lock())
     } else {
