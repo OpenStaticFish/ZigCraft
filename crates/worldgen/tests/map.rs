@@ -5,6 +5,30 @@ use zc_worldgen::map::{MapPass, MapView, render};
 use zc_worldgen::{Generator, GeneratorId, MapWater, OverworldRevision::V3};
 
 #[test]
+fn inland_channel_crosses_the_negative_region_boundary() {
+    use zc_voxel::ChunkPos;
+    let generator = Generator::new(GeneratorId::Overworld, 42);
+    let z = -924;
+    // A contiguous row of water across x=-1024, eight blocks on each side.
+    for start in [-1032, -1024] {
+        let pos = ChunkPos::from_world(start, z);
+        let chunk = generator.generate(pos);
+        for x in start..start + 8 {
+            let sample = generator.map_sample(x as f32, z as f32, 0);
+            assert_eq!(sample.water, MapWater::Inland);
+            assert!(sample.river_mask > 0.9);
+            let local_x = x.rem_euclid(16) as usize;
+            let local_z = z.rem_euclid(16) as usize;
+            assert_eq!(chunk.block(local_x, 64, local_z), BlockId::WATER, "{x}");
+            assert_eq!(
+                i32::from(chunk.heightmap[local_z * 16 + local_x]),
+                sample.terrain_height
+            );
+        }
+    }
+}
+
+#[test]
 fn normal_map_tracks_both_sides_of_the_shore_and_negative_seams() {
     use zc_voxel::{CHUNK_AREA, ChunkPos};
     let mut wet = 0;

@@ -63,6 +63,27 @@ pub struct Level {
     pub extra: BTreeMap<String, Value>,
 }
 
+// Pre-revision readers require a top-level seed. Nest the entire document,
+// including extensions, so those readers fail before starting a writer.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Envelope {
+    craftination_v2: Metadata,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Document {
+    Versioned(Envelope),
+    Original(Metadata),
+}
+
+fn revision<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> std::result::Result<Option<u32>, D::Error> {
+    u32::deserialize(input).map(Some)
+}
+
 #[derive(Deserialize, Serialize)]
 struct Metadata {
     name: Option<String>,
@@ -70,7 +91,11 @@ struct Metadata {
     generator_id: Option<String>,
     generator_name: Option<String>,
     generator_index: Option<usize>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "revision",
+        skip_serializing_if = "Option::is_none"
+    )]
     overworld_revision: Option<u32>,
     last_played: Option<i64>,
     last_played_timestamp: Option<i64>,
@@ -114,7 +139,13 @@ impl Level {
         let file = atomic::open_file(&dir.join("level.dat"))?
             .ok_or(io::Error::from(io::ErrorKind::NotFound))?;
         let bytes = read_bytes(file)?;
-        let meta: Metadata = serde_json::from_slice(&bytes)?;
+        let (meta, versioned) = match serde_json::from_slice(&bytes)? {
+            Document::Versioned(envelope) => (envelope.craftination_v2, true),
+            Document::Original(meta) => (meta, false),
+        };
+        if meta.extra.contains_key("craftination_v2") {
+            return Err(Error::Metadata("ambiguous level envelope"));
+        }
         // The old menu wrote the index and optional ID. The save manager
         // wrote only the display name. Rust always supplies all three.
         let legacy = matches!(
@@ -145,9 +176,9 @@ impl Level {
         if generators.iter().any(|&id| id != generator) {
             return Err(Error::Metadata("conflicting generator fields"));
         }
-        let overworld_revision = match (generator, meta.overworld_revision) {
-            (GeneratorId::Overworld, None | Some(3)) => OverworldRevision::V3,
-            (GeneratorId::Overworld, Some(4)) | (_, None) => OverworldRevision::V4,
+        let overworld_revision = match (generator, versioned, meta.overworld_revision) {
+            (GeneratorId::Overworld, false, None | Some(3)) => OverworldRevision::V3,
+            (GeneratorId::Overworld, true, Some(4)) | (_, false, None) => OverworldRevision::V4,
             _ => return Err(Error::Metadata("unsupported Overworld revision")),
         };
         let name = meta.name.unwrap_or_else(|| {
@@ -179,7 +210,7 @@ impl Level {
         if self.lighting_algorithm_version > LIGHTING_VERSION {
             return Err(Error::Metadata("unsupported lighting algorithm"));
         }
-        let meta = Metadata {
+        let mut meta = Metadata {
             name: Some(self.name.clone()),
             seed: self.seed,
             generator_id: Some(self.generator.as_str().to_owned()),
@@ -198,10 +229,25 @@ impl Level {
         // The Zig runtime scans one field per line without tracking nesting.
         // Keep each extension on a single line, so a nested "seed" or
         // "generator_name" cannot override the real field in that reader.
-        let known = serde_json::to_value(meta)?;
+        let known = serde_json::to_value(&meta)?;
         let fields = known.as_object().expect("metadata is a JSON object");
-        if self.extra.keys().any(|key| fields.contains_key(key)) {
+        if self.extra.keys().any(|key| {
+            fields.contains_key(key)
+                || matches!(key.as_str(), "craftination_v2" | "overworld_revision")
+        }) {
             return Err(Error::Metadata("extension shadows a standard field"));
+        }
+        if self.generator == GeneratorId::Overworld
+            && self.overworld_revision == OverworldRevision::V4
+        {
+            meta.extra.clone_from(&self.extra);
+            let bytes = serde_json::to_vec(&Envelope {
+                craftination_v2: meta,
+            })?;
+            if bytes.len() as u64 > MAX_BYTES {
+                return Err(Error::Metadata("larger than 4096 bytes"));
+            }
+            return Ok(bytes);
         }
         let mut bytes = vec![b'{'];
         for (key, value) in fields.iter().chain(&self.extra) {

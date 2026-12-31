@@ -22,9 +22,11 @@ When adding a generator, append its identity in `zc-voxel`, implement the
 terrain and query paths in a dedicated module, and add fixtures. Keep old
 implementations available for saves that reference them. Changing the height
 equations or random sequence requires a distinct persisted revision. New
-normal worlds write `overworld_revision: 4` in `level.dat`. Missing means 3;
-unknown revisions fail to open. Older clients ignore this field, so do not
-extend revision 4 saves with a pre-revision client.
+normal worlds put all `level.dat` fields, including `overworld_revision: 4`,
+inside `craftination_v2`. Older readers require a top-level `seed` and
+reject this envelope before opening a writer. Only original flat metadata
+can omit the revision (meaning 3 for normal worlds). Null and unsupported
+revisions fail to open.
 
 Revision 4 shapes relief from continuous climate and region fields, then
 selects biomes and applies surfaces, caves, ores and decoration. Full-detail

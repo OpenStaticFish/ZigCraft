@@ -237,6 +237,55 @@ fn catalog_import_preserves_extensions_and_uses_directory_identity() {
 }
 
 #[test]
+fn new_overworld_fails_the_pre_revision_writer_metadata_check() {
+    // The previous Level::load requires this field before SaveWorker::open
+    // can check identity or create regions. Other fields were optional.
+    #[derive(serde::Deserialize)]
+    struct PreviousMetadata {
+        seed: u64,
+    }
+    let old = br#"{"seed":42,"generator_index":0}"#;
+    assert_eq!(
+        serde_json::from_slice::<PreviousMetadata>(old)
+            .unwrap()
+            .seed,
+        42
+    );
+    let root = tempdir().unwrap();
+    let catalog = Catalog::new(root.path());
+    let entry = catalog.create("new", 42, GeneratorId::Overworld).unwrap();
+    catalog.rename(&entry.dir, "renamed").unwrap();
+    let bytes = fs::read(entry.dir.join("level.dat")).unwrap();
+    assert!(serde_json::from_slice::<PreviousMetadata>(&bytes).is_err());
+    let level = Level::read(&entry.dir).unwrap();
+    assert_eq!(level.name, "renamed");
+    assert_eq!(level.seed, 42);
+    assert_eq!(level.generator, GeneratorId::Overworld);
+    assert_eq!(level.overworld_revision, zc_voxel::OverworldRevision::V4);
+}
+
+#[test]
+fn malformed_overworld_revisions_cannot_open_a_writer() {
+    let root = tempdir().unwrap();
+    let file = root.path().join("level.dat");
+    for text in [
+        r#"{"seed":42,"generator_index":0,"overworld_revision":null}"#,
+        r#"{"seed":42,"generator_index":0,"overworld_revision":4}"#,
+        r#"{"craftination_v2":{"seed":42,"generator_index":0}}"#,
+        r#"{"craftination_v2":{"seed":42,"generator_index":0,"overworld_revision":null}}"#,
+        r#"{"craftination_v2":{"seed":42,"generator_index":0,"overworld_revision":3}}"#,
+        r#"{"craftination_v2":{"seed":42,"generator_index":0,"overworld_revision":4},"seed":42,"generator_index":0}"#,
+    ] {
+        fs::write(&file, text).unwrap();
+        assert!(
+            SaveWorker::open(root.path(), Level::new("test", 42, GeneratorId::Overworld)).is_err(),
+            "{text}"
+        );
+        assert_eq!(fs::read_to_string(&file).unwrap(), text);
+    }
+}
+
+#[test]
 fn future_overworld_revision_is_not_reinterpreted_as_legacy() {
     let dir = tempdir().unwrap();
     let file = dir.path().join("level.dat");
