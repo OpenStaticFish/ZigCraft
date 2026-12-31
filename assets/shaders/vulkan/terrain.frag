@@ -498,6 +498,10 @@ void main() {
     // normals lose enough precision to tilt a grazing diagonal receiver.
     vec3 plane = cross(dFdx(vFragPosWorld), dFdy(vFragPosWorld));
     vec3 face = plane * inversesqrt(max(dot(plane, plane), 1e-30));
+    // The sun and stars need the unjittered pixel footprint even on a
+    // partially discarded quad at the stream boundary.
+    vec3 skyRay = normalize(vFragPosWorld * gl_FragCoord.w + global.sky_ray_offset.xyz);
+    float skyPixel = skyFootprint(skyRay);
     vec3 color;
     float outputAlpha = 1.0;
     float debugDirectKey = 0.0;
@@ -582,7 +586,7 @@ void main() {
     if (global.params.z > 0.5) {
         float rawFog = clamp(1.0 - exp(-viewDistance * global.params.y), 0.0, 1.0);
         float fogFactor = rawFog * rawFog * 0.72 * atmosphericVisibility;
-        color = edgeFog(color, vFragPosWorld, fogFactor);
+        color = edgeFog(color, vFragPosWorld, fogFactor, skyRay, skyPixel);
     }
 
     float debugChannel = global.viewport_size.w;

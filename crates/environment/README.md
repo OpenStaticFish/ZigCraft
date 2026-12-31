@@ -79,13 +79,20 @@ velocity fades to zero with the surface. At and below the horizon they
 converge on the snapshot's linear horizon RGB, independent of the local
 fog color used for intermediate haze. The star filter expands
 to neighboring cells when the projected footprint crosses cell margins.
-The clear-sky fraction travels in the zenith's fourth component. In
-`sky_background.glsl`, `solarBody` is the only solid sun contribution; return zero
-there when drawing a sphere separately. Its surrounding glow is atmospheric.
+The clear-sky fraction travels in the zenith's fourth component.
+[`solarBody`](../../assets/shaders/vulkan/solar_body.glsl) intersects the
+unjittered view ray with a sphere one unit along the light direction. Its
+six-degree angular diameter is independent of position and clip planes.
+The near-hit normal controls emissive limb darkening and surface detail.
+`sky_background.glsl` supplies weather-attenuated sunlight once; surrounding
+glow remains in `atmosphere.glsl`.
 The stream fade blends in this same background, including sun, moon and
 stars, so nearby ridges occlude the discs and fully faded ones do not.
 Water fades its opacity instead, exposing the already composited sky,
 terrain and rear clouds without painting over them a second time.
+The planar reflection pass captures opaque geometry only. For reflected
+sky, evaluate the same `solarBody` with a normalized reflected world ray,
+the original sun direction, attenuated radiance and angular pixel width.
 
 ## Extension and verification
 
@@ -127,3 +134,11 @@ default before/after, then low before/after, against `7b8e499a` with the
 same replay controls. Rows: noon horizon, zenith, flight, dawn, dusk,
 moon, night flight, overcast and overcast flight. Low starts without
 clouds; the replay explicitly enables flat clouds for the weather front.
+
+The [solar replay](../../tests/replays/solar.json) looks into the noon sun
+from below and above the clouds, then follows it behind a ridge. Use the
+same command with `--width 1280 --height 720 --replay tests/replays/solar.json`
+and `--replay-output screenshots/solar`. The [comparison sheet](../../docs/shaders/solar-comparison.webp)
+uses `21aadc9d` as the baseline. The bloom crop enables `bloom_enabled`
+at the default intensity of 0.5. The [ridge sequence](../../docs/shaders/solar-ridge.webp)
+shows the center of frames `ridge-00` through `ridge-28` at native resolution.
