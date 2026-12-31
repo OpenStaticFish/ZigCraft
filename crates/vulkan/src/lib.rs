@@ -254,7 +254,7 @@ impl Vulkan {
     }
 
     fn prepare_clouds(&mut self, water: bool, other: usize) -> Result<f64> {
-        if self.targets.as_ref().unwrap().cloud_allocation_failed {
+        if self.targets.as_ref().unwrap().cloud_allocation_failed[usize::from(water)] {
             return Ok(0.);
         }
         let allocate = |backend: &mut Self| {
@@ -273,8 +273,8 @@ impl Vulkan {
         }
         match result {
             Err(error @ (RenderError::OutOfMemory | RenderError::Unsupported(_))) => {
-                tracing::warn!(%error, "omitting clouds until scene targets change");
-                self.targets.as_mut().unwrap().cloud_allocation_failed = true;
+                tracing::warn!(%error, water, "omitting clouds for this configuration until scene targets change");
+                self.targets.as_mut().unwrap().cloud_allocation_failed[usize::from(water)] = true;
             }
             result => result?,
         }
@@ -357,16 +357,16 @@ impl Vulkan {
         self.samplers
             .ensure(Sampler::Anisotropic(settings.anisotropic_filtering))?;
         let clouds = commands.passes.contains(&Pass::CloudLayer);
+        let water = commands.passes.contains(&Pass::Water);
         if clouds {
-            fence_wait_ms +=
-                self.prepare_clouds(commands.passes.contains(&Pass::Water), 1 - index)?;
+            fence_wait_ms += self.prepare_clouds(water, 1 - index)?;
         }
         let t = self.targets.as_mut().unwrap();
         // Only change the backend's execution plan, after validating the
         // caller's full schedule. Keep water, UI, readback and preferences.
         let fallback;
         let mut passes = [Pass::Opaque; 24];
-        let commands = if clouds && t.cloud_allocation_failed {
+        let commands = if clouds && t.cloud_allocation_failed[usize::from(water)] {
             let mut len = 0;
             for &pass in commands.passes {
                 if !matches!(

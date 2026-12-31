@@ -39,6 +39,8 @@ pub struct Globals {
     pub lpv_origin: [f32; 4],
     /// Linear zenith RGB and clear-sky transmission for directional haze.
     pub sky_color: [f32; 4],
+    /// World-space correction per unit clip W from geometry to the sky ray.
+    pub sky_ray_offset: [f32; 4],
 }
 
 #[repr(C, align(16))]
@@ -78,7 +80,8 @@ const _: () = {
     assert!(offset_of!(Vertex, uv) == 20);
     assert!(offset_of!(Vertex, packed_meta) == 24);
     assert!(offset_of!(Vertex, blocklight) == 28);
-    assert!(size_of::<Globals>() == 368);
+    assert!(size_of::<Globals>() == 384);
+    assert!(offset_of!(Globals, sky_ray_offset) == 368);
     assert!(offset_of!(Globals, sky_color) == 352);
     assert!(offset_of!(Globals, water_projection) == 192);
     assert!(offset_of!(Globals, params) == 208);

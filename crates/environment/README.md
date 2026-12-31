@@ -51,8 +51,9 @@ both depths are evaluated at the same position. Dry views need only one
 accumulator. Water depth and the rear accumulator are allocated on first
 joint use and retained with the scene generation. If optional images
 do not fit, the backend retries after retiring an overlapping generation
-when present, then omits clouds until the next target generation. The
-user's cloud and water settings are preserved.
+when present, then skips only the failed configuration until the next
+target generation. Dry views can still allocate or reuse the front layer
+after a water split fails. Both user settings are preserved.
 Volume boundaries each carry half the thickness and fade within three
 blocks of the eye, so the far boundary remains visible during flight
 through a cloud. Flat clouds are two-sided. The opaque shadow maps
@@ -60,7 +61,9 @@ exclude clouds because they cannot represent partial coverage.
 
 The sky, distant terrain and water share the directional gradient and
 forward scattering in `atmosphere.glsl` and the same jittered volumetric
-integration in `sky_volume.glsl`. At and below the horizon they
+integration in `sky_volume.glsl`. Under TAA, the surface determines the
+fade weight, but the atmosphere uses the unjittered sky ray and terrain
+velocity fades to zero with the surface. At and below the horizon they
 converge on the snapshot's linear horizon RGB. The star filter expands
 to neighboring cells when the projected footprint crosses cell margins.
 The clear-sky fraction travels in the zenith's fourth component. In

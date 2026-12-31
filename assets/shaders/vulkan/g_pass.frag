@@ -9,6 +9,7 @@ layout(location = 9) in vec3 vTangent;
 layout(location = 10) in vec3 vBitangent;
 layout(location = 12) in vec4 vClipPosCurrent;
 layout(location = 13) in vec4 vClipPosPrev;
+layout(location = 14) in vec2 vHorizontal;
 
 layout(location = 0) out vec3 outNormal;
 layout(location = 1) out vec2 outVelocity;
@@ -34,6 +35,7 @@ layout(set = 0, binding = 0) uniform GlobalUniforms {
     vec4 lpv_params;
     vec4 lpv_origin;
 } global;
+#include "stream_edge.glsl"
 
 void main() {
     vec3 N = normalize(vNormal);
@@ -56,4 +58,6 @@ void main() {
     // Velocity in NDC space [-2, 2] -> store as is for RG16F texture
     // Divide by 2 to get UV-space velocity [-1, 1]
     outVelocity = (ndcCurrent - ndcPrev) * 0.5;
+    // Fully faded terrain uses the same stationary history sample as sky.
+    if (global.params.z > 0.5) outVelocity *= 1.0 - streamEdge(vHorizontal);
 }

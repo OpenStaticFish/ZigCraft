@@ -38,6 +38,7 @@ layout(set = 0, binding = 0) uniform GlobalUniforms {
     vec4 lpv_params; // x = enabled, y = intensity, z = cell_size, w = grid_size
     vec4 lpv_origin; // xyz = world origin
     vec4 sky_color;
+    vec4 sky_ray_offset;
 } global;
 #include "edge_fog.glsl"
 

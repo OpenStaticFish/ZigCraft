@@ -173,7 +173,8 @@ pub struct Targets {
     // Lazy and retained with this extent's framebuffer cache. Visibility
     // changes must not replace the scene targets or reset temporal history.
     pub clouds: Option<CloudTargets>,
-    pub cloud_allocation_failed: bool,
+    // Cache failures independently for front-only and water-split requests.
+    pub cloud_allocation_failed: [bool; 2],
     pub ao: Image,
     pub blur: Image,
     pub taa: [Image; 2],
@@ -286,7 +287,7 @@ impl Targets {
             velocity: geometry_output(VELOCITY, key.taa)?,
             geometry_depth: target(geometry, DEPTH)?,
             clouds: None,
-            cloud_allocation_failed: false,
+            cloud_allocation_failed: [false; 2],
             ao: target(single(key.ssao), AO)?,
             blur: target(single(key.ssao), AO)?,
             taa: [target(single(key.taa), HDR)?, target(single(key.taa), HDR)?],

@@ -935,6 +935,40 @@ fn sky_matches_elevated_terrain_and_water_at_the_stream_edge() -> Result<()> {
             f.draws.clear();
         }
     }
+    // Exercise all four geometry jitters before and after history blending. Sample the
+    // steep low-sun scattering gradient just outside the solar disc.
+    f.settings.geometry_prepass = true;
+    f.settings.taa = true;
+    f.settings.resolution_scale = 0.5;
+    f.settings.volumetric = false;
+    f.sky.sun_dir = Vec3::new(0.15, 0.06, -1.).normalize();
+    f.sky.sun_intensity = 1.;
+    for blend in [0., f.settings.taa_blend_factor] {
+        f.settings.taa_blend_factor = blend;
+        f.draws.clear();
+        let mut sky = Vec::new();
+        for phase in 0..4 {
+            f.reset_history = phase == 0;
+            sky.push(capture(&mut r, &f)?);
+        }
+        for layer in [Layer::Opaque, Layer::Water] {
+            f.draws = vec![Draw::new(mesh, f.camera.position - Vec3::Z * 5., layer)];
+            for (phase, background) in sky.iter().enumerate() {
+                f.reset_history = phase == 0;
+                let faded = capture(&mut r, &f)?;
+                for y in 78..90 {
+                    let reference = pixel(background, 160, y);
+                    let edge = pixel(&faded, 160, y);
+                    for i in 0..3 {
+                        assert!(
+                            edge[i].abs_diff(reference[i]) <= 2,
+                            "{layer:?} blend={blend} phase={phase} y={y}: {edge:?} vs {reference:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
     Ok(())
 }
 
@@ -1126,10 +1160,52 @@ fn sky_failed_cloud_allocation_keeps_water_and_recovers_on_resize() -> Result<()
     let water = baseline.capture.unwrap();
     assert_eq!(changed_pixels(&water, &failed.capture.unwrap()), 0);
     assert_eq!(changed_pixels(&water, &capture(&mut r, &f)?), 0);
+    // Even a failed first (wet) request must permit a cheaper dry allocation.
+    f.draws.remove(0);
+    let dry = capture(&mut r, &f)?;
+    let cloud = f.draws.pop().unwrap();
+    assert_ne!(changed_pixels(&dry, &capture(&mut r, &f)?), 0);
+    f.draws.push(Draw::new(id, Vec3::NEG_Z * 6., Layer::Water));
+    f.draws.push(cloud);
     f.settings.resolution_scale = 0.25;
     let recovered = capture(&mut r, &f)?;
     f.draws.pop();
     assert_ne!(changed_pixels(&recovered, &capture(&mut r, &f)?), 0);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn sky_failed_water_split_keeps_existing_dry_clouds() -> Result<()> {
+    let mut r = Renderer::new(Vulkan::new(
+        None,
+        VulkanOptions {
+            cloud_budget: 900 * 1024,
+            ..options()
+        },
+    )?);
+    let mut f = Frame {
+        capture: true,
+        ..Default::default()
+    };
+    f.settings.shadows = false;
+    f.settings.reflections = false;
+    f.settings.water = true;
+    f.settings.clouds = true;
+    f.settings.msaa_samples = 1;
+    let id = r.upload_mesh(&quad())?;
+    let water = Draw::new(id, Vec3::NEG_Z * 6., Layer::Water);
+    let empty = capture(&mut r, &f)?;
+    f.draws.push(water);
+    let wet = capture(&mut r, &f)?;
+    assert_ne!(changed_pixels(&empty, &wet), 0);
+    f.draws[0] = Draw::new(id, Vec3::NEG_Z * 4., Layer::Cloud);
+    let dry = capture(&mut r, &f)?;
+    assert_ne!(changed_pixels(&empty, &dry), 0);
+    f.draws.push(water);
+    assert_eq!(changed_pixels(&wet, &capture(&mut r, &f)?), 0);
+    f.draws.pop();
+    assert_eq!(changed_pixels(&dry, &capture(&mut r, &f)?), 0);
     Ok(())
 }
 
