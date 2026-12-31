@@ -210,13 +210,16 @@ impl Level {
         if self.lighting_algorithm_version > LIGHTING_VERSION {
             return Err(Error::Metadata("unsupported lighting algorithm"));
         }
+        let versioned = self.generator == GeneratorId::Overworld
+            && self.overworld_revision == OverworldRevision::V4;
         let mut meta = Metadata {
             name: Some(self.name.clone()),
             seed: self.seed,
             generator_id: Some(self.generator.as_str().to_owned()),
             generator_index: Some(self.generator.index()),
-            overworld_revision: (self.generator == GeneratorId::Overworld)
-                .then_some(self.overworld_revision as u32),
+            // Original saves can already fill all 4096 bytes. Omission pins
+            // normal terrain to revision 3 without displacing extensions.
+            overworld_revision: versioned.then_some(self.overworld_revision as u32),
             generator_name: Some(self.generator.name().to_owned()),
             created_timestamp: Some(self.created_timestamp),
             last_played: Some(self.last_played),
@@ -237,9 +240,7 @@ impl Level {
         }) {
             return Err(Error::Metadata("extension shadows a standard field"));
         }
-        if self.generator == GeneratorId::Overworld
-            && self.overworld_revision == OverworldRevision::V4
-        {
+        if versioned {
             meta.extra.clone_from(&self.extra);
             let bytes = serde_json::to_vec(&Envelope {
                 craftination_v2: meta,

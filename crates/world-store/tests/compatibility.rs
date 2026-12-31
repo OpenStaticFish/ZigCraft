@@ -237,6 +237,29 @@ fn catalog_import_preserves_extensions_and_uses_directory_identity() {
 }
 
 #[test]
+fn original_overworld_keeps_its_full_extension_budget() {
+    let dir = tempdir().unwrap();
+    let file = dir.path().join("level.dat");
+    let requested = Level::new("old", 42, GeneratorId::Overworld);
+    fs::write(&file, r#"{"name":"old","seed":42,"generator_id":"normal","overworld_revision":3,"extension":"PAD"}"#).unwrap();
+    SaveWorker::open(dir.path(), requested.clone())
+        .unwrap()
+        .save_metadata()
+        .unwrap();
+    let original = fs::read_to_string(&file).unwrap();
+    assert!(!original.contains("overworld_revision"));
+    let padding = "x".repeat(4096 - original.len() + 3);
+    fs::write(&file, original.replace("PAD", &padding)).unwrap();
+    SaveWorker::open(dir.path(), requested)
+        .unwrap()
+        .save_metadata()
+        .unwrap();
+    let level = Level::read(dir.path()).unwrap();
+    assert_eq!(level.extra["extension"], padding);
+    assert_eq!(level.overworld_revision, zc_voxel::OverworldRevision::V3);
+}
+
+#[test]
 fn new_overworld_fails_the_pre_revision_writer_metadata_check() {
     // The previous Level::load requires this field before SaveWorker::open
     // can check identity or create regions. Other fields were optional.

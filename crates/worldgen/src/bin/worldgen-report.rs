@@ -13,6 +13,9 @@ struct Args {
     /// Time full chunk generation near spawn separately from the column survey.
     #[arg(long)]
     time_chunks: bool,
+    /// Split submerged terrain into ocean and inland water, excluding dry banks.
+    #[arg(long)]
+    water_coverage: bool,
     /// Defaults to all five representative seeds. Repeat to survey more seeds.
     #[arg(long)]
     seed: Vec<u64>,
@@ -49,7 +52,17 @@ fn main() -> io::Result<()> {
         if i > 0 {
             writeln!(out)?;
         }
-        TerrainReport::sample_revision(seed, area, revision)?.write(&mut out)?;
+        let report = TerrainReport::sample_revision(seed, area, revision)?;
+        report.write(&mut out)?;
+        if args.water_coverage {
+            let stats = &report.statistics;
+            writeln!(
+                out,
+                "submerged: ocean={:.2}% inland={:.2}%",
+                stats.ocean_water_ratio * 100.,
+                stats.inland_water_ratio * 100.
+            )?;
+        }
         if args.time_chunks {
             let generator = Generator::with_revision(
                 GeneratorId::Overworld,

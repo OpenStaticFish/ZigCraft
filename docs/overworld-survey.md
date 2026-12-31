@@ -34,7 +34,21 @@ beach and estuary biome work; local vegetation and rock detail are separate.
 | 987654321 | 8,84,8* → 8,86,8 | 51–144 (73.21) → 59–160 (77.50) | 24.11 → 30.36 | 0.22 | 3.897 → 3.028 |
 
 The report covers [−256,256)². Y=64 includes dry banks, not just water.
-Ocean is the continental mask. Timing is a single local release run per
+The ocean mask above coincides with submerged ocean terrain in both runs.
+The following percentages count only full-detail columns with beds strictly
+below sea level, split by ocean classification before caves and decorations.
+
+| Seed | Ocean water % 3 → 4 | Inland water % 3 → 4 |
+|---|---|---|
+| 42 | 2.94 → 2.94 | 10.09 → 31.51 |
+| 1337 | 12.01 → 12.01 | 7.30 → 1.43 |
+| 424242 | 12.27 → 12.27 | 0.49 → 13.60 |
+| 8675309 | 8.30 → 8.30 | 2.04 → 9.95 |
+| 987654321 | 0.22 → 0.22 | 11.71 → 16.36 |
+
+The largest tradeoff is on 42: the river makes a useful landmark but
+also puts more water between opposite sides of the starting area.
+Timing is a single local release run per
 revision, 64 full chunks per seed (chunk X/Z −4 through 3), one thread,
 excluding lighting and rendering. These are observations, not a performance gate.
 Full-detail map tests compare generated heights and water before caves and
@@ -49,8 +63,8 @@ with `{"generator_index":0,"seed":42}` (replace the seed for each run)
 via `--save-dir`. Omit that argument for current terrain.
 
 ```sh
-cargo run --locked --release -p zc-worldgen --bin worldgen-report -- --legacy --time-chunks
-cargo run --locked --release -p zc-worldgen --bin worldgen-report -- --time-chunks
+cargo run --locked --release -p zc-worldgen --bin worldgen-report -- --legacy --time-chunks --water-coverage
+cargo run --locked --release -p zc-worldgen --bin worldgen-report -- --time-chunks --water-coverage
 cargo build --locked --release -p craftination
 timeout 120s target/release/craftination --skip-present --defaults --no-hud --no-audio \
   --data-dir "$(mktemp -d)" --auto-world normal --seed 42 --workers 2 \
