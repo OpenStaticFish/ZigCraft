@@ -49,6 +49,7 @@ pub struct Shadows {
     pub overlap: [f32; 4],
     pub texel_size: [f32; 4],
     pub depth_span: [f32; 4],
+    /// Backend rasterization allowance in texels, inverse resolution, reserved, reserved.
     pub params: [f32; 4],
     pub fade: [f32; 4],
 }
