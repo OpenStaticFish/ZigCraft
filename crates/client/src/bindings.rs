@@ -281,7 +281,7 @@ impl Bindings {
     pub fn reset(&mut self, action: Action) {
         self.actions[action as usize] = action.defaults();
     }
-    fn buttons(&self, action: Action) -> impl Iterator<Item = ButtonId> {
+    pub(crate) fn buttons(&self, action: Action) -> impl Iterator<Item = ButtonId> {
         let pair = self.get(action);
         [
             pair.primary,
