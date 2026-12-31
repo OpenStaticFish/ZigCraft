@@ -39,6 +39,8 @@ impl Screen {
 #[derive(Debug)]
 pub enum Transition {
     None,
+    Forward,
+    Back,
     Open(Entry),
     Title,
     Apply,
@@ -367,8 +369,16 @@ impl Menu {
         use Screen as S;
         if self.modal.is_some() {
             match action {
-                A::Cancel | A::Back => self.modal = None,
-                A::Confirm => self.confirm()?,
+                A::Cancel | A::Back => {
+                    self.modal = None;
+                    return Ok(Transition::Back);
+                }
+                A::Confirm => {
+                    self.confirm()?;
+                    if self.modal.is_none() {
+                        return Ok(Transition::Forward);
+                    }
+                }
                 A::RenameText(text) if matches!(self.modal, Some(Modal::Rename(_))) => {
                     self.modal = Some(Modal::Rename(text))
                 }
@@ -376,6 +386,8 @@ impl Menu {
             }
             return Ok(Transition::None);
         }
+        let before = (self.screen, self.form.step);
+        let back = matches!(action, A::Back | A::Cancel | A::Resume);
         match (self.screen, action) {
             (S::Home, A::Play) => self.library()?,
             (S::Home, A::Exit) => return Ok(Transition::Exit),
@@ -473,7 +485,15 @@ impl Menu {
             }
             _ => {}
         }
-        Ok(Transition::None)
+        Ok(
+            if before == (self.screen, self.form.step) && self.modal.is_none() {
+                Transition::None
+            } else if back {
+                Transition::Back
+            } else {
+                Transition::Forward
+            },
+        )
     }
 }
 
@@ -599,13 +619,9 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let mut m = menu(dir.path());
         let s = crate::Settings::default();
-        for action in [
-            Play,
-            NewWorld,
-            Seed("18446744073709551616".into()),
-            Continue,
-            QuickCreate,
-        ] {
+        m.act(Play, &s)?;
+        m.act(NewWorld, &s)?;
+        for action in [Seed("18446744073709551616".into()), Continue, QuickCreate] {
             assert!(matches!(m.act(action, &s)?, Transition::None));
         }
         assert_eq!(m.form.step, 0);
@@ -617,14 +633,14 @@ mod tests {
         assert_eq!(entry.level.generator, GeneratorId::default());
         assert_eq!(entry.level.seed.to_string(), m.form.seed);
         m.library()?;
-        for action in [Rename, RenameText("   ".into()), Confirm] {
-            m.act(action, &s)?;
-        }
+        m.act(Rename, &s)?;
+        m.act(RenameText("   ".into()), &s)?;
+        assert!(matches!(m.act(Confirm, &s)?, Transition::None));
         assert_eq!(m.modal, Some(Modal::Rename("   ".into())));
         assert_eq!(m.catalog.scan()?[0].level.name, "World 1");
         let long = "W".repeat(64);
         m.act(RenameText(long.clone()), &s)?;
-        m.act(Confirm, &s)?;
+        assert!(matches!(m.act(Confirm, &s)?, Transition::Forward));
         assert_eq!(m.selection()?.level.name, long);
         assert_eq!(m.selection()?.dir, entry.dir);
         Ok(())
@@ -678,7 +694,11 @@ mod tests {
             }
             m.route_input(&mut frame, false);
             for action in render(&m.page()?.unwrap(), &frame)? {
-                assert!(matches!(m.act(action, &settings)?, Transition::None));
+                let transition = m.act(action, &settings)?;
+                assert!(matches!(
+                    (pad, transition),
+                    (Some(South), Transition::Forward) | (Some(East), Transition::Back)
+                ));
             }
             Ok(())
         };
@@ -764,6 +784,27 @@ mod tests {
         m.applied();
         assert_eq!(m.feedback(0.), Some("Settings applied"));
         assert_eq!(m.feedback(3.), None);
+        Ok(())
+    }
+
+    #[test]
+    fn navigation_feedback_only_follows_accepted_actions() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut menu = menu(dir.path());
+        let settings = Settings::default();
+        let mut act = |a| menu.act(a, &settings);
+        assert!(matches!(act(Action::Back)?, Transition::None));
+        assert!(matches!(act(Action::Play)?, Transition::Forward));
+        assert!(matches!(act(Action::NewWorld)?, Transition::Forward));
+        assert!(matches!(act(Action::Name("".into()))?, Transition::None));
+        assert!(matches!(act(Action::Continue)?, Transition::None));
+        assert!(matches!(act(Action::QuickCreate)?, Transition::None));
+        assert!(matches!(
+            act(Action::Name("Test".into()))?,
+            Transition::None
+        ));
+        assert!(matches!(act(Action::Continue)?, Transition::Forward));
+        assert!(matches!(act(Action::Back)?, Transition::Back));
         Ok(())
     }
 

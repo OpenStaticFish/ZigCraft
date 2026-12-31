@@ -415,7 +415,8 @@ mod tests {
             for event in play.game.drain_events() {
                 match event {
                     Event::Edited { .. } => edits += 1,
-                    Event::Landed => landed = true,
+                    Event::Landed(_) => landed = true,
+                    Event::Footstep(_) | Event::Water { .. } => {}
                 }
             }
         }

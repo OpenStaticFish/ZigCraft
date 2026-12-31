@@ -121,7 +121,8 @@ impl Hand {
             )
         } else if player.grounded {
             let speed = velocity.with_y(0.).length().min(6.);
-            self.stride = (self.stride + speed * TICK as f32 * 1.8) % std::f32::consts::TAU;
+            self.stride = (self.stride + speed * TICK as f32 * crate::player::STRIDE_PHASE)
+                % std::f32::consts::TAU;
             let sway = self.stride.sin();
             Vec4::new(
                 0.03 * sway,

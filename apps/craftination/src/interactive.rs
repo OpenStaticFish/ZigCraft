@@ -13,12 +13,13 @@ use zc_client::{
     interface::{Interface, Presentation},
     menu::{Action, Menu, Screen, Transition},
 };
-use zc_game::Event;
-use zc_platform::audio::Category;
+use zc_platform::audio::{Category, Cue};
 use zc_renderer::Stats;
-use zc_voxel::{BlockId, GeneratorId};
+use zc_voxel::GeneratorId;
 use zc_world::WorldConfig;
 use zc_worldgen::parse_seed;
+
+mod soundscape;
 
 pub(super) fn preview_config(args: &Options, settings: &Settings) -> WorldConfig {
     WorldConfig {
@@ -75,6 +76,7 @@ struct Session<'a> {
     ui: Interface,
     preview: bool,
     stats: Stats,
+    soundscape: soundscape::Soundscape,
 }
 
 pub(super) fn run(
@@ -107,6 +109,7 @@ pub(super) fn run(
         ui,
         preview,
         stats: Stats::default(),
+        soundscape: Default::default(),
     };
     session.run()
 }
@@ -114,14 +117,13 @@ pub(super) fn run(
 impl Session<'_> {
     fn set_volumes(&mut self) {
         let s = &self.host.settings;
-        let mixer = &mut self.host.platform.audio.mixer;
         for (channel, gain) in [
             (Category::Master, s.master_volume),
             (Category::Effects, s.effects_volume),
             (Category::Ambient, s.ambient_volume),
             (Category::Music, s.music_volume),
         ] {
-            mixer.set_volume(channel, gain);
+            self.host.platform.audio.set_volume(channel, gain);
         }
     }
 
@@ -137,6 +139,7 @@ impl Session<'_> {
             next.settle()?;
         }
         self.host.platform.audio.stop_all();
+        self.soundscape = Default::default();
         self.scene.clear(&mut self.host.renderer);
         *self.play = next;
         self.preview = preview;
@@ -193,12 +196,16 @@ impl Session<'_> {
     }
 
     fn action(&mut self, action: Action) -> Result<bool> {
-        match self.ui.menu.act(action, &self.host.settings)? {
+        let cue = match self.ui.menu.act(action, &self.host.settings)? {
             Transition::Exit => return Ok(true),
-            Transition::None => {}
-            Transition::Title => self
-                .change_world(preview_config(self.args, &self.host.settings), true)
-                .context("Could not return to the menu")?,
+            Transition::None => return Ok(false),
+            Transition::Forward => Cue::Confirm,
+            Transition::Back => Cue::Back,
+            Transition::Title => {
+                self.change_world(preview_config(self.args, &self.host.settings), true)
+                    .context("Could not return to the menu")?;
+                Cue::Back
+            }
             Transition::Open(entry) => {
                 let config = WorldConfig {
                     seed: entry.level.seed,
@@ -212,9 +219,14 @@ impl Session<'_> {
                 };
                 self.change_world(config, false)
                     .context("Could not open world")?;
+                Cue::Confirm
             }
-            Transition::Apply => self.apply()?,
-        }
+            Transition::Apply => {
+                self.apply()?;
+                Cue::Confirm
+            }
+        };
+        self.host.platform.audio.cue(cue);
         Ok(false)
     }
 
@@ -235,25 +247,17 @@ impl Session<'_> {
                 self.play.world.tick(game.center())?;
             } else if self.ui.menu.screen == Screen::Playing {
                 self.play.advance(dt, input)?;
-                for event in self.play.game.drain_events() {
-                    if let Event::Edited { pos, after, .. } = event {
-                        h.platform
-                            .audio
-                            .impact(pos.as_vec3(), if after == BlockId::AIR { 1.3 } else { 0.8 });
-                    }
-                }
             } else if self.ui.menu.screen.in_world() {
                 self.play.advance_without_player(dt)?;
             } else {
                 self.play.world.tick(self.play.game.center())?;
             }
         }
-        h.platform.audio.mixer.listen(
-            self.play.game.eye(),
-            self.play.game.player.forward(),
-            glam::Vec3::Y,
+        self.soundscape.update(
+            &mut h.platform.audio,
+            self.play,
+            !self.preview && self.ui.menu.screen.in_world(),
         );
-        h.platform.audio.update();
         self.stream(16 << 20)?;
         Ok(())
     }

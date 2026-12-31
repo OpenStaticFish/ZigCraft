@@ -71,7 +71,11 @@ pub enum Event {
         before: BlockId,
         after: BlockId,
     },
-    Landed,
+    Landed(BlockId),
+    Footstep(BlockId),
+    Water {
+        entered: bool,
+    },
 }
 
 /// Frames feed commands to a FIFO until simulation time advances. Held inputs
@@ -274,8 +278,8 @@ impl Session {
         }
         let grounded = self.player.grounded;
         self.player.step(terrain, controls);
-        if !grounded && self.player.grounded {
-            self.events.push(Event::Landed);
+        if let Some(event) = self.player.contact(terrain, grounded) {
+            self.events.push(event);
         }
         self.target = self.player.target(terrain);
         let mut action = None;
