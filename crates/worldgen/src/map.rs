@@ -65,13 +65,13 @@ impl MapView {
 type LiveCell = (u8, B);
 
 fn representative(
-    x: f32,
-    z: f32,
+    x: f64,
+    z: f64,
     footprint: f32,
     live: &impl Fn(i32, i32) -> Option<LiveCell>,
 ) -> Option<LiveCell> {
-    let radius = (footprint * 0.5).clamp(0.5, 4.);
-    let domain = |p: f32| (p - radius).floor() as i32..=((p + radius).ceil() - 1.) as i32;
+    let radius = f64::from((footprint * 0.5).clamp(0.5, 4.));
+    let domain = |p: f64| (p - radius).floor() as i32..=((p + radius).ceil() - 1.) as i32;
     let mut best: Option<LiveCell> = None;
     for wz in domain(z) {
         for wx in domain(x) {
@@ -154,7 +154,11 @@ pub fn render(
     };
     let w = view.width as usize;
     let h = view.height as usize;
-    let [start_x, start_z] = view.world_point(0., 0.);
+    // Keep pixel offsets and live-cell bounds precise even where adjacent
+    // integer block coordinates round to the same generator coordinate.
+    let scale = f64::from(view.scale);
+    let start_x = f64::from(view.center_x) - w as f64 * 0.5 * scale;
+    let start_z = f64::from(view.center_z) - h as f64 * 0.5 * scale;
     let (cols, rows) = (w.div_ceil(step), h.div_ceil(step));
     let mut pixels = vec![Pixel::default(); cols * rows];
     let render_rows = |first: usize, slice: &mut [Pixel]| {
@@ -162,15 +166,15 @@ pub fn render(
             if cancelled() {
                 return None;
             }
-            let z = start_z + (((first + row) * step + step / 2).min(h - 1) as f32) * view.scale;
+            let z = start_z + (((first + row) * step + step / 2).min(h - 1) as f64) * scale;
             for (col, p) in out.iter_mut().enumerate() {
-                let x = start_x + ((col * step + step / 2).min(w - 1) as f32) * view.scale;
+                let x = start_x + ((col * step + step / 2).min(w - 1) as f64) * scale;
                 let (height, water, rgb) = if let Some((height, b)) =
                     representative(x, z, view.scale * step as f32, &overlay)
                 {
                     (i32::from(height), b == B::WATER, live_color(b))
                 } else {
-                    let s = generator.map_sample(x, z, r);
+                    let s = generator.map_sample(x as f32, z as f32, r);
                     (s.terrain_height, s.water != MapWater::None, sample_color(s))
                 };
                 *p = Pixel {

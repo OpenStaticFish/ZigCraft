@@ -10,8 +10,8 @@ use std::sync::Arc;
 pub mod climate;
 pub mod map;
 mod v2;
-pub use zc_voxel::GeneratorId;
 use zc_voxel::{Biome, BlockId, CHUNK_AREA, Chunk, ChunkPos};
+pub use zc_voxel::{GeneratorId, OverworldRevision};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ShadowVariant {
@@ -83,17 +83,29 @@ impl Generator {
     }
 
     pub fn with_options(id: GeneratorId, seed: u64, options: GeneratorOptions) -> Self {
+        Self::with_revision(id, seed, options, OverworldRevision::default())
+    }
+
+    pub fn with_revision(
+        id: GeneratorId,
+        seed: u64,
+        options: GeneratorOptions,
+        revision: OverworldRevision,
+    ) -> Self {
         Self {
             id,
             seed,
             options,
             overworld: (id == GeneratorId::Overworld)
-                .then(|| Arc::new(Overworld::new(seed, options))),
+                .then(|| Arc::new(Overworld::new(seed, options, revision))),
         }
     }
 
     pub fn id(&self) -> GeneratorId {
         self.id
+    }
+    pub fn overworld_revision(&self) -> Option<OverworldRevision> {
+        self.overworld.as_ref().map(|terrain| terrain.revision)
     }
     pub fn seed(&self) -> u64 {
         self.seed

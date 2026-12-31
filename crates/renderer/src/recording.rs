@@ -9,6 +9,7 @@ pub struct Recorder {
     pub frames: u64,
     pub passes: Vec<Pass>,
     pub visible: Vec<usize>,
+    pub casters: [Vec<usize>; 4],
     pub scene: Globals,
     pub history_reset: bool,
     pub skip_next: bool,
@@ -66,6 +67,10 @@ impl Backend for Recorder {
         self.passes.extend_from_slice(c.passes);
         self.visible.clear();
         self.visible.extend_from_slice(c.visible);
+        for (out, indices) in self.casters.iter_mut().zip(c.casters) {
+            out.clear();
+            out.extend_from_slice(indices);
+        }
         self.scene = c.scene;
         self.history_reset = c.reset_history;
         Ok(FrameOutput {

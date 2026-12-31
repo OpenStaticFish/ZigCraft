@@ -367,7 +367,20 @@ bool zigcraft_rmlui_document_set_inner_rml(ZigCraftRmlUiDocument *document, cons
     if (!document || !element_id || !rml) return false;
     Rml::Element *element = as_document(document)->GetElementById(element_id);
     if (!element) return false;
+    // Restore only controls that opt into stable identity. A list row ID
+    // describes a position, not the model's current keyboard selection.
+    auto *focused = as_document(document)->GetContext()->GetFocusElement();
+    Rml::String focus_id;
+    if (focused && focused->IsClassSet("retain-focus") && !focused->GetId().empty() &&
+        element->GetElementById(focused->GetId()) == focused)
+        focus_id = focused->GetId();
     element->SetInnerRML(rml);
+    if (!focus_id.empty()) {
+        auto *replacement = element->GetElementById(focus_id);
+        if (replacement && replacement->GetTagName() == "button" && !replacement->IsClassSet("disabled") &&
+            !replacement->IsPseudoClassSet("disabled"))
+            replacement->Focus();
+    }
     return true;
 }
 
@@ -426,6 +439,21 @@ bool zigcraft_rmlui_document_focus(ZigCraftRmlUiDocument *document, const char *
     if (!document || !element_id) return false;
     Rml::Element *element = as_document(document)->GetElementById(element_id);
     return element && element->Focus(focus_visible);
+}
+
+bool zigcraft_rmlui_context_has_focus(ZigCraftRmlUiContext *context, const char *element_id) {
+    if (!context || !element_id) return false;
+    auto *focused = as_context(context)->GetFocusElement();
+    return focused && focused->GetId() == element_id;
+}
+
+bool zigcraft_rmlui_activate_focused_button(ZigCraftRmlUiContext *context) {
+    if (!context) return false;
+    auto *focused = as_context(context)->GetFocusElement();
+    if (!focused || focused->GetTagName() != "button" || !focused->IsVisible(true)) return false;
+    if (!focused->IsPseudoClassSet("disabled") && !focused->IsClassSet("disabled"))
+        focused->Click();
+    return true;
 }
 
 bool zigcraft_rmlui_process_sdl_event(

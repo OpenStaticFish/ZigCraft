@@ -135,6 +135,7 @@ impl Actors {
             world.spawn_at(id, builder.build());
         }
         self.0 = world;
+        self.reset_motion();
         Ok(())
     }
 }

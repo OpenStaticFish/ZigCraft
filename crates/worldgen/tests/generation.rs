@@ -2,7 +2,7 @@
 //! 6346dc24. Each row is generator index, seed, X, Z and CRC32s of raw blocks,
 //! biomes, heights, and light. The light field is produced by the world runtime.
 use zc_voxel::{Chunk, ChunkPos};
-use zc_worldgen::{Generator, GeneratorId};
+use zc_worldgen::{Generator, GeneratorId, OverworldRevision::V3};
 
 struct Capture {
     id: GeneratorId,
@@ -51,7 +51,7 @@ fn legacy_chunk_payloads() {
     let cases = captures();
     assert_eq!(cases.len(), 378);
     for run in cases.chunk_by(|a, b| a.id == b.id && a.seed == b.seed) {
-        let generator = Generator::new(run[0].id, run[0].seed);
+        let generator = Generator::with_revision(run[0].id, run[0].seed, Default::default(), V3);
         for case in run {
             let chunk = generator.generate(case.pos);
             assert_eq!(
@@ -75,7 +75,7 @@ fn ordered_legacy_edges() {
         if run[0].id != GeneratorId::Overworld {
             continue;
         }
-        let generator = Generator::new(run[0].id, run[0].seed);
+        let generator = Generator::with_revision(run[0].id, run[0].seed, Default::default(), V3);
         let mut replay = generator.ordered_replay();
         for case in run {
             let mut expected = case.payload;
@@ -171,7 +171,7 @@ fn every_debug_restore_combination() {
             decorations: mask & 4 != 0,
             ..Default::default()
         };
-        let source = Generator::with_options(GeneratorId::Overworld, 42, options);
+        let source = Generator::with_revision(GeneratorId::Overworld, 42, options, V3);
         let chunk = source.generate(ChunkPos::new(-5, 1));
         let blocks: Vec<_> = chunk.blocks.iter().map(|id| id.raw()).collect();
         assert_eq!(crc32fast::hash(&blocks), expected, "{options:?}");

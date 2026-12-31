@@ -14,6 +14,8 @@ use zc_voxel::{BlockId, BlockPos, ChunkPos};
 #[serde(deny_unknown_fields)]
 struct Recording {
     steps: Vec<Step>,
+    #[serde(default)]
+    show_hand: bool,
 }
 
 #[derive(Default, Deserialize)]
@@ -30,6 +32,8 @@ struct Step {
     actors: Option<zc_game::actors::Snapshot>,
     expect_grounded_actors: Option<usize>,
     weather: Option<WeatherProfile>,
+    /// Set the day fraction before advancing, without resetting drift.
+    time: Option<f32>,
     draw_clouds: Option<bool>,
     expect_drift: Option<glam::DVec2>,
     expect_time: Option<f32>,
@@ -52,6 +56,10 @@ pub fn run<B: Backend>(
     play.settle()?;
     scene.sync(renderer, &mut play.world, usize::MAX)?;
     for (index, step) in recording.steps.into_iter().enumerate() {
+        if let Some(time) = step.time {
+            ensure!((0.0..1.0).contains(&time), "invalid time in step {index}");
+            play.game.environment.clock.set(time);
+        }
         if let Some(checkpoint) = &step.actors {
             play.game
                 .actors
@@ -72,6 +80,7 @@ pub fn run<B: Backend>(
         if let Some(point) = step.feet {
             ensure!(point.is_finite(), "nonfinite replay position");
             play.game.player.teleport(point);
+            play.game.release_input();
             play.settle()?;
             scene.reset_history = true;
         }
@@ -152,9 +161,12 @@ pub fn run<B: Backend>(
                 "step {index} expected day fraction {expected}, got {time}"
             );
         }
-        let mut frame = scene.frame(renderer, play, materials, &settings, false)?;
+        let mut frame = scene.frame(renderer, play, materials, &settings, recording.show_hand)?;
         frame.capture = step.capture.is_some();
         let rendered = renderer.render(&frame)?;
+        if let Some(gpu) = &rendered.stats.gpu {
+            tracing::debug!(?gpu, "replay GPU timings");
+        }
         ensure!(rendered.rendered, "replay frame was skipped");
         if let Some(name) = step.capture {
             ensure!(
@@ -170,6 +182,11 @@ pub fn run<B: Backend>(
         }
         tracing::info!(
             step = index,
+            feet = ?play.game.player.position,
+            scale = rendered.stats.resolution_scale,
+            gpu_frame = rendered.stats.gpu.as_ref().map(|t| t.frame),
+            gpu_ms = rendered.stats.gpu.as_ref().map(|t| t.total_ms),
+            texture_bytes = rendered.stats.texture_bytes,
             ticks = play.game.ticks,
             chunks = scene.chunks(),
             "replay checkpoint passed"

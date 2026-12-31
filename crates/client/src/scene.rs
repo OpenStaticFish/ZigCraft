@@ -4,7 +4,7 @@ mod diagnostics;
 
 use crate::{Materials, Play, Settings, geometry};
 use anyhow::Result;
-use glam::{Mat4, Quat, Vec3};
+use glam::{Mat4, Quat, Vec3, Vec4};
 use std::collections::{BTreeMap, HashMap};
 use zc_environment::clouds::{CloudField, CloudSettings};
 use zc_meshing::{Mesh, Vertex};
@@ -55,9 +55,11 @@ impl CloudLayer {
             self.mesh = replacement;
             self.pending_upload = false;
         }
-        Ok(self
-            .mesh
-            .map(|id| Draw::new(id, self.field.origin(), Layer::Cloud)))
+        Ok(self.mesh.map(|id| {
+            let mut draw = Draw::new(id, self.field.origin(), Layer::Cloud);
+            draw.tint = Vec3::new(snapshot.weather.coverage, self.field.fade_end().recip(), 1.);
+            draw
+        }))
     }
 }
 
@@ -92,6 +94,22 @@ fn upload_chunk<B: Backend>(
         }
     }
     Ok(uploaded)
+}
+
+fn hand_model(pose: Vec4, fov_y: f32, [width, height]: [u32; 2]) -> Mat4 {
+    // Author the anchor in projected coordinates, including on portrait displays.
+    let aspect = width.max(1) as f32 / height.max(1) as f32;
+    let slope = (fov_y * 0.5).tan();
+    let depth = 0.85 + pose.z;
+    let offset = Vec3::new(
+        (0.66 + pose.x) * aspect * depth * slope,
+        (-0.85 + pose.y) * depth * slope,
+        -depth,
+    );
+    let size = 0.40 * slope.min(0.95) * aspect.min(1.);
+    let tilt =
+        Quat::from_rotation_y(0.4) * Quat::from_rotation_x(0.2) * Quat::from_rotation_z(pose.w);
+    Mat4::from_scale_rotation_translation(Vec3::splat(size), tilt, offset)
 }
 
 impl Scene {
@@ -231,6 +249,10 @@ impl Scene {
                 sun_color: sky.sun_color,
                 sun_intensity: sky.sun_intensity,
                 moon_intensity: sky.moon_intensity,
+                overcast: sky.overcast,
+                fog_end: play
+                    .world
+                    .stream_edge_distance(glam::Vec2::new(eye.x, eye.z)),
                 ambient: sky.ambient,
                 sky_color: sky.sky_color,
                 horizon_color: sky.horizon_color,
@@ -272,7 +294,7 @@ impl Scene {
                 intensity: l.color[3],
             }));
         }
-        for (transform, appearance) in game.actors.visible() {
+        for (transform, appearance) in game.visible_actors() {
             let id = self.item(renderer, materials, appearance.block)?;
             let mut draw = Draw::new(id, transform.center, Layer::Entity);
             draw.tint = appearance.tint;
@@ -301,24 +323,9 @@ impl Scene {
             let held = game.inventory.held();
             if !held.is_empty() {
                 let id = self.item(renderer, materials, held.block)?;
-                let swing = (game.swing * std::f32::consts::PI).sin();
-                // Keep the item anchored on wide and narrow displays. The
-                // projection scales the model by the inverse half-angle tangent.
-                let [width, height] = renderer.extent();
-                let aspect = width as f32 / height.max(1) as f32;
-                let slope = (frame.camera.fov_y * 0.5).tan();
-                let depth = 0.85 + 0.20 * swing;
-                let offset = Vec3::new(
-                    (0.66 - 0.17 * swing) * aspect * depth * slope,
-                    (-0.85 + 0.19 * swing) * depth * slope,
-                    -depth,
-                );
-                let size = 0.40 * slope.min(0.95) * aspect.clamp(0.65, 1.);
-                let mut draw = Draw::new(id, offset, Layer::Hand);
-                let tilt = Quat::from_rotation_y(0.4)
-                    * Quat::from_rotation_x(0.2)
-                    * Quat::from_rotation_z(0.45 * swing);
-                draw.model = Mat4::from_scale_rotation_translation(Vec3::splat(size), tilt, offset);
+                let model = hand_model(game.hand_pose(), frame.camera.fov_y, renderer.extent());
+                let mut draw = Draw::new(id, model.w_axis.truncate(), Layer::Hand);
+                draw.model = model;
                 frame.draws.push(draw);
             }
         }
@@ -356,6 +363,66 @@ mod tests {
     use zc_world::WorldConfig;
 
     const CENTER: ChunkPos = ChunkPos::new(0, 0);
+    fn check_clearance(pose: Vec4) {
+        for extent in [[360, 800], [800, 800], [1920, 1080], [3440, 1440]] {
+            let aspect = extent[0] as f32 / extent[1] as f32;
+            for fov in [30_f32, 70., 90., 120.] {
+                let angle = fov.to_radians();
+                // Bound all rotations with the cube's enclosing sphere.
+                let model = hand_model(pose, angle, extent);
+                let radius = model.x_axis.length() * 3_f32.sqrt() / 2.;
+                let center = model.w_axis;
+                let left =
+                    (center.x - radius) / ((-center.z + radius) * aspect * (angle / 2.).tan());
+                assert!(left > 0.015, "{pose:?} on {extent:?} at {fov}: {left}");
+            }
+        }
+    }
+
+    #[test]
+    fn hand_stays_right_of_crosshair_even_at_full_extension() -> Result<()> {
+        use zc_game::{Command, Event, Input, TICK};
+        let mut play = Play::open(
+            WorldConfig {
+                generator: GeneratorId::Flat,
+                render_distance: 1,
+                workers: 1,
+                ..Default::default()
+            },
+            &Settings::default(),
+            [[0; 3]; 256],
+            None,
+        )?;
+        play.game.player.teleport(Vec3::new(8.5, 65., 8.5));
+        play.game.player.yaw = 0.;
+        play.game.player.pitch = -32_f32.to_radians();
+        let mut edits = 0;
+        let mut landed = false;
+        for frame in 0..200 {
+            let mut input = Input::default();
+            match frame {
+                0 => input.commands.push(Command::Select(1)),
+                20 => input.commands.push(Command::Place),
+                52 | 128 => input.commands.push(Command::Break),
+                90 => input.commands.push(Command::ToggleFlight),
+                _ => {}
+            }
+            if frame >= 84 {
+                input.controls.movement.x = 1.;
+            }
+            play.advance(TICK / 2., input)?;
+            check_clearance(play.game.hand_pose());
+            for event in play.game.drain_events() {
+                match event {
+                    Event::Edited { .. } => edits += 1,
+                    Event::Landed => landed = true,
+                }
+            }
+        }
+        assert_eq!(edits, 3);
+        assert!(landed);
+        Ok(())
+    }
     #[test]
     fn unchanged_cloud_field_retries_a_failed_upload_and_retires_old_mesh() -> Result<()> {
         let mut layer = CloudLayer::default();

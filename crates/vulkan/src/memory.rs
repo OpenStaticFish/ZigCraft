@@ -310,6 +310,14 @@ impl ImageInfo {
 
 impl Image {
     pub fn new(gpu: &Gpu, info: ImageInfo) -> Result<Self> {
+        Self::new_with_limit(gpu, info, u64::MAX)
+    }
+
+    pub fn allocation_bytes(&self) -> u64 {
+        self.bytes
+    }
+
+    pub fn new_with_limit(gpu: &Gpu, info: ImageInfo, limit: u64) -> Result<Self> {
         let [width, height] = info.size;
         let depth = info.depth.unwrap_or(1);
         let max = if info.depth.is_some() {
@@ -415,6 +423,9 @@ impl Image {
             };
             gpu.texture_count.set(gpu.texture_count.get() + 1);
             let req = gpu.raw.get_image_memory_requirements(raw);
+            if req.size > limit {
+                return Err(RenderError::OutOfMemory);
+            }
             result.memory = allocate(gpu, req, Memory::DEVICE_LOCAL, B::empty())?.0;
             result.bytes = req.size;
             gpu.texture_bytes.set(gpu.texture_bytes.get() + req.size);

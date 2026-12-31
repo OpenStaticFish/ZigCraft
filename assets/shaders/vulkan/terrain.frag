@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "atlas.glsl"
 
 layout(location = 0) in vec3 vColor;
 layout(location = 1) flat in vec3 vNormal;
@@ -24,18 +26,22 @@ layout(set = 0, binding = 0) uniform GlobalUniforms {
     vec4 cam_pos;
     vec4 sun_dir;
     vec4 sun_color;
-    vec4 fog_color;
-    vec4 reserved0;
+    vec4 fog_color; // linear horizon, horizontal streaming distance
+    vec4 reserved0; // z = standard projection (water_projection on the host)
     vec4 params; // x = time, y = fog_density, z = fog_enabled, w = sun_intensity
     vec4 lighting; // x = ambient, y = use_texture, z = pbr_enabled, w = reserved
-    vec4 render_flags; // z = PBR material maps enabled
+    vec4 render_flags; // x = atlas tap limit (0 disables mips), z = post effects
     vec4 shadow_params; // x = pcf_samples, y = cascade_blend, z = shadow strength, w = apply to beauty
     vec4 pbr_params; // x = pbr_quality, y = exposure, z = saturation, w = ssao_strength
     vec4 volumetric_params; // x = enabled, y = density, z = steps, w = scattering
     vec4 viewport_size; // xy = width/height, z = terrain debug active, w = terrain debug channel
     vec4 lpv_params; // x = enabled, y = intensity, z = cell_size, w = grid_size
     vec4 lpv_origin; // xyz = world origin
+    vec4 sky_color;
+    vec4 sky_ray_offset;
+    vec4 horizon_color;
 } global;
+#include "edge_fog.glsl"
 
 // Constants
 const float PI = 3.14159265359;
@@ -76,38 +82,23 @@ layout(set = 0, binding = 11) uniform sampler3D uLPVGrid;       // LPV SH Red ch
 layout(set = 0, binding = 12) uniform sampler3D uLPVGridG;      // LPV SH Green channel
 layout(set = 0, binding = 13) uniform sampler3D uLPVGridB;      // LPV SH Blue channel
 
-vec3 sampleTileAverage(vec2 tileBase) {
-    const float TILE_SIZE = 1.0 / 16.0;
-    vec4 s0 = texture(uTexture, tileBase + vec2(0.25, 0.25) * TILE_SIZE);
-    vec4 s1 = texture(uTexture, tileBase + vec2(0.75, 0.25) * TILE_SIZE);
-    vec4 s2 = texture(uTexture, tileBase + vec2(0.25, 0.75) * TILE_SIZE);
-    vec4 s3 = texture(uTexture, tileBase + vec2(0.75, 0.75) * TILE_SIZE);
-
-    vec4 samples[4] = vec4[](s0, s1, s2, s3);
+vec3 sampleTileAverage(AtlasUV uv) {
     vec3 sum = vec3(0.0);
     float weight = 0.0;
     for (int i = 0; i < 4; i++) {
-        float w = smoothstep(0.05, 0.5, samples[i].a);
-        sum += samples[i].rgb * w;
-        weight += w;
+        uv.local = vec2(0.25) + vec2(i % 2, i / 2) * 0.5;
+        vec4 texel = atlasPoint(uTexture, uv);
+        sum += texel.rgb;
+        weight += texel.a;
     }
     if (weight <= 0.001) {
-        return texture(uTexture, tileBase + vec2(0.5) * TILE_SIZE).rgb;
+        uv.local = vec2(0.5);
+        vec4 center = atlasPoint(uTexture, uv);
+        return center.a > 0.0 ? center.rgb / center.a : vec3(0.0);
     }
     return sum / weight;
 }
 
-layout(set = 0, binding = 2) uniform ShadowUniforms {
-    mat4 light_space_matrices[4];
-    vec4 cascade_splits;
-    vec4 overlap_starts;
-    vec4 shadow_texel_sizes;
-    vec4 shadow_depth_spans;
-    vec4 shadow_params; // y = inverse resolution
-    vec4 fade_params; // x = fade start, y = configured shadow distance
-} shadows;
-
-layout(set = 0, binding = 3) uniform sampler2DArrayShadow uShadowMaps;
 layout(set = 0, binding = 4) uniform sampler2DArray uShadowMapsRegular;
 
 layout(push_constant) uniform ModelUniforms {
@@ -162,8 +153,7 @@ bool shadowProjInBounds(vec3 projCoords, float margin) {
 }
 
 int shadowResolution() {
-    float invResolution = max(shadows.shadow_params.y, 1.0 / 4096.0);
-    return max(1, int(round(1.0 / invResolution)));
+    return textureSize(uShadowMapsRegular, 0).x;
 }
 
 ivec2 shadowTexelCoord(vec2 uv) {
@@ -188,36 +178,33 @@ float hardShadowCompareTexel(ivec2 texel, int layer, float compareDepth) {
     return compareDepth >= mapDepth ? 0.0 : 1.0;
 }
 
-float manualShadowCompareLinear(vec2 uv, int layer, float compareDepth) {
-    int resolution = shadowResolution();
-    vec2 texelPos = clamp(uv, vec2(0.0), vec2(1.0)) * float(resolution) - vec2(0.5);
-    ivec2 baseTexel = ivec2(floor(texelPos));
-    vec2 blend = fract(texelPos);
-
-    float s00 = hardShadowCompareTexel(baseTexel, layer, compareDepth);
-    float s10 = hardShadowCompareTexel(baseTexel + ivec2(1, 0), layer, compareDepth);
-    float s01 = hardShadowCompareTexel(baseTexel + ivec2(0, 1), layer, compareDepth);
-    float s11 = hardShadowCompareTexel(baseTexel + ivec2(1, 1), layer, compareDepth);
-
-    return mix(mix(s00, s10, blend.x), mix(s01, s11, blend.x), blend.y);
+// Unlike a hardware comparison tap, compare each of the four depths against
+// the receiver plane at that texel's center, then interpolate visibility.
+float planeShadowTap(vec2 receiver, vec2 offset, int layer, float depth, vec2 slope) {
+    vec2 tap = receiver + offset;
+    vec2 base = floor(tap);
+    vec2 weight = fract(tap);
+    // Gather at the center of the quad to avoid subtexel rounding selecting
+    // a different quad. Reorder to (00, 10, 01, 11).
+    vec2 uv = (base + 1.0) * shadows.shadow_params.y;
+    vec4 depths = textureGather(uShadowMapsRegular, vec3(uv, float(layer))).wzxy;
+    float z00 = depth + dot(base - receiver, slope);
+    vec4 plane = z00 + vec4(0.0, slope.x, slope.y, slope.x + slope.y);
+    vec4 blocked = vec4(greaterThan(depths, max(plane, vec4(0.0))));
+    return mix(mix(blocked.x, blocked.y, weight.x), mix(blocked.z, blocked.w, weight.x), weight.y);
 }
 
-float manualShadowPcfStable(vec2 uv, int layer, float compareDepth) {
-    return manualShadowCompareLinear(uv, layer, compareDepth);
-}
-
-float hardShadowCompare(vec2 uv, int layer, float compareDepth) {
-    ivec2 texel = shadowTexelCoord(uv);
-    return hardShadowCompareTexel(texel, layer, compareDepth);
+float shadowMargin() {
+    int tier = int(global.shadow_params.x);
+    // Include the half-texel support of each bilinear comparison.
+    return shadows.shadow_params.y * (tier <= 1 ? 0.5 : (tier <= 4 ? 2.0 : (tier <= 9 ? 2.5 : 3.0)));
 }
 
 int selectShadowCascade(vec3 fragPosWorld, float cascadeDistance) {
     int preferred = cascadeDistance < shadows.cascade_splits[0] ? 0
                   : (cascadeDistance < shadows.cascade_splits[1] ? 1
                   : (cascadeDistance < shadows.cascade_splits[2] ? 2 : 3));
-    int tier = int(global.shadow_params.x);
-    float kernelRadius = tier <= 1 ? 0.5 : (tier <= 4 ? 1.5 : (tier <= 9 ? 2.0 : 2.5));
-    float margin = shadows.shadow_params.y * kernelRadius;
+    float margin = shadowMargin();
 
     if (shadowProjInBounds(shadowProjCoords(fragPosWorld, preferred), margin)) return preferred;
 
@@ -232,19 +219,41 @@ int selectShadowCascade(vec3 fragPosWorld, float cascadeDistance) {
     return preferred;
 }
 
-float computeShadowFactor(vec3 fragPosWorld, vec3 N, vec3 L, int layer) {
-    vec3 projCoords = shadowProjCoords(fragPosWorld, layer);
-    
+float computeShadowFactor(vec3 projCoords, vec3 face, vec3 N, vec3 L, int layer) {
     int pcfSamples = int(global.shadow_params.x);
-    float kernelRadius = pcfSamples <= 1 ? 0.5 : (pcfSamples <= 4 ? 1.5 : (pcfSamples <= 9 ? 2.0 : 2.5));
-    if (!shadowProjInBounds(projCoords, shadows.shadow_params.y * kernelRadius)) return 0.0;
 
     float currentDepth = projCoords.z;
     float worldTexelSize = shadows.shadow_texel_sizes[layer];
     float depthSpan = max(shadows.shadow_depth_spans[layer], 0.0001);
-    float uvTexelSize = max(shadows.shadow_params.y, 1.0 / 4096.0);
+    float uvTexelSize = shadows.shadow_params.y;
     
-    float NdotL = max(dot(N, L), 0.001);
+    // Standard orthographic cascades scale both light axes by 1/radius.
+    // Undo that scale and solve N dot delta = 0 in light space. Use the
+    // geometric face, never the material normal. Keep archived comparisons.
+    float cosine = dot(face, L);
+    if (global.reserved0.z > 0.5 && abs(cosine) > 0.001) {
+        float radius = 0.5 * worldTexelSize / uvTexelSize;
+        vec2 normalXY = (mat3(shadows.light_space_matrices[layer]) * face).xy * radius;
+        vec2 slope = -normalXY * (worldTexelSize / (cosine * depthSpan));
+        vec2 receiver = projCoords.xy / uvTexelSize - 0.5;
+        // Project the device's subpixel rasterization error onto the depth axis.
+        float rounding = dot(abs(slope), vec2(shadows.shadow_params.x));
+        float depth = currentDepth + 0.02 * worldTexelSize / depthSpan + rounding;
+        if (pcfSamples <= 1) {
+            ivec2 texel = shadowTexelCoord(projCoords.xy);
+            float plane = depth + dot(vec2(texel) - receiver, slope);
+            return hardShadowCompareTexel(texel, layer, max(plane, 0.0));
+        }
+        int count = pcfSamples <= 4 ? 4 : (pcfSamples <= 9 ? 9 : 16);
+        float sum = 0.0;
+        for (int i = 0; i < count; i++) {
+            vec2 offset = count == 4 ? pcfCross4[i] * 1.5 : poissonDisk16[i] * (count == 9 ? 2.0 : 2.5);
+            sum += planeShadowTap(receiver, offset, layer, depth, slope);
+        }
+        return sum / float(count);
+    }
+
+    float NdotL = clamp(dot(N, L), 0.001, 1.0);
     float sinTheta = sqrt(1.0 - NdotL * NdotL);
     float tanTheta = sinTheta / NdotL;
     
@@ -256,7 +265,7 @@ float computeShadowFactor(vec3 fragPosWorld, vec3 N, vec3 L, int layer) {
     float compareDepth = min(currentDepth + bias, 1.0);
 
     if (pcfSamples <= 1) {
-        return hardShadowCompare(projCoords.xy, layer, compareDepth);
+        return hardShadowCompareTexel(shadowTexelCoord(projCoords.xy), layer, compareDepth);
     }
 
     if (pcfSamples <= 4) {
@@ -277,19 +286,23 @@ float computeShadowFactor(vec3 fragPosWorld, vec3 N, vec3 L, int layer) {
     return 1.0 - (shadow / float(tapCount));
 }
 
-float computeShadowCascades(vec3 fragPosWorld, vec3 N, vec3 L, float cascadeDistance, int layer) {
+float computeShadowCascades(vec3 fragPosWorld, vec3 face, vec3 N, vec3 L, float cascadeDistance, int layer) {
     if (global.shadow_params.z <= 0.0) return 0.0;
 
-    float shadow = computeShadowFactor(fragPosWorld, N, L, layer);
+    vec3 coords = shadowProjCoords(fragPosWorld, layer);
+    if (!shadowProjInBounds(coords, shadowMargin())) return 0.0;
+    float shadow = computeShadowFactor(coords, face, N, L, layer);
     
     // Cascade blending transition (only when enabled).
     // shadow_params.y is packed as 1.0 (on) or 0.0 (off) from ShadowConfig.cascade_blend.
     if (global.shadow_params.y > 0.0 && layer < 3) {
         float nextSplit = shadows.cascade_splits[layer];
         float blendThreshold = shadows.overlap_starts[layer + 1];
-        if (cascadeDistance > blendThreshold) {
+        if (cascadeDistance > blendThreshold && cascadeDistance < nextSplit) {
+            vec3 nextCoords = shadowProjCoords(fragPosWorld, layer + 1);
+            if (!shadowProjInBounds(nextCoords, shadowMargin())) return shadow;
             float blend = (cascadeDistance - blendThreshold) / (nextSplit - blendThreshold);
-            float nextShadow = computeShadowFactor(fragPosWorld, N, L, layer + 1);
+            float nextShadow = computeShadowFactor(nextCoords, face, N, L, layer + 1);
             shadow = mix(shadow, nextShadow, clamp(blend, 0.0, 1.0));
         }
     }
@@ -435,19 +448,6 @@ vec3 computeTerrainLighting(vec3 albedo, vec3 N, vec3 V, vec3 L, float roughness
     return direct + indirect;
 }
 
-// Simple shadow sampler for volumetric points, optimized
-float getVolShadow(vec3 p, float viewDepth) {
-    int layer = 3;
-    if (viewDepth < shadows.cascade_splits[0]) layer = 0;
-    else if (viewDepth < shadows.cascade_splits[1]) layer = 1;
-    else if (viewDepth < shadows.cascade_splits[2]) layer = 2;
-    vec4 lightSpacePos = shadows.light_space_matrices[layer] * vec4(p, 1.0);
-    vec3 proj = lightSpacePos.xyz / lightSpacePos.w;
-    proj.xy = proj.xy * 0.5 + 0.5;
-    if (proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0 || proj.z < 0.0 || proj.z > 1.0) return 1.0;
-    return texture(uShadowMaps, vec4(proj.xy, float(layer), proj.z + 0.002));
-}
-
 // Henyey-Greenstein Phase Function for Mie Scattering (Phase 4)
 float henyeyGreensteinVol(float g, float cosTheta) {
     float g2 = g * g;
@@ -486,6 +486,10 @@ vec4 computeVolumetric(vec3 rayStart, vec3 rayEnd, float dither) {
 }
 
 void main() {
+    // Evaluate before divergent branches or cutout discard. Packed lighting
+    // normals lose enough precision to tilt a grazing diagonal receiver.
+    vec3 plane = cross(dFdx(vFragPosWorld), dFdy(vFragPosWorld));
+    vec3 face = plane * inversesqrt(max(dot(plane, plane), 1e-30));
     vec3 color;
     float outputAlpha = 1.0;
     float debugDirectKey = 0.0;
@@ -498,16 +502,13 @@ void main() {
     float viewDistance = length(vFragPosWorld);
     float textureDetail = 1.0 - smoothstep(TEXTURE_FADE_START, TEXTURE_FADE_END, viewDistance);
 
-    vec2 tileBase = vec2(mod(float(vTileID), 16.0), floor(float(vTileID) / 16.0)) * (1.0 / 16.0);
-    vec2 tiledUV = fract(vTexCoord);
-    tiledUV = clamp(tiledUV, 0.001, 0.999);
-    vec2 uv = tileBase + tiledUV * (1.0 / 16.0);
+    AtlasUV uv = atlasUV(vTileID, vTexCoord);
 
     bool isCloud = vCloud > 0.5;
     vec3 N = normalize(vNormal);
     vec4 normalMapSample = vec4(0.5, 0.5, 1.0, 0.0);
     if (!isCloud && global.lighting.z > 0.5 && global.pbr_params.x > 1.5 && textureDetail > 0.2) {
-        normalMapSample = texture(uNormalMap, uv);
+        normalMapSample = atlasSample(uNormalMap, uv, global.render_flags.x);
         vec3 T = normalize(vTangent - N * dot(N, vTangent));
         float handedness = dot(cross(N, T), vBitangent) < 0.0 ? -1.0 : 1.0;
         mat3 TBN = mat3(T, normalize(cross(N, T)) * handedness, N);
@@ -528,7 +529,7 @@ void main() {
     float shadowFactor = 0.0;
     if (global.shadow_params.z > 0.0 || inspectCascades) {
         layer = selectShadowCascade(vFragPosWorld, cascadeDistance);
-        shadowFactor = computeShadowCascades(vFragPosWorld, N, L, cascadeDistance, layer);
+        shadowFactor = computeShadowCascades(vFragPosWorld, face, N, L, cascadeDistance, layer);
         shadowFactor *= 1.0 - smoothstep(shadows.fade_params.x, shadows.fade_params.y, cascadeDistance);
         if (isCloud) shadowFactor = 0.0;
     }
@@ -542,15 +543,18 @@ void main() {
     float ao = mix(1.0, vAO, mix(0.4, 0.05, clamp(viewDistance / AO_FADE_DISTANCE, 0.0, 1.0)));
 
     vec3 albedo = vColor;
+    vec3 texColor = vec3(1.0);
     float roughness = 0.85;
     if (!isCloud && global.lighting.y > 0.5) {
-        vec4 texColor = texture(uTexture, uv);
-        if (texColor.a < 0.1) discard;
-        outputAlpha = texColor.a;
-        vec3 flatTexColor = sampleTileAverage(tileBase) * vColor;
-        albedo = mix(flatTexColor, texColor.rgb * vColor, textureDetail);
+        // Keep the same binary coverage as depth and shadow draws.
+        outputAlpha = atlasPoint(uTexture, uv).a;
+        if (outputAlpha < 0.1) discard;
+        texColor = atlasColor(uTexture, uv, global.render_flags.x);
+        albedo = texColor * vColor;
+        if (textureDetail < 1.0)
+            albedo = mix(sampleTileAverage(uv) * vColor, albedo, textureDetail);
         if (global.lighting.z > 0.5 && global.pbr_params.x > 0.5) {
-            roughness = texture(uRoughnessMap, uv).r;
+            roughness = atlasSample(uRoughnessMap, uv, global.render_flags.x).r;
         }
     }
     vec3 V = normalize(-vFragPosWorld);
@@ -568,7 +572,7 @@ void main() {
     if (global.params.z > 0.5) {
         float rawFog = clamp(1.0 - exp(-viewDistance * global.params.y), 0.0, 1.0);
         float fogFactor = rawFog * rawFog * 0.72 * atmosphericVisibility;
-        color = mix(color, global.fog_color.rgb, fogFactor);
+        color = edgeFog(color, vFragPosWorld, fogFactor);
     }
 
     float debugChannel = global.viewport_size.w;
@@ -582,7 +586,7 @@ void main() {
                   : vec3(0.8, 0.3, 1.0);
         } else if (debugChannel < DEBUG_CASTER_COVERAGE + 0.5) {
             vec3 projCoords = shadowProjCoords(vFragPosWorld, layer);
-            bool inBounds = projCoords.x >= 0.0 && projCoords.x <= 1.0 && projCoords.y >= 0.0 && projCoords.y <= 1.0 && projCoords.z >= 0.0 && projCoords.z <= 1.0;
+            bool inBounds = shadowProjInBounds(projCoords, shadowMargin());
             float mapDepth = inBounds ? fetchShadowDepthNearest(projCoords.xy, layer) : 0.0;
             float fragDepth = projCoords.z;
             float hasCaster = (mapDepth > 0.001) ? 1.0 : 0.0;
@@ -605,8 +609,9 @@ void main() {
                 color = vec3(fract(tid * 0.618), fract(tid * 0.381), fract(tid * 0.236));
             }
         } else if (debugChannel < DEBUG_TEX_COLOR + 0.5) {
-            vec4 texColor = texture(uTexture, uv);
-            color = texColor.rgb;
+            if (isCloud || global.lighting.y <= 0.5)
+                texColor = atlasColor(uTexture, uv, global.render_flags.x);
+            color = texColor;
         } else if (debugChannel < DEBUG_DIRECT_KEY + 0.5) {
             color = mix(vec3(0.02, 0.02, 0.02), vec3(1.0, 0.80, 0.28), debugDirectKey);
         } else if (debugChannel < DEBUG_SKY_FILL + 0.5) {

@@ -43,7 +43,7 @@ fn climate_follows_simulation_columns_even_when_a_frame_catches_up() -> anyhow::
     let walk = |frames: u32| -> anyhow::Result<_> {
         let mut level = Field::default();
         let mut game = session();
-        game.player.teleport(Vec3::new(-0.5, 70., -0.1));
+        game.player.teleport(Vec3::new(-0.25, 70., -0.1));
         game.player.yaw = 0.;
         game.refresh_climate(&level);
         assert!(
@@ -54,7 +54,6 @@ fn climate_follows_simulation_columns_even_when_a_frame_catches_up() -> anyhow::
         let input = Input {
             controls: Controls {
                 movement: Vec2::Y,
-                sprint: true,
                 ..Default::default()
             },
             ..Default::default()
@@ -77,10 +76,10 @@ fn climate_follows_simulation_columns_even_when_a_frame_catches_up() -> anyhow::
 }
 
 #[test]
-fn sprint_changes_horizontal_speed_and_respects_crouch_and_direction_limits() {
-    let step = |flying, sprint, crouch, movement| {
+fn ground_sprint_respects_crouch_and_direction_limits() {
+    let step = |sprint, crouch, movement| {
         let mut game = session();
-        game.player.set_flying(flying);
+        game.player.set_flying(false);
         game.player.step(
             &Ground::default(),
             Controls {
@@ -93,17 +92,101 @@ fn sprint_changes_horizontal_speed_and_respects_crouch_and_direction_limits() {
         );
         game.player.velocity
     };
-    for flying in [true, false] {
-        let normal = step(flying, false, false, Vec2::Y);
-        let fast = step(flying, true, false, Vec2::ONE);
-        let horizontal = |v: Vec3| Vec2::new(v.x, v.z).length();
-        assert!(horizontal(fast) > horizontal(normal));
-        assert_eq!(normal.y, fast.y);
-        assert!((horizontal(fast) - horizontal(step(flying, true, false, Vec2::X))).abs() < 1e-4);
-        assert_eq!(
-            step(flying, true, true, Vec2::Y),
-            step(flying, false, true, Vec2::Y)
-        );
+    let normal = step(false, false, Vec2::Y);
+    let fast = step(true, false, Vec2::ONE);
+    let horizontal = |v: Vec3| Vec2::new(v.x, v.z).length();
+    assert!((horizontal(normal) - 4.317).abs() < 1e-4);
+    assert!((horizontal(fast) - horizontal(normal) * 1.3).abs() < 1e-4);
+    assert_eq!(normal.y, fast.y);
+    assert_eq!(step(true, true, Vec2::Y), step(false, true, Vec2::Y));
+}
+
+#[test]
+fn flight_sprint_scales_displacement_until_release() {
+    let world = Ground::default();
+    let start = Vec3::new(0., 100., 0.);
+    for (movement, jump, crouch, vertical) in [
+        (Vec2::Y, false, false, 0.),
+        (Vec2::X, false, false, 0.),
+        (-Vec2::Y, false, false, 0.),
+        (Vec2::ZERO, true, false, 10.),
+        (Vec2::ZERO, false, true, -10.),
+        (Vec2::ONE, false, true, -10.),
+        (Vec2::ONE, true, true, 10.),
+        (Vec2::X * 0.4, true, false, 10.),
+    ] {
+        let input = Controls {
+            movement,
+            jump,
+            crouch,
+            ..Default::default()
+        };
+        let sprint = Controls {
+            sprint: true,
+            ..input
+        };
+        let mut base = Player::new(start);
+        let mut fast = base.clone();
+        for _ in 0..12 {
+            base.step(&world, input);
+            fast.step(&world, sprint);
+        }
+        let horizontal = Vec2::new(base.velocity.x, base.velocity.z).length();
+        assert!((horizontal - 10. * movement.length().min(1.)).abs() < 1e-4);
+        assert_eq!(base.velocity.y, vertical);
+        assert_eq!(fast.velocity, base.velocity * 5.);
+        assert!((fast.position - start).abs_diff_eq((base.position - start) * 5., 0.001));
+        let before = fast.position;
+        fast.step(&world, input);
+        assert_eq!(fast.velocity, base.velocity);
+        assert!((fast.position - before).abs_diff_eq(base.velocity * TICK as f32, 1e-5));
+    }
+}
+
+#[test]
+fn flight_sprint_stops_at_walls_and_missing_chunks_unless_noclip() {
+    struct Edge {
+        missing: bool,
+    }
+    impl Terrain for Edge {
+        fn block(&self, p: BlockPos) -> Option<BlockId> {
+            if self.missing && p.x >= 16 {
+                None
+            } else if p.x == 16 {
+                Some(BlockId::STONE)
+            } else {
+                Some(BlockId::AIR)
+            }
+        }
+        fn edit(&mut self, _: BlockPos, _: BlockId) -> anyhow::Result<bool> {
+            anyhow::bail!("unexpected edit")
+        }
+    }
+    let input = Controls {
+        movement: Vec2::Y,
+        sprint: true,
+        ..Default::default()
+    };
+    for missing in [false, true] {
+        let world = Edge { missing };
+        let mut player = Player::new(Vec3::new(14., 70., 8.));
+        player.yaw = 0.;
+        player.step(&world, input);
+        assert_eq!(player.velocity.x, 50.);
+        for _ in 0..6 {
+            player.step(&world, input);
+        }
+        assert!((15.998..=16.).contains(&player.bounds().max.x));
+        assert_eq!(player.velocity.x, 0.);
+        player.noclip = true;
+        for _ in 0..3 {
+            player.step(&world, input);
+        }
+        assert!(player.bounds().min.x > 17.);
+        player.set_flying(false);
+        player.step(&Ground::default(), input);
+        assert!(!player.noclip);
+        assert!((player.velocity.x - 4.317 * 1.3).abs() < 1e-4);
     }
 }
 
@@ -261,6 +344,223 @@ fn edit_ray_waits_for_the_chunk_between_two_loaded_corners() -> anyhow::Result<(
     game.advance(&mut terrain, TICK, click())?;
     assert!(terrain.edited);
     assert_eq!(game.drain_events().count(), 1);
+    Ok(())
+}
+
+#[test]
+fn actor_motion_follows_the_clear_side_of_a_solid_corner() {
+    let mut terrain = Ground::default();
+    terrain.0.insert(BlockPos::new(0, 65, 0), BlockId::STONE);
+    let mut actors = Actors::default();
+    let start = Vec3::new(1.30, 65.50, -0.55);
+    actors.0.spawn((
+        Transform::at(start),
+        Body {
+            velocity: Vec3::new(15., 0., 15.),
+            gravity: 0.,
+            ..Default::default()
+        },
+        Appearance::from(BlockId::STONE),
+    ));
+    actors.step(&terrain);
+    let end = actors.visible()[0].0.center;
+    let blocked = |center| {
+        zc_voxel::collides_with_world(zc_voxel::Aabb::from_center_size(center, Vec3::ONE), |p| {
+            terrain.block(p).unwrap()
+        })
+    };
+    assert!(blocked(start.lerp(end, 0.5)));
+    for i in 0..=16 {
+        let point = actors.sample(i as f32 / 16.)[0].0.center;
+        assert!(!blocked(point), "sample {i}: {point:?}");
+    }
+}
+
+#[test]
+fn rapid_edits_reach_contact_during_the_burst() -> anyhow::Result<()> {
+    let mut game = session();
+    let mut terrain = Ground::default();
+    game.player.pitch = -65_f32.to_radians();
+    for i in 0..8 {
+        let breaking = i % 2 == 1;
+        let command = if breaking {
+            Command::Break
+        } else {
+            Command::Place
+        };
+        let input = Input {
+            commands: vec![command],
+            ..Default::default()
+        };
+        game.advance(&mut terrain, TICK, input)?;
+        let events: Vec<_> = game.drain_events().collect();
+        assert!(
+            matches!(events.as_slice(), [Event::Edited { after, .. }] if (*after == BlockId::AIR) == breaking)
+        );
+        game.advance(&mut terrain, 2. * TICK, Input::default())?;
+        // First input winds up normally. Each interruption must reach the
+        // correct strike before the next input, not just after the burst.
+        if i > 0 {
+            let pose = game.hand_pose();
+            assert!(pose.y > 0.1 && pose.z > 0.1, "edit {i}: {pose:?}");
+            assert_eq!(pose.w > 0., breaking);
+        }
+    }
+    for _ in 0..2 {
+        game.advance(&mut terrain, 8. * TICK, Input::default())?;
+    }
+    assert_eq!(game.hand_pose(), glam::Vec4::ZERO);
+    assert_eq!(game.drain_events().count(), 0);
+    Ok(())
+}
+
+#[test]
+fn presentation_replays_at_30_60_and_144_hz() -> anyhow::Result<()> {
+    let run = |fps: u32| -> anyhow::Result<_> {
+        let mut game = session();
+        let mut terrain = Ground::default();
+        game.player.pitch = -65_f32.to_radians();
+        game.actors.0.spawn((
+            Transform::at(Vec3::new(12., 67., 8.)),
+            Body {
+                velocity: Vec3::X * 3.,
+                gravity: 0.,
+                ..Default::default()
+            },
+            Appearance::from(BlockId::STONE),
+        ));
+        let mut samples = Vec::new();
+        let mut edits = Vec::new();
+        let mut last_x = 12.;
+        for frame in 0..fps {
+            let mut input = Input::default();
+            if frame % (fps / 6) == 0 {
+                match frame / (fps / 6) {
+                    0 => input.commands.push(Command::Select(1)),
+                    1 | 3 => input.commands.push(Command::Place),
+                    2 | 4 => input.commands.push(Command::Break),
+                    _ => {}
+                }
+            }
+            game.advance(&mut terrain, 1. / f64::from(fps), input)?;
+            edits.extend(game.drain_events());
+            let x = game.visible_actors()[0].0.center.x;
+            if game.ticks > 1 {
+                assert!(x > last_x, "actor stalled at {fps} Hz frame {frame}");
+            }
+            last_x = x;
+            if (frame + 1) % (fps / 6) == 0 {
+                samples.push((game.hand_pose(), x));
+            }
+        }
+        assert_eq!(edits.len(), 4);
+        assert_eq!(game.hand_pose(), glam::Vec4::ZERO);
+        Ok((
+            samples,
+            edits,
+            terrain.0,
+            game.actors.snapshot()?,
+            game.player.position,
+        ))
+    };
+    let baseline = run(60)?;
+    assert_eq!(run(30)?, baseline);
+    assert_eq!(run(144)?, baseline);
+    Ok(())
+}
+
+#[test]
+fn backpack_changes_raise_the_new_item_even_before_the_first_resumed_tick() -> anyhow::Result<()> {
+    let mut game = session();
+    let mut terrain = Ground::default();
+    for command in [Command::Select(1), Command::Swap(1, 2)] {
+        game.release_input();
+        match command {
+            Command::Select(i) => game.inventory.select(i),
+            Command::Swap(a, b) => game.inventory.swap(a, b),
+            _ => unreachable!(),
+        }
+        game.advance_without_player(&mut terrain, TICK)?;
+        game.release_input();
+        let start = game.hand_pose().y;
+        assert!(start < -0.3);
+        game.advance(&mut terrain, TICK * 4., Input::default())?;
+        assert!((start..0.).contains(&game.hand_pose().y));
+        game.advance(&mut terrain, TICK * 6., Input::default())?;
+        assert_eq!(game.hand_pose(), glam::Vec4::ZERO);
+    }
+    game.inventory.clear();
+    assert_eq!(game.hand_pose(), glam::Vec4::ZERO);
+    Ok(())
+}
+
+#[test]
+fn sustained_focus_loss_keeps_interpolating_but_discards_pending_input() -> anyhow::Result<()> {
+    let mut game = session();
+    let mut terrain = Ground::default();
+    game.actors.0.spawn((
+        Transform::at(Vec3::new(12., 70., 8.)),
+        Body::default(),
+        Appearance::from(BlockId::STONE),
+    ));
+    game.set_input_interrupted(true);
+    let click = Input {
+        commands: vec![Command::Break],
+        ..Default::default()
+    };
+    game.advance(&mut terrain, TICK, click.clone())?;
+    assert!(game.target.is_some());
+    assert!(terrain.0.is_empty());
+    assert_eq!(game.drain_events().count(), 0);
+    let start = game.visible_actors()[0].0.center.y;
+    let pending = Input {
+        commands: vec![Command::Select(1)],
+        ..Default::default()
+    };
+    game.advance(&mut terrain, TICK * 0.25, pending)?;
+    game.set_input_interrupted(true);
+    game.advance(&mut terrain, TICK * 0.25, Input::default())?;
+    let middle = game.visible_actors()[0].0.center.y;
+    assert!(middle < start && middle > game.actors.visible()[0].0.center.y);
+    game.set_input_interrupted(false);
+    game.advance(&mut terrain, TICK * 0.5, Input::default())?;
+    assert_eq!(game.inventory.selected(), 0);
+    assert!(terrain.0.is_empty());
+    game.advance(&mut terrain, TICK, click)?;
+    assert_eq!(terrain.0.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn presentation_snaps_on_interrupt_restore_and_teleport() -> anyhow::Result<()> {
+    let mut game = session();
+    let mut terrain = Ground::default();
+    let actor = game.actors.0.spawn((
+        Transform::at(Vec3::new(12., 70., 8.)),
+        Body::default(),
+        Appearance::from(BlockId::STONE),
+    ));
+    let click = || Input {
+        commands: vec![Command::Break],
+        ..Default::default()
+    };
+    game.advance(&mut terrain, 2.5 * TICK, click())?;
+    let current = game.actors.visible();
+    assert!(game.visible_actors()[0].0.center.y > current[0].0.center.y);
+    assert_ne!(game.hand_pose(), glam::Vec4::ZERO);
+    game.release_input();
+    assert_eq!(game.hand_pose(), glam::Vec4::ZERO);
+    assert_eq!(game.visible_actors(), current);
+    game.advance(&mut terrain, TICK, click())?;
+    let checkpoint = game.actors.snapshot()?;
+    game.actors.restore(&checkpoint)?;
+    assert_eq!(game.visible_actors(), game.actors.visible());
+    game.advance(&mut terrain, TICK, click())?;
+    game.actors.0.get::<&mut Transform>(actor).unwrap().center.x += 30.;
+    assert_eq!(game.visible_actors(), game.actors.visible());
+    game.inventory = Inventory::empty();
+    game.advance(&mut terrain, TICK, click())?;
+    assert_eq!(game.hand_pose(), glam::Vec4::ZERO);
     Ok(())
 }
 

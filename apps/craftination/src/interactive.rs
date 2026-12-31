@@ -321,21 +321,31 @@ impl Session<'_> {
             }
             let h = &mut self.host;
             let events = h.platform.poll();
-            if events.interrupted() {
+            let blocked = !events.focused || events.minimized;
+            if events.interrupted() && !blocked {
+                // Lost and regained focus in one poll. Drop old commands,
+                // but accept fresh input generated after focus returned.
                 self.play.game.release_input();
             }
+            if events.interrupted() {
+                // Minimized frames skip the map's normal input pass below.
+                self.ui.map.interrupt();
+            }
+            self.play.game.set_input_interrupted(blocked);
             if events.quit {
                 if bounded
                     || h.platform.window.is_none()
-                    || self.ui.request_close(self.play, &mut h.renderer)
+                    || self
+                        .ui
+                        .request_close(self.play, &mut h.renderer, &mut h.platform.input)
                 {
                     break;
                 }
                 clock.last = Instant::now();
                 continue;
             }
-            if let Some((w, hgt)) = h.platform.size() {
-                if w == 0 || hgt == 0 || h.platform.input.minimized {
+            if let Some((w, hgt)) = events.framebuffer_size {
+                if w == 0 || hgt == 0 || events.minimized {
                     std::thread::sleep(Duration::from_millis(16));
                     clock.last = Instant::now();
                     continue;

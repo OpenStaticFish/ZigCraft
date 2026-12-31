@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "atlas.glsl"
 
 layout(location = 1) flat in vec3 vNormal;
 layout(location = 2) in vec2 vTexCoord;
@@ -7,6 +9,7 @@ layout(location = 9) in vec3 vTangent;
 layout(location = 10) in vec3 vBitangent;
 layout(location = 12) in vec4 vClipPosCurrent;
 layout(location = 13) in vec4 vClipPosPrev;
+layout(location = 14) in vec2 vHorizontal;
 
 layout(location = 0) out vec3 outNormal;
 layout(location = 1) out vec2 outVelocity;
@@ -32,21 +35,15 @@ layout(set = 0, binding = 0) uniform GlobalUniforms {
     vec4 lpv_params;
     vec4 lpv_origin;
 } global;
+#include "stream_edge.glsl"
 
 void main() {
     vec3 N = normalize(vNormal);
-    // Calculate UV coordinates in atlas
-    vec2 atlasSize = vec2(16.0, 16.0);
-    vec2 tileSize = 1.0 / atlasSize;
-    vec2 tilePos = vec2(mod(float(vTileID), atlasSize.x), floor(float(vTileID) / atlasSize.x));
-    vec2 tiledUV = fract(vTexCoord);
-    tiledUV = clamp(tiledUV, 0.001, 0.999);
-    vec2 uv = (tilePos + tiledUV) * tileSize;
-
-    if (texture(uTexture, uv).a < 0.1) discard;
+    AtlasUV uv = atlasUV(vTileID, vTexCoord);
+    if (atlasPoint(uTexture, uv).a < 0.1) discard;
 
     if (global.lighting.z > 0.5 && global.pbr_params.x > 1.5) {
-        vec3 normalMapValue = texture(uNormalMap, uv).rgb * 2.0 - 1.0;
+        vec3 normalMapValue = atlasSample(uNormalMap, uv, global.render_flags.x).rgb * 2.0 - 1.0;
         mat3 TBN = mat3(normalize(vTangent), normalize(vBitangent), N);
         N = normalize(TBN * normalMapValue);
     }
@@ -61,4 +58,6 @@ void main() {
     // Velocity in NDC space [-2, 2] -> store as is for RG16F texture
     // Divide by 2 to get UV-space velocity [-1, 1]
     outVelocity = (ndcCurrent - ndcPrev) * 0.5;
+    // Fully faded terrain uses the same stationary history sample as sky.
+    if (global.params.z > 0.5) outVelocity *= 1.0 - streamEdge(vHorizontal, global.fog_color.w);
 }

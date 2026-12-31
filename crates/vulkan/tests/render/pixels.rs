@@ -48,6 +48,330 @@ fn changed_pixels(a: &Capture, b: &Capture) -> usize {
 
 #[test]
 #[ignore = "requires Vulkan and validation layers"]
+fn atlas_repeats_filter_inside_one_tile_and_keep_cutout_coverage() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.debug_channel = 6;
+    f.settings.anisotropic_filtering = 16;
+    // A green checkerboard surrounded by red on every side. Even the
+    // coarsest mip must average only the 16x16 texels of tile 17.
+    let mut atlas = [255, 0, 0, 255].repeat(256 * 256);
+    for y in 16..32 {
+        for x in 16..32 {
+            let i = (y * 256 + x) * 4;
+            let green = if (x + y) % 2 == 0 { 255 } else { 0 };
+            atlas[i..i + 4].copy_from_slice(&[0, green, 0, 255]);
+        }
+    }
+    // Compare identical draws with different neighbours. Tone mapping
+    // mixes RGB channels, so even a pure green input can read back red.
+    let mut control = atlas.clone();
+    for texel in control.as_chunks_mut::<4>().0 {
+        if texel[0] == 255 {
+            texel.copy_from_slice(&[0, 0, 255, 255]);
+        }
+    }
+    for repeats in [0x3c00, 0x5000, 0x5c00] {
+        // 1, 32, 256 in binary16
+        let mut vertices = quad();
+        for v in &mut vertices {
+            v.packed_meta |= 17;
+            v.uv = v.uv.map(|u| if u == 0 { 0 } else { repeats });
+        }
+        let mesh = r.upload_mesh(&vertices)?;
+        f.draws = vec![Draw::new(mesh, Vec3::NEG_Z * 3., Layer::Opaque)];
+        r.set_texture(TextureId::ATLAS, 256, 256, &atlas)?;
+        f.settings.atlas_mipmaps = false;
+        let point = capture(&mut r, &f)?;
+        f.settings.atlas_mipmaps = true;
+        let filtered = capture(&mut r, &f)?;
+        r.set_texture(TextureId::ATLAS, 256, 256, &control)?;
+        let blue_neighbours = capture(&mut r, &f)?;
+        assert_eq!(changed_pixels(&filtered, &blue_neighbours), 0, "tile bleed");
+        if repeats == 0x3c00 {
+            assert_eq!(changed_pixels(&point, &filtered), 0, "magnification");
+        } else {
+            for y in 65..115 {
+                for x in 135..185 {
+                    let [red, green, blue, _] = pixel(&filtered, x, y);
+                    assert!(green > 80 && green > red.max(blue), "alias at {x},{y}");
+                }
+            }
+            assert!(changed_pixels(&point, &filtered) > 2000);
+        }
+    }
+    for texel in atlas.as_chunks_mut::<4>().0 {
+        texel[3] = texel[1];
+    }
+    r.set_texture(TextureId::ATLAS, 256, 256, &atlas)?;
+    let filtered = capture(&mut r, &f)?;
+    f.settings.atlas_mipmaps = false;
+    let point = capture(&mut r, &f)?;
+    assert_eq!(changed_pixels(&point, &filtered), 0, "cutout mask");
+    f.draws.clear();
+    let background = capture(&mut r, &f)?;
+    let visible = changed_pixels(&background, &point);
+    assert!(visible > 500);
+    let solid = r.upload_mesh(&quad())?;
+    f.draws
+        .push(Draw::new(solid, Vec3::NEG_Z * 3., Layer::Opaque));
+    r.set_texture(TextureId::ATLAS, 16, 16, &[255; 16 * 16 * 4])?;
+    assert!(changed_pixels(&background, &capture(&mut r, &f)?) > visible + 500);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn oblique_repeats_keep_transverse_stripes_at_every_tile_phase() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.debug_channel = 6;
+    f.settings.atlas_mipmaps = true;
+    f.settings.anisotropic_filtering = 16;
+    let mut vertices = quad();
+    for v in &mut vertices {
+        v.packed_meta |= 17;
+        if v.uv[0] != 0 {
+            v.uv[0] = 0x4800; // Eight repeats across, one vertically.
+        }
+    }
+    let mesh = r.upload_mesh(&vertices)?;
+    f.draws
+        .push(Draw::new(mesh, Vec3::NEG_Z * 3., Layer::Opaque));
+    let mut atlas = [255, 0, 0, 255].repeat(1024 * 1024);
+    for y in 64..128 {
+        for x in 64..128 {
+            let i = (y * 1024 + x) * 4;
+            let green = if y % 4 < 2 { 255 } else { 0 };
+            atlas[i..i + 4].copy_from_slice(&[0, green, 0, 255]);
+        }
+    }
+    r.set_texture(TextureId::ATLAS, 1024, 1024, &atlas)?;
+    let stripes = capture(&mut r, &f)?;
+    let mut values = Vec::new();
+    for y in 65..115 {
+        let value = pixel(&stripes, 160, y)[1];
+        values.push(value);
+        for x in 135..185 {
+            assert!(
+                pixel(&stripes, x, y)[1].abs_diff(value) <= 2,
+                "phase {x},{y}"
+            );
+        }
+    }
+    assert!(values.iter().max().unwrap() - values.iter().min().unwrap() > 100);
+
+    // A whole-image 48 -> 24 blit would mix 3x3 tiles. Force substantial
+    // minification and verify that the public upload API stays at LOD 0.
+    for v in &mut vertices {
+        v.uv = v.uv.map(|u| if u == 0 { 0 } else { 0x5c00 });
+    }
+    f.draws[0] = Draw::new(r.upload_mesh(&vertices)?, Vec3::NEG_Z * 3., Layer::Opaque);
+    let mut odd = [255, 0, 0, 255].repeat(48 * 48);
+    for y in 3..6 {
+        for x in 3..6 {
+            let i = (y * 48 + x) * 4;
+            odd[i..i + 4].copy_from_slice(&[0, 255, 0, 255]);
+        }
+    }
+    r.set_texture(TextureId::ATLAS, 48, 48, &odd)?;
+    let filtered = capture(&mut r, &f)?;
+    f.settings.atlas_mipmaps = false;
+    assert_eq!(changed_pixels(&filtered, &capture(&mut r, &f)?), 0);
+    let [red, green, _, _] = pixel(&filtered, 160, 90);
+    assert!(green > red);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn atlas_point_addresses_the_full_width_even_with_texturing_disabled_in_debug() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.debug_channel = 6;
+    let mut vertices = quad();
+    for v in &mut vertices {
+        v.packed_meta |= 15;
+        v.uv = [0x3800; 2]; // Center of the last tile in row zero.
+    }
+    let mesh = r.upload_mesh(&vertices)?;
+    f.draws
+        .push(Draw::new(mesh, Vec3::NEG_Z * 3., Layer::Opaque));
+    let mut atlas = [255, 0, 0, 255].repeat(47 * 47);
+    let i = (47 + 45) * 4;
+    atlas[i..i + 4].copy_from_slice(&[0, 255, 0, 255]);
+    r.set_texture(TextureId::ATLAS, 47, 47, &atlas)?;
+    for mipmaps in [false, true] {
+        f.settings.atlas_mipmaps = mipmaps;
+        for textures in [false, true] {
+            f.settings.textures = textures;
+            let [red, green, blue] = center(&mut r, &f)?;
+            assert!(
+                green > red.max(blue),
+                "{mipmaps} {textures}: {red},{green},{blue}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn atlas_edge_dolly_is_continuous_across_mip_one() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.camera.fov_y = std::f32::consts::FRAC_PI_2;
+    f.settings.debug_channel = 6;
+    f.settings.atlas_mipmaps = true;
+    f.settings.anisotropic_filtering = 1;
+    let mut vertices = quad();
+    for v in &mut vertices {
+        v.packed_meta |= 17;
+        v.uv[0] = if v.uv[0] == 0 { 0xb800 } else { 0x3800 }; // -0.5..0.5
+    }
+    let mesh = r.upload_mesh(&vertices)?;
+    let mut atlas = [255, 0, 0, 255].repeat(1024 * 1024);
+    for y in 64..128 {
+        for x in 64..66 {
+            let i = (y * 1024 + x) * 4;
+            atlas[i..i + 4].copy_from_slice(&[0, 255, 0, 255]);
+        }
+    }
+    r.set_texture(TextureId::ATLAS, 1024, 1024, &atlas)?;
+    // At depth 180/32 the quad covers 32 pixels, i.e. two texels per
+    // pixel. Its center repeat starts half a pixel before the probe.
+    let mut samples = Vec::new();
+    for depth in [5.60, 5.62, 5.63, 5.65] {
+        f.draws = vec![Draw::new(mesh, Vec3::NEG_Z * depth, Layer::Opaque)];
+        let rgb = center(&mut r, &f)?;
+        assert!(rgb[1] > rgb[0], "{rgb:?}");
+        samples.push(rgb);
+    }
+    for pair in samples.windows(2) {
+        assert!(
+            (0..3).all(|i| pair[0][i].abs_diff(pair[1][i]) < 12),
+            "{samples:?}"
+        );
+    }
+    // Pan the same edge over the center probe at a fixed 2 texels/pixel.
+    // The first column is green and the last red. Clamping a wrapped
+    // center instead of wrapping the bilinear footprint pops between them.
+    f.draws[0].model = Mat4::from_translation(Vec3::NEG_Z * 5.625);
+    f.camera.position.x = -0.0315;
+    let left = center(&mut r, &f)?;
+    f.camera.position.x = -0.0310;
+    let right = center(&mut r, &f)?;
+    assert!(left[0] > 80 && left[1] > 80, "{left:?}");
+    assert!(
+        (0..3).all(|i| left[i].abs_diff(right[i]) < 8),
+        "{left:?} {right:?}"
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn oblique_cutout_dolly_blends_point_and_fractional_taps_without_hidden_rgb() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.camera.fov_y = std::f32::consts::FRAC_PI_2;
+    f.settings.debug_channel = 6;
+    f.settings.atlas_mipmaps = true;
+    f.settings.anisotropic_filtering = 8;
+    let mut vertices = quad();
+    for v in &mut vertices {
+        v.packed_meta |= 17;
+        // Shift U by -1/256 so the probe stays over texel 32 throughout
+        // both transitions. V covers only a quarter of the tile.
+        v.uv[0] = if v.uv[0] == 0 { 0x9c00 } else { 0x3bf8 };
+        v.uv[1] = if v.uv[1] == 0 { 0 } else { 0x3400 };
+    }
+    let mesh = r.upload_mesh(&vertices)?;
+    let mut atlas = vec![0; 1024 * 1024 * 4];
+    let mut reference = Vec::new();
+    for hidden in [0, 255] {
+        for y in 64..128 {
+            for x in 64..128 {
+                let i = (y * 1024 + x) * 4;
+                let rgba = match x {
+                    96 => [0, 0, 255, 255],
+                    97 => [hidden, 0, 0, 0],
+                    _ => [0, 255, 0, 255],
+                };
+                atlas[i..i + 4].copy_from_slice(&rgba);
+            }
+        }
+        r.set_texture(TextureId::ATLAS, 1024, 1024, &atlas)?;
+        let mut samples = Vec::new();
+        for span in [0.999, 1.001, 1.999, 2.001] {
+            let depth = 180. * span / 64.;
+            f.draws = vec![Draw::new(mesh, Vec3::NEG_Z * depth, Layer::Opaque)];
+            samples.push(center(&mut r, &f)?);
+        }
+        for pair in samples.as_chunks::<2>().0 {
+            assert!(
+                (0..3).all(|i| pair[0][i].abs_diff(pair[1][i]) < 8),
+                "{samples:?}"
+            );
+        }
+        assert!(
+            samples[0][2] > samples[0][1] && samples[2][1] > samples[0][1],
+            "{samples:?}"
+        );
+        if hidden == 0 {
+            reference = samples;
+        } else {
+            assert_eq!(samples, reference);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn translucent_atlas_icons_match_straight_ui_textures() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    let rgba = [40, 190, 240, 128];
+    r.set_texture(TextureId::ATLAS, 16, 16, &rgba.repeat(256))?;
+    r.set_texture(TextureId::MAP, 1, 1, &rgba)?;
+    for (x, texture) in [
+        (10., TextureId::MAP),
+        (40., TextureId::ATLAS),
+        (70., TextureId::MAP),
+    ] {
+        f.ui.rect([x, 10., 20., 20.], [1.; 4]);
+        f.ui.batches.last_mut().unwrap().texture = texture;
+    }
+    let image = capture(&mut r, &f)?;
+    let expected = pixel(&image, 15, 15);
+    assert!(expected[2] > 100);
+    for x in [45, 75] {
+        let actual = pixel(&image, x, 15);
+        assert!(
+            (0..4).all(|i| expected[i].abs_diff(actual[i]) <= 2),
+            "{expected:?} {actual:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn scaled_scene_keeps_single_pixel_ui_at_display_resolution() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.ui.rect([159., 89., 1., 1.], [1., 0., 0., 1.]);
+    f.settings.resolution_scale = 0.5;
+    for (adaptive, expected) in [(false, 0.5), (true, 0.75), (false, 0.5)] {
+        f.settings.dynamic_resolution_enabled = adaptive;
+        f.settings.dynamic_resolution_max_scale = 0.75;
+        let output = r.render(&f)?;
+        assert_eq!(output.stats.resolution_scale, expected);
+        let image = output.capture.unwrap();
+        assert_eq!([image.width, image.height], [320, 180]);
+        assert_eq!(pixel(&image, 159, 89), [255, 0, 0, 255]);
+        assert_ne!(pixel(&image, 160, 89), [255, 0, 0, 255]);
+    }
+    assert_eq!(r.backend().validation_errors(), 0);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
 fn debug_views_read_the_packed_channels_and_all_four_cascades() -> Result<()> {
     let (mut r, mut f) = fixture()?;
     r.set_texture(TextureId::ATLAS, 16, 16, &[15, 255, 20, 255].repeat(256))?;
@@ -129,6 +453,62 @@ fn indirect_streams_keep_shadow_terrain_and_water_inputs_distinct() -> Result<()
         f.settings.gpu_culling = cull;
         let indirect = capture(&mut r, &f)?;
         assert_eq!(changed_pixels(&direct, &indirect), 0);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn fluid_color_ignores_source_alpha_at_both_sampling_settings() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    let mut water = quad();
+    for v in &mut water {
+        v.normal = 0x7fff0000;
+        v.uv = v.uv.map(|u| if u == 0 { 0 } else { 0x4c00 });
+    }
+    f.settings.water_level = 0.;
+    f.settings.reflections = false;
+    f.draws.push(Draw::new(
+        r.upload_mesh(&water)?,
+        Vec3::NEG_Z * 5.,
+        Layer::Water,
+    ));
+    for mips in [false, true] {
+        f.settings.atlas_mipmaps = mips;
+        let mut atlas = [20, 255, 200, 255].repeat(256 * 256);
+        r.set_texture(TextureId::ATLAS, 256, 256, &atlas)?;
+        let opaque = capture(&mut r, &f)?;
+        for (i, p) in atlas.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            p[3] = if i % 2 == 0 { 0 } else { 128 };
+        }
+        r.set_texture(TextureId::ATLAS, 256, 256, &atlas)?;
+        assert_eq!(changed_pixels(&opaque, &capture(&mut r, &f)?), 0);
+        r.set_texture(TextureId::ATLAS, 256, 256, &[0; 4].repeat(256 * 256))?;
+        assert!(changed_pixels(&opaque, &capture(&mut r, &f)?) > 100);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn fxaa_smooths_a_dark_diagonal_and_preserves_flat_interiors() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.debug_channel = 6;
+    let mut wall = Draw::new(r.upload_mesh(&quad())?, Vec3::ZERO, Layer::Opaque);
+    wall.model = Mat4::from_rotation_translation(Quat::from_rotation_z(0.31), Vec3::NEG_Z * 3.);
+    f.draws.push(wall);
+    // AgX maps this to roughly 29 sRGB codes before FXAA.
+    r.set_texture(TextureId::ATLAS, 16, 16, &[40, 40, 40, 255].repeat(256))?;
+    let raw = capture(&mut r, &f)?;
+    let flat = pixel(&raw, 160, 90);
+    assert!((10..50).contains(&flat[0]), "{flat:?}");
+    f.settings.fxaa = true;
+    let smooth = capture(&mut r, &f)?;
+    assert!(changed_pixels(&raw, &smooth) > 50);
+    for y in 75..105 {
+        for x in 145..175 {
+            assert_eq!(pixel(&smooth, x, y), flat);
+        }
     }
     Ok(())
 }
@@ -512,6 +892,707 @@ fn ssao_tracks_world_normals_while_turning_the_camera() -> Result<()> {
 
 #[test]
 #[ignore = "requires Vulkan and validation layers"]
+fn sky_low_discs_cross_faded_ridges_but_not_near_terrain() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.sky = true;
+    f.settings.fog = true;
+    f.settings.water = true;
+    f.settings.reflections = false;
+    f.sky.fog_end = 4.;
+    f.sky.horizon_color = Vec3::splat(0.03);
+    f.sky.fog_color = f.sky.horizon_color;
+    f.sky.sky_color = Vec3::splat(0.02);
+    let slope = (f.camera.fov_y * 0.5).tan() / 9.;
+    let direction = Vec3::new(0., slope, -1.).normalize();
+    let mesh = r.upload_mesh(&quad())?;
+    // The disc center and the top of each quad both project to row 80.
+    let ridge = |distance: f32, layer| {
+        Draw::new(mesh, Vec3::new(0., slope * distance - 1., -distance), layer)
+    };
+    for moon in [false, true] {
+        f.draws.clear();
+        f.sky.sun_dir = if moon { -direction } else { direction };
+        f.sky.sun_intensity = if moon { 0. } else { 1. };
+        f.sky.moon_intensity = if moon { 1. } else { 0. };
+        let sky = capture(&mut r, &f)?;
+        assert!(pixel(&sky, 160, 81)[0] > pixel(&sky, 175, 81)[0] + 30);
+        for layer in [Layer::Opaque, Layer::Water] {
+            f.draws = vec![ridge(5., layer)];
+            let faded = capture(&mut r, &f)?;
+            for y in 76..85 {
+                let edge = pixel(&faded, 160, y);
+                let reference = pixel(&sky, 160, y);
+                for i in 0..3 {
+                    assert!(
+                        edge[i].abs_diff(reference[i]) <= 2,
+                        "moon={moon} {layer:?} y={y}: {edge:?} vs {reference:?}"
+                    );
+                }
+            }
+        }
+        f.draws = vec![ridge(2., Layer::Opaque)];
+        let near = capture(&mut r, &f)?;
+        assert_eq!(pixel(&near, 160, 78), pixel(&sky, 160, 78));
+        assert_ne!(pixel(&near, 160, 81), pixel(&sky, 160, 81));
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn sky_matches_elevated_terrain_and_water_at_the_stream_edge() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.sky = true;
+    f.settings.fog = true;
+    f.settings.water = true;
+    f.settings.reflections = false;
+    f.sky.fog_end = 4.;
+    f.sky.sun_dir = Vec3::new(0.35, 0.16, -1.).normalize();
+    f.sky.sky_color = Vec3::new(0.05, 0.08, 0.35);
+    f.sky.horizon_color = Vec3::new(0.8, 0.28, 0.09);
+    f.sky.fog_color = Vec3::new(0.02, 0.45, 0.7);
+    let mesh = r.upload_mesh(&quad())?;
+    for (height, volumetric) in [(340., false), (8., true)] {
+        f.camera.position.y = height;
+        f.settings.volumetric = false;
+        let base = capture(&mut r, &f)?;
+        f.settings.volumetric = volumetric;
+        f.settings.volumetric_density = 0.3;
+        let sky = capture(&mut r, &f)?;
+        if volumetric {
+            assert_ne!(pixel(&base, 160, 45), pixel(&sky, 160, 45));
+        }
+        for layer in [Layer::Opaque, Layer::Water] {
+            let mut ridge = Draw::new(mesh, Vec3::new(0., height + 1.5, -4.), layer);
+            f.draws = vec![ridge];
+            let faded = capture(&mut r, &f)?;
+            ridge.model = Mat4::from_translation(Vec3::new(0., height + 0.75, -2.));
+            f.draws[0] = ridge;
+            let visible = capture(&mut r, &f)?;
+            for y in [30, 45, 60] {
+                let reference = pixel(&sky, 160, y);
+                let edge = pixel(&faded, 160, y);
+                assert_ne!(pixel(&visible, 160, y), reference);
+                for i in 0..3 {
+                    assert!(
+                        edge[i].abs_diff(reference[i]) <= 2,
+                        "{layer:?} y={y}: {edge:?} vs {reference:?}"
+                    );
+                }
+            }
+            f.draws.clear();
+        }
+    }
+    // Exercise all four geometry jitters before and after history blending. Sample the
+    // steep low-sun scattering gradient just outside the solar disc.
+    f.settings.geometry_prepass = true;
+    f.settings.taa = true;
+    f.settings.resolution_scale = 0.5;
+    f.settings.volumetric = false;
+    f.sky.sun_dir = Vec3::new(0.15, 0.06, -1.).normalize();
+    f.sky.sun_intensity = 1.;
+    for blend in [0., f.settings.taa_blend_factor] {
+        f.settings.taa_blend_factor = blend;
+        f.draws.clear();
+        let mut sky = Vec::new();
+        for phase in 0..4 {
+            f.reset_history = phase == 0;
+            sky.push(capture(&mut r, &f)?);
+        }
+        for layer in [Layer::Opaque, Layer::Water] {
+            f.draws = vec![Draw::new(mesh, f.camera.position - Vec3::Z * 5., layer)];
+            for (phase, background) in sky.iter().enumerate() {
+                f.reset_history = phase == 0;
+                let faded = capture(&mut r, &f)?;
+                for y in 78..90 {
+                    let reference = pixel(background, 160, y);
+                    let edge = pixel(&faded, 160, y);
+                    for i in 0..3 {
+                        assert!(
+                            edge[i].abs_diff(reference[i]) <= 2,
+                            "{layer:?} blend={blend} phase={phase} y={y}: {edge:?} vs {reference:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn sky_stars_remain_visible_during_a_quarter_scale_pan() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.sky = true;
+    f.settings.resolution_scale = 0.25;
+    f.sky.sun_dir = Vec3::NEG_Y;
+    f.sky.sun_intensity = 0.;
+    f.sky.moon_intensity = 0.;
+    f.sky.sky_color = Vec3::ZERO;
+    f.sky.horizon_color = Vec3::ZERO;
+    let mut previous = None::<Capture>;
+    for i in 0..17 {
+        f.camera.forward = Vec3::new(i as f32 * 0.002, 0.65, -1.).normalize();
+        let view = capture(&mut r, &f)?;
+        let stars = view.rgba.iter().step_by(4);
+        assert!(stars.clone().filter(|&&v| v > 24).count() > 100);
+        if let Some(old) = &previous {
+            let largest_step = old
+                .rgba
+                .iter()
+                .step_by(4)
+                .zip(stars)
+                .map(|(&a, &b)| a.abs_diff(b))
+                .max()
+                .unwrap();
+            assert!(largest_step < 25, "star blink at frame {i}: {largest_step}");
+        }
+        previous = Some(view);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn sky_msaa_shoreline_tints_only_covered_cloud_samples() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    if r.capabilities().msaa_samples & 4 == 0 || !r.backend().supports_sample_shading() {
+        return Ok(());
+    }
+    f.settings.msaa_samples = 4;
+    f.settings.clouds = true;
+    f.settings.water = true;
+    f.settings.reflections = false;
+    let mut water = quad();
+    for v in &mut water {
+        v.normal = 0x7fff0000;
+    }
+    let mut cloud = quad();
+    for v in &mut cloud {
+        v.blocklight = 0xff00_0000;
+    }
+    f.draws.push(Draw::new(
+        r.upload_mesh(&cloud)?,
+        Vec3::NEG_Z * 5.,
+        Layer::Cloud,
+    ));
+    let dry = center(&mut r, &f)?;
+    f.draws.push(Draw::new(
+        r.upload_mesh(&water)?,
+        Vec3::NEG_Z * 3.,
+        Layer::Water,
+    ));
+    let wet = center(&mut r, &f)?;
+    // The right edge covers the leftmost 4x sample but misses pixel center.
+    let dx = 0.25 * 3. * (f.camera.fov_y * 0.5).tan() / 90.;
+    f.draws[1].model = Mat4::from_translation(Vec3::new(dx - 1., 0., -3.));
+    let shore = center(&mut r, &f)?;
+    assert!(
+        (0..3).any(|i| shore[i] > dry[i].min(wet[i]) && shore[i] < dry[i].max(wet[i])),
+        "expected partial water coverage: {dry:?} {shore:?} {wet:?}"
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn sky_no_sample_shading_uses_one_depth_at_a_sloping_water_crossing() -> Result<()> {
+    let mut r = Renderer::new(Vulkan::new(
+        None,
+        VulkanOptions {
+            disable_sample_shading: true,
+            force_legacy: true,
+            ..options()
+        },
+    )?);
+    assert!(!r.backend().supports_sample_shading());
+    if r.capabilities().msaa_samples & 4 == 0 {
+        return Ok(());
+    }
+    let mut f = Frame {
+        capture: true,
+        ..Default::default()
+    };
+    f.settings.shadows = false;
+    f.settings.clouds = true;
+    f.settings.water = true;
+    f.settings.reflections = false;
+    let mut water = quad();
+    for v in &mut water {
+        v.normal = 0x7fff0000;
+    }
+    let mut cloud = quad();
+    for v in &mut cloud {
+        v.blocklight = 0xff00_0000;
+        v.pos[2] = v.pos[0] * 0.5;
+    }
+    let pixel_width = 4. * (f.camera.fov_y * 0.5).tan() / 90.;
+    f.draws.push(Draw::new(
+        r.upload_mesh(&water)?,
+        Vec3::NEG_Z * 4.,
+        Layer::Water,
+    ));
+    f.draws.push(Draw::new(
+        r.upload_mesh(&cloud)?,
+        Vec3::NEG_Z * 4.,
+        Layer::Cloud,
+    ));
+    // Slide the intersection across pixel 160. The center changes sides
+    // while some of the 4x coverage samples remain on the opposite side.
+    let mut colors = Vec::new();
+    for offset in [0.25, 0.75] {
+        f.draws[1].model = Mat4::from_translation(Vec3::new(pixel_width * offset, 0., -4.));
+        f.settings.msaa_samples = 1;
+        let expected = capture(&mut r, &f)?;
+        f.settings.msaa_samples = 4;
+        let actual = capture(&mut r, &f)?;
+        assert_eq!(r.backend().effective_samples(), Some(1));
+        assert_eq!(changed_pixels(&expected, &actual), 0);
+        colors.push(pixel(&actual, 160, 90));
+    }
+    assert_ne!(colors[0], colors[1]);
+    // Only use masked instances for hardware with known sample locations.
+    if r.backend().dry_cloud_sample_mask() & 4 == 0 {
+        return Ok(());
+    }
+    // With water disabled the compatibility compositor must retain 4x.
+    // Place the right edge at x=160.25: one sample, but not the center.
+    f.settings.water = false;
+    f.settings.sky = false;
+    f.draws.clear();
+    let empty = pixel(&capture(&mut r, &f)?, 160, 90);
+    f.draws.push(Draw::new(
+        r.upload_mesh(&quad())?,
+        Vec3::new(-1. + pixel_width * 0.25, 0., -4.),
+        Layer::Cloud,
+    ));
+    let partial = pixel(&capture(&mut r, &f)?, 160, 90);
+    assert_eq!(r.backend().effective_samples(), Some(4));
+    f.settings.msaa_samples = 1;
+    assert_eq!(pixel(&capture(&mut r, &f)?, 160, 90), empty);
+    f.draws[0].model = Mat4::from_translation(Vec3::NEG_Z * 4.);
+    let full = pixel(&capture(&mut r, &f)?, 160, 90);
+    assert!(empty[0] < partial[0] && partial[0] < full[0]);
+
+    // Two opposite slopes intersect inside pixel 160. Compare to a cloud
+    // clipped geometrically at the crossing, in front of the same terrain.
+    f.settings.msaa_samples = 4;
+    f.settings.fog = false;
+    let mut terrain = quad();
+    for v in &mut terrain {
+        v.pos[2] = -0.25 * v.pos[0];
+    }
+    let terrain = r.upload_mesh(&terrain)?;
+    let slope = r.upload_mesh(&cloud)?;
+    let clipped = r.upload_mesh(&quad())?;
+    let mut crossings = Vec::new();
+    for offset in [0.25, 0.5, 0.75] {
+        let origin = Vec3::new(pixel_width * offset, 0., -4.);
+        f.draws = vec![
+            Draw::new(terrain, origin, Layer::Opaque),
+            Draw::new(slope, origin, Layer::Cloud),
+        ];
+        let actual = center(&mut r, &f)?;
+        f.draws[1] = Draw::new(
+            clipped,
+            Vec3::new(1. + origin.x * 0.75, 0., -3.),
+            Layer::Cloud,
+        );
+        let expected = center(&mut r, &f)?;
+        assert_eq!(actual, expected, "crossing at {offset}");
+        crossings.push(actual);
+    }
+    assert!(crossings.windows(2).all(|pair| pair[0] != pair[1]));
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn sky_disabling_clouds_reclaims_wet_images_without_resizing() -> Result<()> {
+    for force_legacy in [false, true] {
+        let mut r = Renderer::new(Vulkan::new(
+            None,
+            VulkanOptions {
+                force_legacy,
+                ..options()
+            },
+        )?);
+        let mut f = Frame {
+            capture: true,
+            ..Default::default()
+        };
+        f.settings.shadows = false;
+        f.settings.msaa_samples = 1;
+        f.settings.water = true;
+        f.settings.clouds = false;
+        let id = r.upload_mesh(&quad())?;
+        f.draws.push(Draw::new(id, Vec3::NEG_Z * 6., Layer::Water));
+        f.draws.push(Draw::new(id, Vec3::NEG_Z * 4., Layer::Cloud));
+        let base = r.render(&f)?;
+        f.settings.clouds = true;
+        // Submit without readback so disabling must handle in-flight attachments.
+        f.capture = false;
+        let wet = r.render(&f)?;
+        assert_eq!(wet.stats.texture_count, base.stats.texture_count + 3);
+        assert!(wet.stats.texture_bytes > base.stats.texture_bytes);
+        f.settings.clouds = false;
+        f.capture = true;
+        let disabled = r.render(&f)?;
+        assert_eq!(r.backend().effective_samples(), Some(1));
+        assert_eq!(disabled.stats.texture_bytes, base.stats.texture_bytes);
+        assert_eq!(disabled.stats.texture_count, base.stats.texture_count);
+        let water = base.capture.unwrap();
+        assert_eq!(changed_pixels(&water, &disabled.capture.unwrap()), 0);
+        f.settings.clouds = true;
+        assert_ne!(changed_pixels(&water, &capture(&mut r, &f)?), 0);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn sky_dry_clouds_allocate_only_one_accumulator() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.msaa_samples = 4;
+    f.settings.water = true;
+    f.settings.clouds = true;
+    let id = r.upload_mesh(&quad())?;
+    let base = r.render(&f)?.stats.texture_count;
+    f.draws.push(Draw::new(id, Vec3::NEG_Z * 5., Layer::Cloud));
+    let dry = r.render(&f)?;
+    assert_eq!(dry.stats.texture_count, base + 1);
+    f.draws.push(Draw::new(id, Vec3::NEG_Z * 4., Layer::Water));
+    r.render(&f)?;
+    f.draws.pop();
+    let restored = r.render(&f)?;
+    assert_eq!(
+        changed_pixels(&dry.capture.unwrap(), &restored.capture.unwrap()),
+        0
+    );
+    assert_eq!(r.backend().validation_errors(), 0);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn sky_cloud_budget_keeps_water_and_recovers_on_resize() -> Result<()> {
+    // 320x180 at 1x needs over 1 MiB for a split layer. At quarter
+    // scale all three images fit, including driver padding.
+    let mut r = Renderer::new(Vulkan::new(
+        None,
+        VulkanOptions {
+            cloud_budget: 900 * 1024,
+            ..options()
+        },
+    )?);
+    let mut f = Frame {
+        capture: true,
+        ..Default::default()
+    };
+    f.settings.shadows = false;
+    f.settings.reflections = false;
+    f.settings.water = true;
+    f.settings.clouds = true;
+    f.settings.msaa_samples = 1;
+    let id = r.upload_mesh(&quad())?;
+    f.draws.push(Draw::new(id, Vec3::NEG_Z * 6., Layer::Water));
+    let baseline = r.render(&f)?;
+    f.draws.push(Draw::new(id, Vec3::NEG_Z * 4., Layer::Cloud));
+    let failed = r.render(&f)?;
+    assert_eq!(failed.stats.texture_count, baseline.stats.texture_count);
+    let water = baseline.capture.unwrap();
+    assert_eq!(changed_pixels(&water, &failed.capture.unwrap()), 0);
+    assert_eq!(changed_pixels(&water, &capture(&mut r, &f)?), 0);
+    // Even a failed first (wet) request must permit a cheaper dry allocation.
+    f.draws.remove(0);
+    let dry = capture(&mut r, &f)?;
+    let cloud = f.draws.pop().unwrap();
+    assert_ne!(changed_pixels(&dry, &capture(&mut r, &f)?), 0);
+    f.draws.push(Draw::new(id, Vec3::NEG_Z * 6., Layer::Water));
+    f.draws.push(cloud);
+    f.settings.resolution_scale = 0.25;
+    let recovered = capture(&mut r, &f)?;
+    f.draws.pop();
+    assert_ne!(changed_pixels(&recovered, &capture(&mut r, &f)?), 0);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn sky_water_split_budget_keeps_existing_dry_clouds() -> Result<()> {
+    let mut r = Renderer::new(Vulkan::new(
+        None,
+        VulkanOptions {
+            cloud_budget: 900 * 1024,
+            ..options()
+        },
+    )?);
+    let mut f = Frame {
+        capture: true,
+        ..Default::default()
+    };
+    f.settings.shadows = false;
+    f.settings.reflections = false;
+    f.settings.water = true;
+    f.settings.clouds = true;
+    f.settings.msaa_samples = 1;
+    let id = r.upload_mesh(&quad())?;
+    let water = Draw::new(id, Vec3::NEG_Z * 6., Layer::Water);
+    let empty = capture(&mut r, &f)?;
+    f.draws.push(water);
+    let wet = capture(&mut r, &f)?;
+    assert_ne!(changed_pixels(&empty, &wet), 0);
+    f.draws[0] = Draw::new(id, Vec3::NEG_Z * 4., Layer::Cloud);
+    let dry = capture(&mut r, &f)?;
+    assert_ne!(changed_pixels(&empty, &dry), 0);
+    f.draws.push(water);
+    assert_eq!(changed_pixels(&wet, &capture(&mut r, &f)?), 0);
+    f.draws.pop();
+    assert_eq!(changed_pixels(&dry, &capture(&mut r, &f)?), 0);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn sky_faded_water_reunites_differently_lit_cloud_layers() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.clouds = true;
+    f.settings.water = true;
+    f.settings.fog = true;
+    f.settings.reflections = false;
+    f.sky.fog_end = 6.;
+    f.sky.fog_color = Vec3::splat(0.3);
+    let id = r.upload_mesh(&quad())?;
+    let mut thin = quad();
+    for v in &mut thin {
+        v.blocklight = 0xffff_ff64;
+    }
+    let mut front = Draw::new(r.upload_mesh(&thin)?, Vec3::NEG_Z * 3., Layer::Cloud);
+    front.tint = Vec3::new(107. / 255., 1. / 200., 0.1);
+    let mut rear = Draw::new(id, Vec3::NEG_Z * 9., Layer::Cloud);
+    rear.tint.z = 3.;
+    for samples in [1, 4] {
+        f.settings.msaa_samples = samples;
+        f.draws = vec![front, rear];
+        let dry = center(&mut r, &f)?;
+        let mut colors = Vec::new();
+        for distance in [3.25, 4.75, 5.95, 7.] {
+            f.draws
+                .push(Draw::new(id, Vec3::NEG_Z * distance, Layer::Water));
+            colors.push(center(&mut r, &f)?);
+            f.draws.pop();
+        }
+        assert!(
+            colors[0][0] < colors[1][0] && colors[1][0] < dry[0],
+            "{colors:?}"
+        );
+        assert!(colors[2][0].abs_diff(dry[0]) <= 1);
+        assert_eq!(colors[3], dry);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn sky_surface_fade_reveals_clouds_behind_terrain_and_water() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.clouds = true;
+    f.settings.sky = true;
+    f.settings.fog = true;
+    f.settings.water = true;
+    f.settings.reflections = false;
+    f.sky.fog_end = 5.;
+    f.sky.sun_intensity = 0.;
+    f.sky.horizon_color = Vec3::splat(0.18);
+    f.sky.fog_color = f.sky.horizon_color;
+    let mesh = r.upload_mesh(&quad())?;
+    let mut cloud = Draw::new(mesh, Vec3::NEG_Z * 8., Layer::Cloud);
+    cloud.tint.z = 5.;
+    for samples in [1, 4] {
+        f.settings.msaa_samples = samples;
+        f.draws = vec![cloud];
+        let background = center(&mut r, &f)?;
+        for layer in [Layer::Opaque, Layer::Water] {
+            let mut differences = Vec::new();
+            for distance in [2., 3.95, 6.] {
+                f.draws = vec![Draw::new(mesh, Vec3::NEG_Z * distance, layer)];
+                let clear = center(&mut r, &f)?;
+                f.draws.push(cloud);
+                let cloudy = center(&mut r, &f)?;
+                differences.push(clear[0].abs_diff(cloudy[0]));
+                if distance == 6. {
+                    assert_eq!(cloudy, background, "{layer:?} {samples}x");
+                }
+            }
+            if layer == Layer::Opaque {
+                assert_eq!(differences[0], 0);
+            }
+            assert!(
+                differences[0] < differences[1] && differences[1] < differences[2],
+                "{layer:?} {samples}x: {differences:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn sky_cloud_overlap_is_order_independent_and_splits_water_by_depth() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.clouds = true;
+    f.settings.water = true;
+    f.settings.reflections = false;
+    let mut cloud = quad();
+    for v in &mut cloud {
+        v.blocklight = 0xffff_ff64;
+    }
+    let mut near = Draw::new(r.upload_mesh(&cloud)?, Vec3::NEG_Z * 4., Layer::Cloud);
+    near.tint = Vec3::new(107. / 255., 1. / 200., 1.);
+    let mut far = near;
+    far.model = Mat4::from_translation(Vec3::NEG_Z * 6.);
+    far.tint.z = 0.15;
+    f.draws.extend([near, far]);
+    let forward = capture(&mut r, &f)?;
+    f.draws.reverse();
+    assert_eq!(changed_pixels(&forward, &capture(&mut r, &f)?), 0);
+    // A nearly invisible entrance must not replace the opaque cloud behind
+    // it with sky. Check both sides of the occupancy threshold.
+    f.draws[0].tint.x = 0.5;
+    f.draws[1].tint.x = 99.9 / 255.;
+    let rear = center(&mut r, &f)?;
+    f.draws[1].tint.x = 100.1 / 255.;
+    let entering = center(&mut r, &f)?;
+    for (a, b) in rear.into_iter().zip(entering) {
+        assert!(a.abs_diff(b) <= 1, "rear {rear:?}, entering {entering:?}");
+    }
+    f.draws[1] = near;
+    f.draws.remove(0);
+    let partial = center(&mut r, &f)?;
+    let mut water = quad();
+    for v in &mut water {
+        v.normal = 0x7fff0000;
+    }
+    f.draws.push(Draw::new(
+        r.upload_mesh(&water)?,
+        Vec3::NEG_Z * 6.,
+        Layer::Water,
+    ));
+    let through_cloud = center(&mut r, &f)?;
+    assert_ne!(through_cloud, partial);
+    f.draws[0].tint.x = 0.5;
+    let opaque = center(&mut r, &f)?;
+    f.settings.water = false;
+    assert_eq!(center(&mut r, &f)?, opaque);
+    f.settings.water = true;
+    f.draws[1].model = Mat4::from_translation(Vec3::NEG_Z * 3.);
+    let through_water = center(&mut r, &f)?;
+    assert_ne!(through_water, opaque);
+    f.settings.clouds = false;
+    assert_ne!(through_water, center(&mut r, &f)?);
+    f.settings.clouds = true;
+    f.draws[1].model = Mat4::from_translation(Vec3::NEG_Z * 5.);
+    f.draws.push(far);
+    for samples in [1, 4] {
+        f.settings.msaa_samples = samples;
+        f.draws[0] = near;
+        for layer in [Layer::Opaque, Layer::Entity] {
+            f.draws[1].layer = layer;
+            let both = center(&mut r, &f)?;
+            f.draws.pop();
+            assert_eq!(both, center(&mut r, &f)?, "hidden cloud behind {layer:?}");
+            f.draws[0].tint.x = 0.;
+            assert_ne!(both, center(&mut r, &f)?, "lost foreground cloud");
+            f.draws[0] = near;
+            f.draws.push(far);
+        }
+        f.draws[1].layer = Layer::Water;
+        f.draws[0].tint.x = 100. / 255.;
+        let start = center(&mut r, &f)?;
+        f.draws.pop();
+        assert_ne!(start, center(&mut r, &f)?, "lost rear cloud through water");
+        f.draws.push(far);
+        let mut previous = start;
+        for step in 1..=56 {
+            f.draws[0].tint.x = (100. + step as f32 * 0.25) / 255.;
+            let current = center(&mut r, &f)?;
+            for (a, b) in previous.into_iter().zip(current) {
+                assert!(
+                    a.abs_diff(b) <= 12,
+                    "water discontinuity at {step}: {previous:?} -> {current:?}"
+                );
+            }
+            previous = current;
+        }
+        assert_ne!(start, previous);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn sky_cloud_flight_keeps_the_far_boundary_visible_until_exit() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.clouds = true;
+    let clear = center(&mut r, &f)?;
+    let mut face = quad();
+    for v in &mut face {
+        v.blocklight = 0xffff_ff64;
+    }
+    let mut entry = Draw::new(r.upload_mesh(&face)?, Vec3::NEG_Z * 4., Layer::Cloud);
+    entry.tint = Vec3::new(0.6, 1. / 200., 1.);
+    for v in &mut face {
+        v.normal = 0x7fff_7fff;
+    }
+    let mut exit = Draw::new(r.upload_mesh(&face)?, Vec3::NEG_Z * 20., Layer::Cloud);
+    exit.tint = entry.tint;
+    f.draws.extend([entry, exit]);
+    let mut fly = |distance| {
+        f.camera.position = Vec3::NEG_Z * distance;
+        center(&mut r, &f)
+    };
+    let outside = fly(3.95)?;
+    let inside = fly(4.05)?;
+    assert_ne!(inside, clear);
+    assert_eq!(outside, inside);
+    assert_eq!(inside, fly(12.)?);
+    assert_eq!(fly(19.95)?, clear);
+    assert_eq!(fly(20.05)?, clear);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn sky_cloud_coverage_fades_on_a_cached_mesh_and_hides_the_field_edge() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.sky = true;
+    f.settings.clouds = true;
+    let sky = capture(&mut r, &f)?;
+    let mut cloud = quad();
+    for vertex in &mut cloud {
+        // Cell threshold 100/255, no neighbor.
+        vertex.blocklight = 0xffff_ff64;
+    }
+    let mut draw = Draw::new(r.upload_mesh(&cloud)?, Vec3::NEG_Z * 4., Layer::Cloud);
+    draw.tint = Vec3::new(0.38, 1. / 200., 1.);
+    f.draws.push(draw);
+    assert_eq!(changed_pixels(&sky, &capture(&mut r, &f)?), 0);
+    f.draws[0].tint.x = 107. / 255.;
+    let partial = capture(&mut r, &f)?;
+    f.draws[0].tint.x = 0.5;
+    let full = capture(&mut r, &f)?;
+    let red = |image: &Capture| pixel(image, 160, 90)[0];
+    let contrast = red(&sky).abs_diff(red(&full));
+    assert!(red(&sky).abs_diff(red(&partial)) < contrast);
+    assert!(red(&full).abs_diff(red(&partial)) < contrast);
+    f.draws[0].tint.y = 1. / 3.;
+    assert_eq!(changed_pixels(&sky, &capture(&mut r, &f)?), 0);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
 fn sky_and_cloud_layers_follow_light_and_texture_inputs() -> Result<()> {
     let (mut r, mut f) = fixture()?;
     f.settings.sky = true;
@@ -619,6 +1700,204 @@ fn msaa_resolves_diagonal_edges_and_ui_blends_at_display_resolution() -> Result<
     }
     let [red, green, blue, _] = pixel(&output, 11, 13);
     assert!((186..=189).contains(&red) && (186..=189).contains(&green) && blue == 0);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn grazing_receiver_stays_clear_and_caster_survives_split_crossings() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.debug_channel = 1;
+    f.settings.shadows = true;
+    f.settings.shadow_resolution = 1024;
+    f.settings.shadow_pcf_samples = 4;
+    // The quad faces +Z. A low light angle makes the depth vary by three
+    // texels per step across the map, even on this perfectly flat surface.
+    let light = Vec3::new(3., 0., 1.);
+    f.sky.sun_dir = light.normalize();
+    let mesh = r.upload_mesh(&quad())?;
+    let mut receiver = Draw::new(mesh, Vec3::ZERO, Layer::Opaque);
+    receiver.model *= Mat4::from_scale(Vec3::splat(12.));
+    f.draws.push(receiver);
+    let mut caster = Draw::new(mesh, light * 2., Layer::Opaque);
+    caster.model *= Mat4::from_scale(Vec3::splat(3.));
+    let view = camera::View::new(f.camera, 16. / 9., f.settings.water_level)?;
+    let maps = camera::cascades(&view, f.camera, &f.settings, f.sky.sun_dir);
+    for indirect in [false, true] {
+        f.settings.shadow_indirect = indirect;
+        f.settings.indirect = indirect;
+        f.settings.gpu_culling = indirect;
+        for i in 0..3 {
+            let end = maps.splits[i];
+            let width = end - maps.overlap[i + 1];
+            for offset in [-0.75, -0.25, 0., 0.25] {
+                f.camera.position.z = end + offset * width;
+                let clear = center(&mut r, &f)?[0];
+                f.draws.push(caster);
+                let shadow = center(&mut r, &f)?[0];
+                f.draws.pop();
+                assert!(
+                    clear < 10 && shadow > 190,
+                    "split={i} offset={offset} indirect={indirect} clear={clear} shadow={shadow}"
+                );
+            }
+        }
+    }
+    f.draws.push(caster);
+    f.settings.shadows = false;
+    assert_eq!(center(&mut r, &f)?, [0; 3]);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn split_blends_only_when_both_filter_footprints_fit() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.debug_channel = 1;
+    f.settings.shadows = true;
+    f.settings.indirect = false;
+    f.settings.shadow_indirect = false;
+    f.settings.shadow_pcf_samples = 4;
+    let mesh = r.upload_mesh(&quad())?;
+    for depth in [4., 2.] {
+        f.draws
+            .push(Draw::new(mesh, Vec3::NEG_Z * depth, Layer::Opaque));
+    }
+    // Feed the backend a shadowed layer and a clear layer. This isolates
+    // interpolation from caster culling and the normal frustum fit.
+    let view = camera::View::new(f.camera, 16. / 9., f.settings.water_level)?;
+    let mut maps = camera::cascades(&view, f.camera, &f.settings, Vec3::Z);
+    maps.splits[0] = 5.;
+    maps.overlap[1] = 3.;
+    let passes: Vec<_> = graph::schedule(&f, &[0]).collect();
+    let mut cmd = Commands {
+        frame: &f,
+        passes: &passes,
+        scene: Globals {
+            view_proj: view.view_proj.to_cols_array_2d(),
+            water_projection: [0.03, 10000., 1., 0.],
+            sun_dir: [0., 0., 1., 0.],
+            shadow_params: [4., 0., 1., 1.],
+            pbr_params: [0., 1., 1., 0.],
+            viewport_size: [320., 180., 1., 1.],
+            ..Default::default()
+        },
+        shadows: maps,
+        sky: SkyPush::default(),
+        reflection: view.reflection.to_cols_array_2d(),
+        projection: view.projection.to_cols_array_2d(),
+        render_extent: [320, 180],
+        visible: &[0],
+        candidates: &[],
+        casters: [&[1], &[], &[], &[]],
+        reflected: &[],
+        reflection_bounds: UvRect::FULL,
+        reset_history: true,
+    };
+    let mut sample = |cmd: &Commands<'_>| -> Result<u8> {
+        let out = r.backend_mut().submit(cmd)?;
+        Ok(pixel(&out.capture.unwrap(), 160, 90)[0])
+    };
+    let full = sample(&cmd)?;
+    cmd.scene.shadow_params[1] = 1.;
+    let blended = sample(&cmd)?;
+    // Pixel (160, 90) is half a pixel right of center at depth four.
+    // Its tap center fits, but the outer half of the linear filter does not.
+    let x = 4. / (320. * view.projection.x_axis.x);
+    let resolution = f.settings.shadow_resolution as f32;
+    let next = &mut cmd.shadows.matrices[1];
+    next[3][0] = 1. - 2. * 1.75 / resolution - next[0][0] * x;
+    let ndc = Mat4::from_cols_array_2d(next).project_point3(Vec3::new(x, 0., -4.));
+    let margin = (1. - ndc.x) * 0.5 * resolution;
+    assert!(margin > 1.5 && margin < 2., "{margin}");
+    let edge = sample(&cmd)?;
+    assert!(
+        full > 190 && (80..full.saturating_sub(10)).contains(&blended),
+        "{full} {blended}"
+    );
+    assert_eq!(edge, full);
+    assert_eq!(r.backend().validation_errors(), 0);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn grazing_diagonal_cutout_uses_the_rendered_plane() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.debug_channel = 1;
+    f.settings.shadows = true;
+    f.settings.shadow_resolution = 2048;
+    f.settings.shadow_pcf_samples = 4;
+    f.sky.sun_dir = Vec3::new(0.97, 0., 1.).normalize();
+    // Same diagonal and rounded octahedral normal as a crossed plant.
+    let mut plant = quad();
+    for v in &mut plant {
+        v.pos[0] *= 3.;
+        v.pos[2] = v.pos[0];
+        v.normal = 0xc000;
+        v.packed_meta |= 1;
+    }
+    let mut atlas = [255; 64 * 64 * 4];
+    atlas[4 * 4 + 3] = 0;
+    r.set_texture(TextureId::ATLAS, 64, 64, &atlas)?;
+    let receiver = r.upload_mesh(&plant)?;
+    let caster = r.upload_mesh(&quad())?;
+    let origin = Vec3::NEG_Z * 6.;
+    f.draws.push(Draw::new(receiver, origin, Layer::Opaque));
+    let clear = capture(&mut r, &f)?;
+    f.draws.push(Draw::new(
+        caster,
+        origin + f.sky.sun_dir * 4.,
+        Layer::Opaque,
+    ));
+    let blocked = capture(&mut r, &f)?;
+    for x in 150..170 {
+        let a = pixel(&clear, x, 94)[0];
+        let b = pixel(&blocked, x, 94)[0];
+        assert!(a < 10 && b > 190, "x={x} clear={a} blocked={b}");
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn stepped_caster_contacts_receiver_and_projects_away_from_light() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.debug_channel = 1;
+    f.settings.shadows = true;
+    f.settings.shadow_resolution = 1024;
+    f.camera.position.z = 10.;
+    f.sky.sun_dir = Vec3::new(2., 0., 1.).normalize();
+    let mesh = r.upload_mesh(&quad())?;
+    let mut floor = Draw::new(mesh, Vec3::ZERO, Layer::Opaque);
+    floor.model *= Mat4::from_scale(Vec3::splat(10.));
+    f.draws.push(floor);
+    // Look straight down at the XY floor. Each riser casts toward -X by
+    // twice its height. Add one at a time to check edits and base contact.
+    let pixels = 90. / (10. * (f.camera.fov_y * 0.5).tan());
+    for height in [1., 2., 3.] {
+        let y = 2. * (height - 2.);
+        let mut wall = Draw::new(mesh, Vec3::new(0., y, height * 0.5), Layer::Opaque);
+        wall.model *= Mat4::from_rotation_y(std::f32::consts::FRAC_PI_2)
+            * Mat4::from_scale(Vec3::new(height * 0.5, 1., 1.));
+        f.draws.push(wall);
+        for samples in [1, 4, 9, 16] {
+            f.settings.shadow_pcf_samples = samples;
+            let image = capture(&mut r, &f)?;
+            let at = |x: f32| {
+                pixel(
+                    &image,
+                    (160. + x * pixels) as u32,
+                    (90. - y * pixels) as u32,
+                )[0]
+            };
+            assert!(at(-0.3) > 180 && at(0.5) < 10, "base {height} {samples}");
+            assert!(
+                at(-2. * height + 0.5) > 180 && at(-2. * height - 0.5) < 10,
+                "tip {height} {samples}"
+            );
+        }
+    }
     Ok(())
 }
 
@@ -744,6 +2023,30 @@ fn textureless_geometry_ignores_atlas_cutouts_in_shadow_and_depth_passes() -> Re
         f.settings.projection_mode = ProjectionMode::Reference;
         assert_eq!(center(&mut r, &f)?, clear);
     }
+
+    // The same receiver must show both halves of a patterned caster.
+    // Compare against fully opaque and transparent controls so an entirely
+    // missing shadow cannot satisfy the mip on/off comparison.
+    f.settings.projection_mode = ProjectionMode::Standard;
+    let clear = capture(&mut r, &f)?;
+    f.settings.textures = false;
+    let solid_shadow = capture(&mut r, &f)?;
+    f.settings.textures = true;
+    let mut pattern = vec![255; 256 * 256 * 4];
+    for y in 0..8 {
+        for x in 16..32 {
+            pattern[(y * 256 + x) * 4 + 3] = 0;
+        }
+    }
+    r.set_texture(TextureId::ATLAS, 256, 256, &pattern)?;
+    let partial = capture(&mut r, &f)?;
+    assert!(changed_pixels(&clear, &partial) > 20);
+    assert!(changed_pixels(&solid_shadow, &partial) > 20);
+    f.settings.atlas_mipmaps = true;
+    assert_eq!(changed_pixels(&partial, &capture(&mut r, &f)?), 0);
+    f.settings.atlas_mipmaps = false;
+    f.settings.textures = false;
+    r.set_texture(TextureId::ATLAS, 16, 16, &atlas)?;
 
     // A closer, visually solid quad should contribute to occlusion. The old
     // textureless prepass discarded its depth based on the hidden atlas.
