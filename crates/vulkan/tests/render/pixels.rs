@@ -1276,7 +1276,7 @@ fn sky_dry_clouds_allocate_only_one_accumulator() -> Result<()> {
 
 #[test]
 #[ignore = "requires Vulkan and validation layers"]
-fn sky_failed_cloud_allocation_keeps_water_and_recovers_on_resize() -> Result<()> {
+fn sky_cloud_budget_keeps_water_and_recovers_on_resize() -> Result<()> {
     // 320x180 at 1x needs over 1 MiB for a split layer. At quarter
     // scale all three images fit, including driver padding.
     let mut r = Renderer::new(Vulkan::new(
@@ -1320,7 +1320,7 @@ fn sky_failed_cloud_allocation_keeps_water_and_recovers_on_resize() -> Result<()
 
 #[test]
 #[ignore = "requires Vulkan and validation layers"]
-fn sky_failed_water_split_keeps_existing_dry_clouds() -> Result<()> {
+fn sky_water_split_budget_keeps_existing_dry_clouds() -> Result<()> {
     let mut r = Renderer::new(Vulkan::new(
         None,
         VulkanOptions {
