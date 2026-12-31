@@ -42,6 +42,12 @@ impl RmlUi {
         self.scale = scale.clamp(0.5, 2.);
     }
 
+    /// Reopen the document on the next menu entry, even if its snapshot is
+    /// identical to the last one shown before gameplay resumed.
+    pub fn leave_menu(&mut self) {
+        self.page = None;
+    }
+
     /// Append geometry to the caller's existing UI stream. A changed model
     /// patches only changed document nodes, preserving native input focus,
     /// text selection and scroll state between frames.
@@ -60,6 +66,7 @@ impl RmlUi {
         self.drawing.borrow_mut().begin(extent);
         let mut frame = self.bridge.begin(window, extent, self.scale)?;
         if self.page.as_ref() != Some(page) {
+            let origin = self.page.as_ref().map_or(0, Page::home_origin);
             let document = page.document();
             if self
                 .page
@@ -79,7 +86,15 @@ impl RmlUi {
             // Resolve layout before hit testing, including on the very first
             // frame of a tab change, modal or newly opened page.
             frame.update()?;
-            if layout.focus != self.layout.focus
+            if matches!(page, Page::Home) {
+                frame.focus(crate::HOME[origin].0)?;
+            } else if let (Some(Page::Settings { tab: old, .. }), Page::Settings { tab, .. }) =
+                (&self.page, page)
+                && old != tab
+                && let Some(id) = crate::documents::TABS.get(*tab)
+            {
+                frame.focus(id)?;
+            } else if layout.focus != self.layout.focus
                 && let Some(id) = layout.focus
             {
                 frame.focus(id)?;

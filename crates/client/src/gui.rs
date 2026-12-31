@@ -10,6 +10,24 @@ use zc_assets::Assets;
 use zc_platform::{ButtonId, InputEvent, InputFrame, Keycode, PadButton, Platform};
 use zc_renderer::{Backend, Renderer, TextureId, Ui, UiVertex};
 
+/// Logical points and opaque surface roles shared by player-facing widgets.
+pub(crate) mod theme {
+    use egui::Color32 as Color;
+    pub const INK: Color = Color::from_rgb(17, 27, 34);
+    pub const PANEL: Color = Color::from_rgb(23, 34, 42);
+    pub const ROW: Color = Color::from_rgb(36, 49, 57);
+    pub const MINT: Color = Color::from_rgb(162, 233, 174);
+    pub const MUTED: Color = Color::from_rgb(175, 194, 199);
+    pub const TEXT: Color = Color::from_rgb(245, 248, 244);
+    pub const WARN: Color = Color::from_rgb(255, 174, 150);
+    pub const SELECT: Color = Color::from_rgb(45, 83, 73);
+    pub const DETAIL: f32 = 14.;
+    pub const BODY: f32 = 16.;
+    pub const ICON: f32 = 20.;
+    pub const GAP: f32 = 10.;
+    pub const TARGET: f32 = 40.;
+}
+
 pub struct Gui {
     context: egui::Context,
     textures: HashMap<EguiId, Pixels>,
@@ -75,18 +93,18 @@ fn events(
     composing: &mut bool,
     clipboard: impl Fn() -> Option<String>,
 ) -> RawInput {
-    let mac_cmd = cfg!(target_os = "macos") && frame.cmd();
-    let modifiers = Modifiers {
-        alt: frame.alt(),
-        ctrl: frame.ctrl(),
-        shift: frame.shift() || frame.pressed(ButtonId::Pad(PadButton::Up)),
-        mac_cmd,
+    let translate = |state: zc_platform::ButtonModifiers| Modifiers {
+        alt: state.alt,
+        ctrl: state.ctrl,
+        shift: state.shift,
+        mac_cmd: cfg!(target_os = "macos") && state.cmd,
         command: if cfg!(target_os = "macos") {
-            mac_cmd
+            state.cmd
         } else {
-            frame.ctrl()
+            state.ctrl
         },
     };
+    let modifiers = translate(frame.modifiers());
     let mut raw = RawInput {
         modifiers,
         focused: frame.focused,
@@ -94,6 +112,15 @@ fn events(
     };
     let position = |v: glam::Vec2| pos2(v.x / scale, v.y / scale);
     for event in &frame.events {
+        let modifiers = match event {
+            InputEvent::Button {
+                button, modifiers, ..
+            } => Modifiers {
+                shift: modifiers.shift || *button == ButtonId::Pad(PadButton::Up),
+                ..translate(*modifiers)
+            },
+            _ => modifiers,
+        };
         let e = match event {
             InputEvent::Focus(focused) => Event::WindowFocused(*focused),
             InputEvent::Pointer(p) => Event::PointerMoved(position(*p)),
@@ -219,16 +246,18 @@ impl Gui {
             .insert(0, "Inter".into());
         context.set_fonts(fonts);
         context.style_mut(|style| {
-            style.spacing.item_spacing = vec2(10., 10.);
+            use theme::*;
+            style.spacing.item_spacing = egui::Vec2::splat(GAP);
             style.spacing.button_padding = vec2(16., 10.);
             style.spacing.interact_size.y = 34.;
             style.visuals = egui::Visuals::dark();
-            style.visuals.extreme_bg_color = Color32::from_rgb(15, 23, 30);
-            style.visuals.selection.bg_fill = Color32::from_rgb(45, 109, 88);
-            style.visuals.selection.stroke.color = Color32::from_rgb(157, 237, 191);
-            style.visuals.widgets.active.bg_stroke.color = style.visuals.selection.stroke.color;
-            style.visuals.widgets.hovered.bg_stroke.color = style.visuals.selection.stroke.color;
-            style.visuals.override_text_color = Some(Color32::from_rgb(239, 244, 243));
+            style.visuals.extreme_bg_color = INK;
+            style.visuals.error_fg_color = WARN;
+            style.visuals.selection.bg_fill = SELECT;
+            style.visuals.selection.stroke = egui::Stroke::new(2_f32, MINT);
+            style.visuals.widgets.active.bg_stroke = egui::Stroke::new(2_f32, TEXT);
+            style.visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1_f32, MINT);
+            style.visuals.override_text_color = Some(TEXT);
             style.animation_time = 0.1;
         });
         Ok(Self {
@@ -336,6 +365,33 @@ impl Gui {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn home_tab_uses_shift_at_keydown() {
+        use crate::menu::{self, Action, Page};
+        for (reverse, expected) in [(true, Action::Exit), (false, Action::Settings)] {
+            let ctx = egui::Context::default();
+            let draw = |frame: &InputFrame| {
+                let mut actions = vec![];
+                let input = events(frame, 1., &mut false, || None);
+                let _ = ctx.run(input, |ctx| menu::draw(ctx, &Page::Home, &mut actions));
+                actions
+            };
+            let mut frame = InputFrame::default();
+            draw(&frame);
+            let shift = ButtonId::Key(0x4000_00e1);
+            if reverse {
+                frame.button(shift, true);
+            }
+            frame.button(ButtonId::Key(9), true);
+            frame.button(ButtonId::Key(9), false);
+            frame.button(shift, !reverse);
+            draw(&frame);
+            frame.begin();
+            frame.button(ButtonId::Key(13), true);
+            assert_eq!(draw(&frame), [expected]);
+        }
+    }
+
     #[test]
     fn patch_updates_only_the_requested_rectangle() -> Result<()> {
         let mut px = Pixels::default();

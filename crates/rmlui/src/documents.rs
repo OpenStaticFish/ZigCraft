@@ -4,7 +4,7 @@
 use crate::{Action, Modal, Page, Row, Setting, WorldRow};
 use std::fmt::Write;
 
-const TABS: [&str; 6] = [
+pub(super) const TABS: [&str; 6] = [
     "tab-display",
     "tab-camera",
     "tab-world",
@@ -75,10 +75,14 @@ fn settings(rows: &[Setting]) -> String {
             escaped(&item.title), escaped(&item.detail)).unwrap();
         let value = escaped(&item.value);
         if item.toggle {
-            write!(html, r#"<button id="next-{i}">{value}</button>"#).unwrap();
+            write!(
+                html,
+                r#"<button class="retain-focus" id="next-{i}">{value}</button>"#
+            )
+            .unwrap();
         } else {
             write!(html,
-                r#"<button id="prev-{i}">-</button><span class="setting-value">{value}</span><button id="next-{i}">+</button>"#).unwrap();
+                r#"<button class="retain-focus" id="prev-{i}">-</button><span class="setting-value">{value}</span><button class="retain-focus" id="next-{i}">+</button>"#).unwrap();
         }
         html.push_str("</div></div>");
     }
@@ -107,6 +111,20 @@ fn details(selected: Option<&WorldRow>) -> String {
 }
 
 impl Layout {
+    fn name_field(&mut self, id: &'static str, name: &str) {
+        let error = crate::world_name(name).err();
+        self.updates.extend([
+            Value(id, name.to_owned()),
+            Class(id, "error", error.is_some()),
+            Inner(
+                "name-error",
+                error.map_or_else(String::new, |message| {
+                    format!("Error: {}", escaped(message))
+                }),
+            ),
+        ]);
+    }
+
     fn library(&mut self, worlds: &[WorldRow], selected: Option<usize>, modal: Option<&Modal>) {
         let mut list = String::new();
         for (i, world) in worlds.iter().enumerate() {
@@ -137,6 +155,7 @@ impl Layout {
             Inner("world-list", list),
             Inner("world-detail", details(selected)),
             Disabled("clear-worlds", worlds.is_empty()),
+            Class("library-page", "covered", modal.is_some()),
             Class("modal-layer", "visible", modal.is_some()),
         ]);
         let Some(modal) = modal else {
@@ -158,15 +177,16 @@ impl Layout {
                 "This permanently deletes all worlds in this library.",
                 "DELETE ALL",
             ),
-            Modal::Error(message) => ("World library", message.as_str(), "CLOSE"),
+            Modal::Error(message) => ("World library error", message.as_str(), "CLOSE"),
         };
         let body = match modal {
-            Modal::Rename(_) => r#"<label for="rename-input">NEW NAME</label><input id="rename-input" type="text" maxlength="32" />"#.into(),
+            Modal::Rename(_) => r#"<label for="rename-input">NEW NAME</label><input id="rename-input" type="text" maxlength="64" /><div id="name-error" class="field-error"></div>"#.into(),
             Modal::Delete => selected.map_or_else(String::new, |world| format!("<p>{}</p>", escaped(&world.name))),
             _ => String::new(),
         };
         self.updates.extend([
             Inner("modal-title", title.into()),
+            Class("modal-title", "error", matches!(modal, Modal::Error(_))),
             Inner("modal-copy", escaped(text)),
             Inner("modal-body", body),
             Inner("modal-confirm", submit.into()),
@@ -178,7 +198,7 @@ impl Layout {
             ),
         ]);
         if let Modal::Rename(name) = modal {
-            self.updates.push(Value("rename-input", name.clone()));
+            self.name_field("rename-input", name);
             self.focus = Some("rename-input");
         } else if matches!(modal, Modal::Error(_)) {
             self.focus = Some("modal-confirm");
@@ -241,11 +261,11 @@ impl Layout {
                 }
                 .into(),
             ),
-            Value("world-name", name.to_owned()),
             Value("world-seed", seed.to_owned()),
             Inner("terrain-rows", rows(terrains, Some(selected))),
             Inner("review-summary", review),
         ]);
+        self.name_field("world-name", name);
         if step == 0 {
             self.focus = Some("world-name");
         }
@@ -268,7 +288,11 @@ impl Page {
     pub(super) fn layout(&self) -> Layout {
         let mut view = Layout::default();
         match self {
-            Self::Home | Self::Paused => {}
+            Self::Home => view.updates.push(Inner(
+                "version",
+                format!("Version {}", env!("CARGO_PKG_VERSION")),
+            )),
+            Self::Paused => {}
             Self::Library {
                 worlds,
                 selected,
@@ -311,6 +335,30 @@ impl Page {
         view
     }
 
+    #[cfg(feature = "native")]
+    pub(super) fn confirm_row(&self, index: usize, pending: &[Action]) -> Action {
+        let (selected, submit) = match self {
+            Self::Library {
+                selected,
+                modal: None,
+                ..
+            } => (*selected, Action::PlayWorld),
+            Self::Create {
+                step: 1, selected, ..
+            } => (Some(*selected), Action::Continue),
+            _ => return Action::Select(index),
+        };
+        let latest = pending.iter().rev().find_map(|action| match action {
+            Action::Select(i) => Some(*i),
+            _ => None,
+        });
+        if latest.or(selected) == Some(index) {
+            submit
+        } else {
+            Action::Select(index)
+        }
+    }
+
     pub(super) fn click(&self, id: &str) -> Option<Action> {
         use Action::*;
         let index = |prefix: &str, len: usize| {
@@ -320,14 +368,12 @@ impl Page {
                 .filter(|&i| i < len)
         };
         Some(match self {
-            Self::Home => match id {
-                "play" => Play,
-                "resource-packs" => ResourcePacks,
-                "environment" => Environment,
-                "settings" => Settings,
-                "exit" => Exit,
-                _ => return None,
-            },
+            Self::Home => {
+                return crate::HOME
+                    .into_iter()
+                    .find(|item| item.0 == id)
+                    .map(|item| item.2);
+            }
             Self::Paused => match id {
                 "resume" => Resume,
                 "quit-to-title" => QuitToTitle,
