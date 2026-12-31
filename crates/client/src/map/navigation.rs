@@ -41,6 +41,16 @@ impl Viewport {
 }
 
 impl Map {
+    pub(crate) fn seed_navigation(&mut self, inputs: &InputFrame, bindings: &Bindings) {
+        self.navigation_down.clear();
+        self.navigation_down.extend(
+            AXES.into_iter()
+                .flatten()
+                .flat_map(|action| bindings.buttons(action))
+                .filter(|key| inputs.held(*key) && !self.suppressed.contains(key)),
+        );
+    }
+
     fn suppress_navigation(&mut self, inputs: &InputFrame, bindings: &Bindings) {
         self.navigation_down.clear();
         self.suppressed.clear();
@@ -72,10 +82,13 @@ impl Map {
         if lines == 0. || !viewport.contains(pointer) {
             return false;
         }
-        let zoom = (self.zoom * (-lines * 0.28).exp()).clamp(0.05, MAX_ZOOM);
+        let zoom = (self.zoom * (-lines * 0.28).exp()).clamp(min_zoom(self.center), MAX_ZOOM);
         let offset = (pointer - viewport.center).as_dvec2()
             * (f64::from(MAP_UNITS) / f64::from(viewport.side));
-        self.center = bounded(self.center + offset * (f64::from(self.zoom) - f64::from(zoom)));
+        let anchored =
+            |scale: f32| bounded(self.center + offset * (f64::from(self.zoom) - f64::from(scale)));
+        let zoom = zoom.max(min_zoom(anchored(zoom)));
+        self.center = anchored(zoom);
         self.zoom = zoom;
         self.target_center = self.center;
         self.target_zoom = zoom;
@@ -213,13 +226,7 @@ impl Map {
             taps.fill(0.);
             self.suppress_navigation(inputs, bindings);
         }
-        self.navigation_down.clear();
-        self.navigation_down.extend(
-            AXES.into_iter()
-                .flatten()
-                .flat_map(|action| bindings.buttons(action))
-                .filter(|key| inputs.held(*key) && !self.suppressed.contains(key)),
-        );
+        self.seed_navigation(inputs, bindings);
         let held = |action| {
             bindings
                 .buttons(action)
@@ -243,6 +250,8 @@ impl Map {
             self.keyboard = Vec3::ZERO;
         }
         if direct {
+            self.zoom = self.zoom.max(min_zoom(self.center));
+            self.target_zoom = self.zoom;
             if self.last_motion_ns.is_some() {
                 if self.drag.is_none() {
                     self.last_motion_ns = None;
@@ -280,6 +289,7 @@ impl Map {
                 self.velocity = Vec2::ZERO;
             }
         }
+        self.target_zoom = self.target_zoom.max(min_zoom(self.target_center));
         self.zoom = approach(
             f64::from(self.zoom),
             f64::from(self.target_zoom),
@@ -292,6 +302,7 @@ impl Map {
             approach(self.center.x, self.target_center.x, step, tolerance),
             approach(self.center.y, self.target_center.y, step, tolerance),
         );
+        self.zoom = self.zoom.max(min_zoom(self.center));
     }
 }
 
@@ -508,6 +519,23 @@ mod tests {
                 };
                 assert_eq!(replay(true), replay(false));
             }
+        }
+    }
+
+    #[test]
+    fn extreme_zoom_keeps_distinct_procedural_samples() {
+        for x in [-1_073_741_824., 1_073_741_824.] {
+            let mut map = Map::default();
+            map.open(Vec3::new(x, 0., -x));
+            let mut f = InputFrame::default();
+            f.push(InputEvent::Pointer(Vec2::new(640., 360.)));
+            f.push(InputEvent::Scroll(Vec2::Y * 100.));
+            map.input(&f, &Bindings::default(), Vec3::ZERO, [1280, 720], 0.05);
+            let view = map.view();
+            let first = view.world_point(0., 0.);
+            let last = view.world_point(1023., 1023.);
+            assert!(first[0] < x && last[0] > x);
+            assert!(first[1] < -x && last[1] > -x);
         }
     }
 

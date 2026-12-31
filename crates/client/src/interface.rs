@@ -348,6 +348,11 @@ impl Interface {
         }
         if before != self.menu.screen || consume || captured != self.capture() {
             play.game.release_input();
+            if before != Screen::Map && self.menu.screen == Screen::Map {
+                // The opening edge is consumed, but the next poll's chord
+                // must start with the controls already held on entry.
+                self.map.seed_navigation(frame, &self.menu.bindings);
+            }
             if before == Screen::Map {
                 self.exit_map(play, renderer, &mut platform.input);
             }
@@ -645,6 +650,38 @@ mod tests {
         let mut platform = Platform::new(None, false)?;
         let toggle = ButtonId::Key(109);
         let pan = ButtonId::Key(100);
+        let shared = ButtonId::Key(113);
+        for action in [Key::MoveLeft, Key::MoveRight] {
+            ui.menu.bindings.set(action, true, Some(shared));
+        }
+        for screen in [Screen::Playing, Screen::Inventory] {
+            for empty_poll in [false, true] {
+                ui.menu.screen = screen;
+                platform.input.button(shared, true);
+                platform.input.button(toggle, true);
+                platform.input.button(toggle, false);
+                ui.input(&mut renderer, &mut platform, &mut play, &mut settings, 0.05)?;
+                assert_eq!(ui.menu.screen, Screen::Map);
+                let initial = ui.map.view();
+                platform.input.begin();
+                if empty_poll {
+                    ui.input(&mut renderer, &mut platform, &mut play, &mut settings, 0.05)?;
+                    platform.input.begin();
+                }
+                platform.input.button(pan, true);
+                platform.input.button(pan, false);
+                platform.input.button(shared, false);
+                ui.input(&mut renderer, &mut platform, &mut play, &mut settings, 0.05)?;
+                assert_eq!(ui.map.view(), initial);
+                platform.input.begin();
+                platform.input.button(toggle, true);
+                platform.input.button(toggle, false);
+                ui.input(&mut renderer, &mut platform, &mut play, &mut settings, 0.05)?;
+                platform.input.begin();
+            }
+        }
+        ui.menu.screen = Screen::Playing;
+        ui.menu.bindings = Bindings::default();
         let sample = |f: &mut InputFrame, active| {
             use zc_platform::PadButton::{LeftTrigger, RightTrigger};
             f.sample_controller(

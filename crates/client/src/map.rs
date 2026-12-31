@@ -18,6 +18,12 @@ const MAP_UNITS: f32 = 256.;
 const SCREEN_FRACTION: f32 = 0.91;
 const MAX_ZOOM: f32 = 128.;
 
+// The procedural sampler consumes f32 coordinates. Keep at least four
+// representable steps across the square, without jumps at powers of two.
+fn min_zoom(center: DVec2) -> f32 {
+    (center.abs().max_element() as f32 * f32::EPSILON * 4. / MAP_UNITS).max(0.05)
+}
+
 fn bounded(center: DVec2) -> DVec2 {
     // A view opened immediately after a teleport must already be safe to
     // sample at maximum zoom, before the first input frame arrives.
@@ -78,6 +84,7 @@ impl Default for Map {
 impl Map {
     pub fn open(&mut self, eye: Vec3) {
         self.center = bounded(Vec2::new(eye.x, eye.z).as_dvec2());
+        self.zoom = self.zoom.max(min_zoom(self.center));
         self.interrupt();
         self.suppressed.clear();
         self.suppress_pan_stick = false;
