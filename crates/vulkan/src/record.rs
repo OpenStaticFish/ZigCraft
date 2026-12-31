@@ -138,11 +138,16 @@ pub(super) fn record(
             model
         }))?
     };
+    let mut shadows = commands.shadows;
+    // One rasterizer subpixel in shadow texels. Keep at least the tested
+    // 8-bit allowance for floating-point error on finer rasterizers.
+    let bits = gpu.limits.sub_pixel_precision_bits.min(8);
+    shadows.params[0] = 1. / (1_u32 << bits) as f32;
     let uniforms = Uniforms {
         scene: slot.upload(bytemuck::bytes_of(&scene))?,
         reflection: slot.upload(bytemuck::bytes_of(&reflected))?,
         hand: slot.upload(bytemuck::bytes_of(&hand))?,
-        shadows: slot.upload(bytemuck::bytes_of(&commands.shadows))?,
+        shadows: slot.upload(bytemuck::bytes_of(&shadows))?,
         instances,
     };
     slot.record_uploads(resources.meshes)?;
