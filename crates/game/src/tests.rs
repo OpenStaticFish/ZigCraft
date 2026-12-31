@@ -611,7 +611,158 @@ fn double_jump_flight_gravity_and_landing() {
     assert!((game.player.position.y - 65.).abs() < 0.01);
     game.advance(&mut terrain, TICK, jump).unwrap();
     assert!(game.player.velocity.y > 8.);
-    assert_eq!(game.drain_events().collect::<Vec<_>>(), vec![Event::Landed]);
+    assert_eq!(
+        game.drain_events().collect::<Vec<_>>(),
+        vec![Event::Landed(BlockId::GRASS)]
+    );
+}
+
+#[test]
+fn footsteps_follow_resolved_distance_and_support_across_catch_up_ticks() -> anyhow::Result<()> {
+    let run = |sprint, batch, wall, flying| -> anyhow::Result<Vec<Event>> {
+        let mut game = session();
+        game.player.teleport(Vec3::new(0.5, 65., 0.5));
+        game.player.yaw = 0.;
+        game.player.set_flying(flying);
+        let mut level = Ground::default();
+        level.edit(BlockPos::new(2, 64, 0), BlockId::STONE)?;
+        level.edit(BlockPos::new(4, 64, 0), BlockId::WOOD)?;
+        if wall {
+            level.edit(BlockPos::new(1, 65, 0), BlockId::STONE)?;
+        }
+        for _ in 0..60 {
+            game.advance(&mut level, TICK, Input::default())?;
+        }
+        if !flying {
+            assert_eq!(
+                game.drain_events().collect::<Vec<_>>(),
+                [Event::Landed(BlockId::GRASS)]
+            );
+        }
+        for _ in 0..120 / batch {
+            game.advance(
+                &mut level,
+                TICK * f64::from(batch),
+                Input {
+                    controls: Controls {
+                        movement: Vec2::Y,
+                        sprint,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            )?;
+        }
+        Ok(game.drain_events().collect())
+    };
+    let walk = run(false, 1, false, false)?;
+    assert_eq!(
+        walk,
+        [
+            BlockId::STONE,
+            BlockId::WOOD,
+            BlockId::GRASS,
+            BlockId::GRASS
+        ]
+        .map(Event::Footstep)
+    );
+    assert_eq!(walk, run(false, 8, false, false)?);
+    assert_eq!(run(true, 8, false, false)?.len(), 6);
+    assert!(run(true, 8, true, false)?.is_empty());
+    assert!(run(true, 8, false, true)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn overhanging_a_lower_slab_keeps_the_actual_support_material() -> anyhow::Result<()> {
+    let mut level = Ground::default();
+    for z in -1..6 {
+        level.edit(BlockPos::new(0, 64, z), BlockId::STONE_SLAB)?;
+    }
+    for (x, support) in [(0.1, BlockId::GRASS), (0.5, BlockId::STONE_SLAB)] {
+        let mut game = session();
+        game.player.teleport(Vec3::new(x, 65., 0.5));
+        game.player.set_creative(false);
+        game.player.yaw = 0.;
+        for _ in 0..3 {
+            game.advance(&mut level, TICK * 8., Input::default())?;
+        }
+        let mut input = Input::default();
+        input.controls.movement.x = 1.;
+        for _ in 0..6 {
+            game.advance(&mut level, TICK * 8., input.clone())?;
+        }
+        assert_eq!(
+            game.drain_events().collect::<Vec<_>>(),
+            [Event::Landed(support), Event::Footstep(support)]
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn submerged_plants_are_continuous_water_but_dry_plants_are_not() -> anyhow::Result<()> {
+    let mut game = session();
+    game.player.teleport(Vec3::new(-0.5, 65., 0.5));
+    game.player.yaw = 0.;
+    game.player.set_creative(false);
+    let mut level = Ground::default();
+    for x in 0..5 {
+        for y in 65..68 {
+            level.edit(BlockPos::new(x, y, 0), BlockId::WATER)?;
+        }
+    }
+    level.edit(BlockPos::new(1, 65, 0), BlockId::SEAGRASS)?;
+    level.edit(BlockPos::new(3, 65, 0), BlockId::KELP)?;
+    level.edit(BlockPos::new(3, 66, 0), BlockId::KELP)?;
+    level.edit(BlockPos::new(6, 65, 0), BlockId::SEAGRASS)?;
+    let mut input = Input::default();
+    input.controls.movement.y = 1.;
+    for _ in 0..15 {
+        game.advance(&mut level, TICK * 8., input.clone())?;
+    }
+    assert_eq!(
+        game.drain_events().collect::<Vec<_>>(),
+        [
+            Event::Landed(BlockId::GRASS),
+            Event::Water { entered: true },
+            Event::Water { entered: false },
+            Event::Footstep(BlockId::GRASS)
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn crossing_water_once_each_way_and_jumping_do_not_add_steps() -> anyhow::Result<()> {
+    let mut game = session();
+    game.player.teleport(Vec3::new(-0.5, 65., 0.5));
+    game.player.yaw = 0.;
+    game.player.set_creative(false);
+    let mut level = Ground::default();
+    for x in 0..3 {
+        level.edit(BlockPos::new(x, 65, 0), BlockId::WATER)?;
+    }
+    let mut input = Input::default();
+    input.controls.movement.y = 1.;
+    for _ in 0..8 {
+        game.advance(&mut level, TICK * 7., input.clone())?;
+    }
+    assert_eq!(
+        game.drain_events().collect::<Vec<_>>(),
+        [
+            Event::Landed(BlockId::GRASS),
+            Event::Water { entered: true },
+            Event::Water { entered: false }
+        ]
+    );
+    input.controls.jump = true;
+    for _ in 0..4 {
+        game.advance(&mut level, TICK * 7., input.clone())?;
+    }
+    assert!(!game.player.grounded);
+    assert_eq!(game.drain_events().count(), 0);
+    Ok(())
 }
 
 #[test]
