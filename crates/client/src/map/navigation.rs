@@ -122,6 +122,7 @@ impl Map {
         let mut travel = Vec2::ZERO;
         let mut scrolled = false;
         let mut taps = [0.; 3];
+        let mut fresh = Vec::new();
         for (index, event) in inputs.events.iter().enumerate() {
             let time = inputs.pointer_time(index);
             match *event {
@@ -129,6 +130,7 @@ impl Map {
                     scrolled = true;
                     if self.wheel(&viewport, pointer, lines.y) {
                         taps.fill(0.);
+                        fresh.clear();
                         self.suppress_navigation(inputs, bindings);
                         direct = true;
                         travel = Vec2::ZERO;
@@ -179,6 +181,7 @@ impl Map {
                     self.interrupt();
                     self.target_center = bounded(Vec2::new(eye.x, eye.z).as_dvec2());
                     taps.fill(0.);
+                    fresh.clear();
                     self.suppress_navigation(inputs, bindings);
                     direct = false;
                     travel = Vec2::ZERO;
@@ -188,6 +191,7 @@ impl Map {
                     self.drag = Some(pointer);
                     self.last_motion_ns = time;
                     taps.fill(0.);
+                    fresh.clear();
                     direct = true;
                     travel = Vec2::ZERO;
                 } else if button == ButtonId::Mouse(1) && !down {
@@ -198,8 +202,10 @@ impl Map {
                         continue;
                     }
                     self.navigation_down.retain(|key| *key != button);
+                    fresh.retain(|key| *key != button);
                     if down {
                         self.navigation_down.push(button);
+                        fresh.push(button);
                         self.stop_motion();
                         direct = false;
                     }
@@ -213,7 +219,12 @@ impl Map {
                     for (tap, [plus, minus]) in taps.iter_mut().zip(AXES) {
                         if matches(plus) || matches(minus) {
                             let value = direction(active(plus), active(minus));
-                            if value != 0. {
+                            // A release may uncover an older hold. Only a
+                            // newly pressed control can supply a missed tap.
+                            let action = if value > 0. { plus } else { minus };
+                            if value != 0.
+                                && bindings.buttons(action).any(|key| fresh.contains(&key))
+                            {
                                 *tap = value;
                             }
                         }
@@ -403,7 +414,41 @@ mod tests {
                     61 => f64::from(4. - map.zoom),
                     _ => f64::from(map.zoom - 4.),
                 };
-                assert!(movement > 0., "key {outer}, split {split:03b}");
+                if split == 0b010 {
+                    // One neutral held poll followed by two releases.
+                    assert_eq!(movement, 0.);
+                } else {
+                    assert!(movement > 0., "key {outer}, split {split:03b}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn neutral_chord_releases_never_add_a_tap() {
+        for (first, last) in [(100, 97), (97, 100), (61, 45), (45, 61)] {
+            for split in [false, true] {
+                let mut map = Map::default();
+                let mut f = InputFrame::default();
+                let tick = |map: &mut Map, f: &mut InputFrame| {
+                    map.input(f, &Bindings::default(), Vec3::ZERO, [1280, 720], 0.05);
+                    f.begin();
+                };
+                f.button(ButtonId::Key(first), true);
+                f.button(ButtonId::Key(last), true);
+                tick(&mut map, &mut f);
+                assert_eq!((map.target_center, map.target_zoom), (DVec2::ZERO, 4.));
+                f.button(ButtonId::Key(first), false);
+                if split {
+                    tick(&mut map, &mut f);
+                    // Only this poll has a genuinely held direction.
+                    assert_ne!(map.keyboard, Vec3::ZERO);
+                }
+                let target = (map.target_center, map.target_zoom);
+                f.button(ButtonId::Key(last), false);
+                tick(&mut map, &mut f);
+                assert_eq!(map.keyboard, Vec3::ZERO);
+                assert_eq!((map.target_center, map.target_zoom), target);
             }
         }
     }

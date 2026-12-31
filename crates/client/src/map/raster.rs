@@ -31,6 +31,27 @@ fn span(view: MapView) -> f32 {
     view.scale * view.width as f32
 }
 
+fn placement(camera: &Map, square: Rect, view: MapView, pass: MapPass) -> (Rect, Rect) {
+    let center = camera.project(square, Vec2::new(view.center_x, view.center_z).as_dvec2());
+    let rect = Rect::from_center_size(
+        center,
+        square.size() * (span(view) / (camera.zoom * MAP_UNITS)),
+    );
+    // The worker samples at integer offset step / 2 within each group.
+    // Even groups are already centered. Full and odd groups need half a
+    // texel of UV bias; the clamp sampler extends the last texel to the edge.
+    let step = match pass {
+        MapPass::Full => 1,
+        MapPass::Coarse => view.coarse_step(),
+    };
+    let bias = (step % 2) as f32 * 0.5;
+    let uv = Rect::from_min_size(
+        pos2(bias / view.width as f32, bias / view.height as f32),
+        egui::Vec2::splat(1.),
+    );
+    (rect, uv)
+}
+
 /// Visible terrain is measured against the unpadded display square, never
 /// against a worker footprint enlarged to compensate for f32 rounding.
 #[derive(Clone, Copy)]
@@ -217,17 +238,13 @@ impl Rasters {
         let mut last = None;
         let uv = Rect::from_min_max(pos2(0., 0.), pos2(1., 1.));
         for (texture, raster) in [
-            (OVERVIEW, self.overview),
-            (TextureId::MAP, self.detail.map(|v| v.0)),
+            (OVERVIEW, self.overview.zip(self.overview_pass)),
+            (TextureId::MAP, self.detail),
         ] {
-            let Some(view) = raster else { continue };
+            let Some((view, pass)) = raster else { continue };
             let id = egui::TextureId::User(texture.0.into());
             last = Some(id);
-            let center = camera.project(square, Vec2::new(view.center_x, view.center_z).as_dvec2());
-            let rect = Rect::from_center_size(
-                center,
-                square.size() * (span(view) / (camera.zoom * MAP_UNITS)),
-            );
+            let (rect, uv) = placement(camera, square, view, pass);
             if rect.intersects(square) {
                 painter.image(id, rect, uv, Color32::WHITE);
                 visible = true;
@@ -292,6 +309,61 @@ mod tests {
     use super::*;
     use zc_platform::InputEvent;
     use zc_renderer::recording::Recorder;
+
+    #[test]
+    fn preview_coarse_and_detail_project_the_same_water_cell_at_4k() {
+        use zc_voxel::{BlockId, GeneratorId};
+        use zc_worldgen::{Generator, map::render};
+
+        let generator = Generator::new(GeneratorId::Flat, 42);
+        let camera = Map {
+            zoom: 8.,
+            ..Map::default()
+        };
+        let square = navigation::Viewport::new([3840, 2160]).square(1.);
+        let feature = DVec2::new(96., -96.);
+        let expected = camera.project(square, feature);
+        let detail = camera.view();
+        let wide = camera.rasters.next(detail, true);
+        // Offset the coarse request so the same cell is at a group center.
+        let coarse = MapView {
+            center_x: -4.,
+            center_z: -4.,
+            ..detail
+        };
+        for (view, pass) in [
+            (wide, MapPass::Full),
+            (coarse, MapPass::Coarse),
+            (detail, MapPass::Full),
+        ] {
+            let rgba = render(
+                &generator,
+                view,
+                pass,
+                |x, z| ((x, z) == (96, -96)).then_some((80, BlockId::WATER)),
+                || false,
+            )
+            .unwrap();
+            let (rect, uv) = placement(&camera, square, view, pass);
+            let mut sum = egui::Vec2::ZERO;
+            let mut count = 0;
+            for (i, pixel) in rgba.as_chunks::<4>().0.iter().enumerate() {
+                if pixel[2] <= pixel[0] {
+                    continue;
+                }
+                let w = view.width as usize;
+                let texel = vec2((i % w) as f32 + 0.5, (i / w) as f32 + 0.5) / w as f32;
+                sum += rect.min.to_vec2() + (texel - uv.min.to_vec2()) / uv.size() * rect.size();
+                count += 1;
+            }
+            assert!(count > 0);
+            let actual = (sum / count as f32).to_pos2();
+            assert!(
+                actual.distance(expected) < 0.01,
+                "{view:?} {pass:?}: {actual:?} vs {expected:?}"
+            );
+        }
+    }
 
     fn image(request: u64, view: MapView, pass: MapPass) -> MapImage {
         MapImage {
