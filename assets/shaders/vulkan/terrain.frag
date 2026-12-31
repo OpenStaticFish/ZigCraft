@@ -27,7 +27,7 @@ layout(set = 0, binding = 0) uniform GlobalUniforms {
     vec4 sun_dir;
     vec4 sun_color;
     vec4 fog_color; // linear horizon, horizontal streaming distance
-    vec4 reserved0; // z = standard projection (water_projection on the host)
+    vec4 water_projection; // z = standard projection, negative w = mirror clip plane
     vec4 params; // x = time, y = fog_density, z = fog_enabled, w = sun_intensity
     vec4 lighting; // x = ambient, y = use_texture, z = pbr_enabled, w = voxel-backed LPV
     vec4 render_flags; // x = atlas tap limit (0 disables mips), z = post effects
@@ -242,7 +242,7 @@ float computeShadowFactor(vec3 projCoords, vec3 face, vec3 N, vec3 L, int layer)
     // Undo that scale and solve N dot delta = 0 in light space. Use the
     // geometric face, never the material normal. Keep archived comparisons.
     float cosine = dot(face, L);
-    if (global.reserved0.z > 0.5 && abs(cosine) > 0.001) {
+    if (global.water_projection.z > 0.5 && abs(cosine) > 0.001) {
         float radius = 0.5 * worldTexelSize / uvTexelSize;
         vec2 normalXY = (mat3(shadows.light_space_matrices[layer]) * face).xy * radius;
         vec2 slope = -normalXY * (worldTexelSize / (cosine * depthSpan));
@@ -534,6 +534,11 @@ void main() {
 
     AtlasUV uv = cutoutUV(vTileID, vTexCoord);
 
+    // The mirrored eye is below the water. Don't let the bed or submerged
+    // banks occlude the reflected sky and above-water geometry.
+    float mirrorPlane = global.water_projection.w;
+    if (mirrorPlane < 0.0 && vFragPosWorld.y < mirrorPlane) discard;
+
     bool isCloud = vCloud > 0.5;
     vec3 N = normalize(vNormal);
     vec4 normalMapSample = vec4(0.5, 0.5, 1.0, 0.0);
@@ -606,7 +611,8 @@ void main() {
     if (global.params.z > 0.5) {
         float rawFog = clamp(1.0 - exp(-viewDistance * global.params.y), 0.0, 1.0);
         float fogFactor = rawFog * rawFog * 0.72 * atmosphericVisibility;
-        color = edgeFog(color, vFragPosWorld, fogFactor, skyRay, skyPixel);
+        color = mirrorPlane < 0.0 ? mix(color, global.fog_color.rgb, fogFactor)
+                                  : edgeFog(color, vFragPosWorld, fogFactor, skyRay, skyPixel);
     }
 
     float debugChannel = global.viewport_size.w;
@@ -667,5 +673,11 @@ void main() {
         }
     }
 
+    if (mirrorPlane < 0.0) {
+        // Fade opaque hits to the reflected sky in water, not this camera's
+        // background. Premultiply coverage for bilinear filtering at edges.
+        outputAlpha = global.params.z > 0.5 ? 1.0 - streamEdge(vFragPosWorld.xz, global.fog_color.w) : 1.0;
+        color *= outputAlpha;
+    }
     FragColor = vec4(color, outputAlpha);
 }

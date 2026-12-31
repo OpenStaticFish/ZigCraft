@@ -1,7 +1,7 @@
 # Water surface and motion (#1076)
 
 The [flight](water-flight.webp) shows `e867e312` on the left and the surface
-change on the right, clear above overcast. The seven-second route starts on
+change with #1078 on the right, clear above overcast. The seven-second route starts on
 the sand, crosses five chunk boundaries at 30 blocks/s, then holds over deep
 water for three seconds. The animation samples every third captured frame.
 
@@ -27,9 +27,9 @@ fade out frequencies too high to resolve. The vertical component of the
 depth gap attenuates the slopes in shallow water. This estimates shelter
 from the visible bottom, not a biome or wind simulation. The surface stays
 geometrically flat. Two skewed footprints of the pack's straight RGB water
-tile replace the per-quad pattern and grid. Low fades point samples toward
-the tile's final mip at distance. No texture source, descriptor, attachment
-or uniform buffer size changed.
+tile replace the per-quad pattern and grid. With mipmaps off, unresolved
+detail fades to an estimate from four fixed base-level points inside the
+tile. The water surface needs no new texture, descriptor or attachment.
 
 ## Reproduce
 
@@ -68,7 +68,7 @@ no validation or diagnostics and no captures. Take GPU timestamps for frames
 121–480 inclusive after warmup. Read allocation samples separately from
 `Vulkan retirement` during the validated flights.
 
-## Local results
+## Local results before reflection integration
 
 Radeon RX 5700 XT, RADV, Vulkan 1.3, release, same machine and route. Times
 are milliseconds, before → after. All 360 selected frames reported water
@@ -84,7 +84,9 @@ The highest sampled application-local allocations on the flight were
 unchanged: default 248.31 MiB clear / 290.29 MiB overcast, Low 64.88 MiB
 in either weather. Image allocations were 120.31 / 162.29 / 32.88 MiB,
 respectively. The shader replaces six four-octave noise evaluations with
-analytic slopes and caps each of the two atlas footprints at two taps.
+analytic slopes and caps each of the two filtered atlas footprints at two
+taps. This initial comparison isolates the surface work at `f7283835`;
+that revision still used a final-mip lookup for distant Low water.
 
 At the stationary end of the flight, mean absolute RGB change over two
 seconds (frames 125 and 185, x=200..759, y=290..519, 8-bit sRGB) rose from
@@ -95,3 +97,13 @@ and checks that a one-block shelf has less than half the deep-water change.
 For an inland check, use normal seed 42, feet (24,67,−30), angles (5,−18),
 time 0.39, coverage 0.1. The river bend lost the rows of repeating flecks
 while the banks and shallow steps stayed visible.
+
+## With #1078 and base-level Low sampling
+
+The images above show the rerun after merging `f817de4f`, including the new
+sky reflection and Low's switch to the sky-only path. Using the same frames
+and settings, median water / total GPU times were 0.414 / 4.241 ms on
+default and 0.300 / 0.977 ms on Low. Peak sampled local allocations matched
+the original default runs and dropped to 62.91 MiB on Low. The fixed ocean
+patch changed by 1.59 clear and 1.95 overcast on default, with the strongest
+movement visible farther out in the reflected sky.

@@ -1,13 +1,15 @@
+const float WAVE_PI = 3.14159265359;
+
 // Integer cycles per 1024 blocks and per 512 simulation seconds make both
 // wraps continuous. Reduce the camera origin, never the interpolated position:
 // derivatives must see a continuous plane even at negative chunk boundaries.
 float wavePhase(vec2 p, float seconds, vec2 cycles, float rate) {
-    return (2.0 * PI) * (dot(p, cycles) / 1024.0 - seconds * (rate / 512.0));
+    return (2.0 * WAVE_PI) * (dot(p, cycles) / 1024.0 - seconds * (rate / 512.0));
 }
 
 float waveSlope(float phase) {
     // Suppress unresolved frequencies before they alias at grazing angles.
-    return cos(phase) * (1.0 - smoothstep(0.7, PI, fwidth(phase)));
+    return cos(phase) * (1.0 - smoothstep(0.7, WAVE_PI, fwidth(phase)));
 }
 
 vec3 waterMaterial(vec2 p) {
@@ -17,12 +19,18 @@ vec3 waterMaterial(vec2 p) {
     AtlasUV b = atlasUV(vTileID, mat2(97, 251, -173, 139) * p / 1024.0);
     float taps = min(global.render_flags.x, 2.0);
     vec3 color = mix(atlasSample(uTexture, a, taps).rgb, atlasSample(uTexture, b, taps).rgb, 0.43);
-    // Low uses point samples. Fade to the tile's own mean before distant
-    // texels can strobe; single-level public uploads have no such mip.
-    int last = textureQueryLevels(uTexture) - 1;
-    if (taps == 0.0 && last > 0) {
-        float span = max(length(b.dx), length(b.dy)) * float(textureSize(uTexture, 0).x / 16);
-        color = mix(color, texelFetch(uTexture, ivec2(b.tile), last).rgb, smoothstep(0.6, 2.0, span));
+    // Without mipmaps, fade unresolved detail to a stable estimate of the
+    // pack color from four fixed base-level points within this tile.
+    if (taps == 0.0 || textureQueryLevels(uTexture) == 1) {
+        float span = max(length(b.dx), length(b.dy)) * float(textureSize(uTexture, 0).x) / 16.0;
+        const vec2 points[4] = vec2[](vec2(0.17, 0.36), vec2(0.41, 0.81),
+                                     vec2(0.62, 0.14), vec2(0.86, 0.59));
+        vec3 stable = vec3(0.0);
+        for (int i = 0; i < 4; ++i) {
+            b.local = points[i];
+            stable += atlasPoint(uTexture, b).rgb;
+        }
+        color = mix(color, stable * 0.25, smoothstep(0.6, 2.0, span));
     }
     return color;
 }

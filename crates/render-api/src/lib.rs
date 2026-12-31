@@ -206,8 +206,9 @@ pub enum ProjectionMode {
     /// Rotate surface normals into the view-space hemisphere used for SSAO.
     #[default]
     Standard,
-    /// Reproduce the old camera cofactor transform and the reflection pass's
-    /// unmirrored draw matrix, mirrored UVs and white scene-depth fallback.
+    /// Reproduce the old camera cofactor transform, unmirrored reflection
+    /// pass and white scene-depth fallback. Water uses the reflected sky
+    /// because this pass does not project geometry onto the water plane.
     /// Preserve the old world-space normal inputs for SSAO.
     /// This is solely for comparisons with archived engine captures.
     Reference,
@@ -312,7 +313,8 @@ impl Default for Settings {
             fog: true,
             clouds: true,
             water: true,
-            water_level: 64.,
+            // Sea voxels include Y=64; the mirror lies on their top faces.
+            water_level: 65.,
             reflections: true,
             reflection_scissor: true,
             textures: true,

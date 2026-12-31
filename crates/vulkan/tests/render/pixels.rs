@@ -770,7 +770,7 @@ fn fxaa_smooths_a_dark_diagonal_and_preserves_flat_interiors() -> Result<()> {
 
 #[test]
 #[ignore = "requires Vulkan and validation layers"]
-fn water_uses_true_scene_depth_and_scissored_planar_reflection() -> Result<()> {
+fn water_uses_true_scene_depth() -> Result<()> {
     let (mut r, mut f) = fixture()?;
     let mut water = quad();
     for v in &mut water {
@@ -795,8 +795,34 @@ fn water_uses_true_scene_depth_and_scissored_planar_reflection() -> Result<()> {
     assert_eq!(center(&mut r, &f)?, deep);
     f.draws[0].model = Mat4::from_translation(Vec3::NEG_Z * 5.5);
     assert_eq!(center(&mut r, &f)?, shallow);
-    f.draws[0].tint = Vec3::new(6., 0., 0.);
+    Ok(())
+}
+
+fn water_mirror() -> Result<(Renderer<Vulkan>, Frame)> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.sky = true;
+    f.settings.water_level = 0.;
+    f.camera.position.y = 1.;
+    let mut water = quad();
+    for v in &mut water {
+        v.normal = 0x7fff0000;
+        v.pos = [3. * v.pos[0], 0., 3. * v.pos[1] - 5.];
+    }
+    f.draws
+        .push(Draw::new(r.upload_mesh(&water)?, Vec3::ZERO, Layer::Water));
+    Ok((r, f))
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn water_mirror_rejects_submerged_hits_and_clears_previous_coverage() -> Result<()> {
+    let (mut r, mut f) = water_mirror()?;
+    let wall = r.upload_mesh(&quad())?;
+    let mut bank = Draw::new(wall, Vec3::new(0., 1., -10.), Layer::Opaque);
+    bank.tint = Vec3::new(6., 0., 0.);
+    f.draws.push(bank);
     f.settings.resolution_scale = 0.75;
+    f.settings.reflections = false;
     let off = capture(&mut r, &f)?;
     f.settings.reflections = true;
     let scissored = capture(&mut r, &f)?;
@@ -804,6 +830,36 @@ fn water_uses_true_scene_depth_and_scissored_planar_reflection() -> Result<()> {
     f.settings.reflection_scissor = false;
     let full = capture(&mut r, &f)?;
     assert_eq!(changed_pixels(&full, &scissored), 0);
+    // This submerged wall would occlude the sky in the mirrored view.
+    // Its real, transmitted color should match with and without the pass.
+    f.draws[1].model = Mat4::from_translation(Vec3::new(0., -1., -2.5));
+    let cleared = capture(&mut r, &f)?;
+    f.settings.reflections = false;
+    assert_eq!(changed_pixels(&cleared, &capture(&mut r, &f)?), 0);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn water_mirror_follows_sun_direction_and_clear_sky_transmission_without_a_pass() -> Result<()> {
+    let (mut r, mut f) = water_mirror()?;
+    f.settings.reflections = false;
+    f.sky.sun_dir = Vec3::new(0., 1., -5.).normalize();
+    let clear = capture(&mut r, &f)?;
+    f.sky.overcast = 1.;
+    let cloudy = capture(&mut r, &f)?;
+    f.sky.overcast = 0.;
+    f.sky.sun_dir.z *= -1.;
+    let away = capture(&mut r, &f)?;
+    // Restrict to water around the mirror direction, excluding the sky.
+    let peak = |image| {
+        (148..172)
+            .flat_map(|x| (108..130).map(move |y| pixel(image, x, y)[0]))
+            .max()
+            .unwrap()
+    };
+    assert!(peak(&clear) > peak(&away).saturating_add(15));
+    assert!(peak(&clear) > peak(&cloudy).saturating_add(15));
     Ok(())
 }
 
@@ -865,31 +921,53 @@ fn water_pack_detail_survives_greedy_uv_changes() -> Result<()> {
     for v in &mut water {
         v.normal = 0x7fff0000;
         v.packed_meta |= 17;
+        v.pos = [v.pos[0] * 400., 0., -v.pos[1] * 400.];
     }
+    f.camera.forward = Vec3::NEG_Y;
+    f.camera.up = Vec3::NEG_Z;
+    f.settings.reflections = false;
     let mut atlas = [255; 128 * 128 * 4];
-    // Change only the left half of tile 17. Fluids take straight color,
-    // even from transparent texels.
+    // A non-black checkerboard only on tile 17. Water supplies its own
+    // opacity, so the RGB must survive even with fully transparent texels.
     for y in 8..16 {
-        for x in 8..12 {
+        for x in 8..16 {
             let i = (128 * y + x) * 4;
-            atlas[i..i + 4].fill(0);
+            atlas[i..i + 4].copy_from_slice(if (x + y) % 2 == 0 {
+                &[20, 32, 170, 255]
+            } else {
+                &[180, 240, 190, 255]
+            });
         }
+    }
+    let mut transparent = atlas;
+    for texel in transparent.as_chunks_mut::<4>().0 {
+        texel[3] = 0;
     }
     let original = r.upload_mesh(&water)?;
     for v in &mut water {
         v.uv = [0, 0];
     }
     let repacked = r.upload_mesh(&water)?;
-    for filtered in [false, true] {
-        f.settings.atlas_mipmaps = filtered;
-        f.draws = vec![Draw::new(original, Vec3::NEG_Z * 3., Layer::Water)];
+    for height in [3., 260.] {
+        f.camera.position.y = height;
+        f.settings.atlas_mipmaps = false;
+        f.draws = vec![Draw::new(original, Vec3::ZERO, Layer::Water)];
         r.set_texture(TextureId::ATLAS, 128, 128, &[255; 128 * 128 * 4])?;
         let white = capture(&mut r, &f)?;
         r.set_texture(TextureId::ATLAS, 128, 128, &atlas)?;
         let pattern = capture(&mut r, &f)?;
         assert!(changed_pixels(&white, &pattern) > 500);
         f.draws[0].mesh = repacked;
+        r.set_texture(TextureId::ATLAS, 128, 128, &transparent)?;
         assert_eq!(changed_pixels(&pattern, &capture(&mut r, &f)?), 0);
+        f.settings.atlas_mipmaps = true;
+        let filtered = capture(&mut r, &f)?;
+        r.set_texture(TextureId::ATLAS, 128, 128, &atlas)?;
+        f.draws[0].mesh = original;
+        assert_eq!(changed_pixels(&filtered, &capture(&mut r, &f)?), 0);
+        if height > 200. {
+            assert!(changed_pixels(&pattern, &filtered) > 500, "minified tile");
+        }
     }
     Ok(())
 }

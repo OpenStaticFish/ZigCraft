@@ -26,7 +26,9 @@ pub struct Globals {
     pub sun_color: [f32; 4],
     /// Linear fog RGB and horizontal terrain fade end in blocks.
     pub fog_color: [f32; 4],
-    /// Camera near/far, standard planar projection enabled, reserved.
+    /// Near/far, standard projection, eye height above the current mirror.
+    /// Zero disables sampling; the reflected terrain draw negates the height
+    /// to clip geometry below the camera-relative plane.
     pub water_projection: [f32; 4],
     pub params: [f32; 4],
     pub lighting: [f32; 4],
