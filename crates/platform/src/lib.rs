@@ -87,12 +87,7 @@ impl Platform {
     }
 
     pub fn poll(&mut self) -> &InputFrame {
-        self.input.begin();
-        let scale = self.window.as_ref().map_or(Vec2::ONE, |window| {
-            let (w, h) = window.size();
-            let (px, py) = window.size_in_pixels();
-            Vec2::new(px as f32 / w.max(1) as f32, py as f32 / h.max(1) as f32)
-        });
+        self.input.begin_window_poll();
         for event in self.event_pump.poll_iter() {
             if matches!(
                 event,
@@ -101,7 +96,11 @@ impl Platform {
             {
                 self.controller = self.gamepads.as_ref().and_then(open_controller);
             }
-            self.input.translate(event, scale);
+            self.input.translate(event);
+        }
+        if let Some(window) = &self.window {
+            self.input
+                .finish_window_poll(window.size(), window.size_in_pixels());
         }
         self.input.controller(self.controller.as_ref());
         &self.input

@@ -40,6 +40,30 @@ fn await_image(world: &mut World, request: u64) -> MapImage {
 }
 
 #[test]
+fn close_map_distinguishes_live_cells_beyond_single_precision() {
+    let mut world = flat();
+    for origin in [1_073_741_824, -1_073_741_824] {
+        world.settle(ChunkPos::from_world(origin, origin)).unwrap();
+        world
+            .set_block(origin + 2, 70, origin + 2, BlockId::SNOW_BLOCK)
+            .unwrap();
+        let view = MapView {
+            center_x: origin as f32,
+            center_z: origin as f32,
+            scale: 0.1,
+            width: 128,
+            height: 128,
+        };
+        let request = world.request_map(view).unwrap();
+        let image = await_image(&mut world, request);
+        let pixel = |x: usize, z: usize| &image.rgba[(z * 128 + x) * 4..][..3];
+        // Pixel 64 is the origin; 89 and 109 sample +2.5 and +4.5 blocks.
+        assert_ne!(pixel(89, 89), pixel(109, 89));
+        assert_ne!(pixel(89, 89), pixel(89, 109));
+    }
+}
+
+#[test]
 fn editing_during_render_does_not_change_the_in_flight_map() {
     let mut world = flat();
     let revision = world.map_revision();
