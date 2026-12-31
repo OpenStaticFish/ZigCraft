@@ -624,6 +624,94 @@ fn msaa_resolves_diagonal_edges_and_ui_blends_at_display_resolution() -> Result<
 
 #[test]
 #[ignore = "requires Vulkan and validation layers"]
+fn grazing_receiver_stays_clear_and_caster_survives_split_crossings() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.debug_channel = 1;
+    f.settings.shadows = true;
+    f.settings.shadow_resolution = 1024;
+    f.settings.shadow_pcf_samples = 4;
+    // The quad faces +Z. A low light angle makes the depth vary by three
+    // texels per step across the map, even on this perfectly flat surface.
+    let light = Vec3::new(3., 0., 1.);
+    f.sky.sun_dir = light.normalize();
+    let mesh = r.upload_mesh(&quad())?;
+    let mut receiver = Draw::new(mesh, Vec3::ZERO, Layer::Opaque);
+    receiver.model *= Mat4::from_scale(Vec3::splat(12.));
+    f.draws.push(receiver);
+    let mut caster = Draw::new(mesh, light * 2., Layer::Opaque);
+    caster.model *= Mat4::from_scale(Vec3::splat(3.));
+    let view = camera::View::new(f.camera, 16. / 9., f.settings.water_level)?;
+    let maps = camera::cascades(&view, f.camera, &f.settings, f.sky.sun_dir);
+    for indirect in [false, true] {
+        f.settings.shadow_indirect = indirect;
+        f.settings.indirect = indirect;
+        f.settings.gpu_culling = indirect;
+        for i in 0..3 {
+            let end = maps.splits[i];
+            let width = end - maps.overlap[i + 1];
+            for offset in [-0.75, -0.25, 0., 0.25] {
+                f.camera.position.z = end + offset * width;
+                let clear = center(&mut r, &f)?[0];
+                f.draws.push(caster);
+                let shadow = center(&mut r, &f)?[0];
+                f.draws.pop();
+                assert!(
+                    clear < 10 && shadow > 190,
+                    "split={i} offset={offset} indirect={indirect} clear={clear} shadow={shadow}"
+                );
+            }
+        }
+    }
+    f.draws.push(caster);
+    f.settings.shadows = false;
+    assert_eq!(center(&mut r, &f)?, [0; 3]);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
+fn stepped_caster_contacts_receiver_and_projects_away_from_light() -> Result<()> {
+    let (mut r, mut f) = fixture()?;
+    f.settings.debug_channel = 1;
+    f.settings.shadows = true;
+    f.settings.shadow_resolution = 1024;
+    f.camera.position.z = 10.;
+    f.sky.sun_dir = Vec3::new(2., 0., 1.).normalize();
+    let mesh = r.upload_mesh(&quad())?;
+    let mut floor = Draw::new(mesh, Vec3::ZERO, Layer::Opaque);
+    floor.model *= Mat4::from_scale(Vec3::splat(10.));
+    f.draws.push(floor);
+    // Look straight down at the XY floor. Each riser casts toward -X by
+    // twice its height. Add one at a time to check edits and base contact.
+    let pixels = 90. / (10. * (f.camera.fov_y * 0.5).tan());
+    for height in [1., 2., 3.] {
+        let y = 2. * (height - 2.);
+        let mut wall = Draw::new(mesh, Vec3::new(0., y, height * 0.5), Layer::Opaque);
+        wall.model *= Mat4::from_rotation_y(std::f32::consts::FRAC_PI_2)
+            * Mat4::from_scale(Vec3::new(height * 0.5, 1., 1.));
+        f.draws.push(wall);
+        for samples in [1, 4, 9, 16] {
+            f.settings.shadow_pcf_samples = samples;
+            let image = capture(&mut r, &f)?;
+            let at = |x: f32| {
+                pixel(
+                    &image,
+                    (160. + x * pixels) as u32,
+                    (90. - y * pixels) as u32,
+                )[0]
+            };
+            assert!(at(-0.3) > 180 && at(0.5) < 10, "base {height} {samples}");
+            assert!(
+                at(-2. * height + 0.5) > 180 && at(-2. * height - 0.5) < 10,
+                "tip {height} {samples}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan and validation layers"]
 fn offscreen_casters_cover_each_receiver_in_direct_and_indirect_shadow_draws() -> Result<()> {
     let (mut r, mut f) = fixture()?;
     f.settings.debug_channel = 1;

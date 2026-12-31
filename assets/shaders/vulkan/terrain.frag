@@ -25,7 +25,7 @@ layout(set = 0, binding = 0) uniform GlobalUniforms {
     vec4 sun_dir;
     vec4 sun_color;
     vec4 fog_color;
-    vec4 reserved0;
+    vec4 reserved0; // z = standard projection (water_projection on the host)
     vec4 params; // x = time, y = fog_density, z = fog_enabled, w = sun_intensity
     vec4 lighting; // x = ambient, y = use_texture, z = pbr_enabled, w = reserved
     vec4 render_flags; // z = PBR material maps enabled
@@ -188,36 +188,33 @@ float hardShadowCompareTexel(ivec2 texel, int layer, float compareDepth) {
     return compareDepth >= mapDepth ? 0.0 : 1.0;
 }
 
-float manualShadowCompareLinear(vec2 uv, int layer, float compareDepth) {
-    int resolution = shadowResolution();
-    vec2 texelPos = clamp(uv, vec2(0.0), vec2(1.0)) * float(resolution) - vec2(0.5);
-    ivec2 baseTexel = ivec2(floor(texelPos));
-    vec2 blend = fract(texelPos);
-
-    float s00 = hardShadowCompareTexel(baseTexel, layer, compareDepth);
-    float s10 = hardShadowCompareTexel(baseTexel + ivec2(1, 0), layer, compareDepth);
-    float s01 = hardShadowCompareTexel(baseTexel + ivec2(0, 1), layer, compareDepth);
-    float s11 = hardShadowCompareTexel(baseTexel + ivec2(1, 1), layer, compareDepth);
-
-    return mix(mix(s00, s10, blend.x), mix(s01, s11, blend.x), blend.y);
+// Unlike a hardware comparison tap, compare each of the four depths against
+// the receiver plane at that texel's center, then interpolate visibility.
+float planeShadowTap(vec2 receiver, vec2 offset, int layer, float depth, vec2 slope) {
+    vec2 tap = receiver + offset;
+    vec2 base = floor(tap);
+    vec2 weight = fract(tap);
+    // Gather at the center of the quad to avoid subtexel rounding selecting
+    // a different quad. Reorder to (00, 10, 01, 11).
+    vec2 uv = (base + 1.0) * shadows.shadow_params.y;
+    vec4 depths = textureGather(uShadowMapsRegular, vec3(uv, float(layer))).wzxy;
+    float z00 = depth + dot(base - receiver, slope);
+    vec4 plane = z00 + vec4(0.0, slope.x, slope.y, slope.x + slope.y);
+    vec4 blocked = vec4(greaterThan(depths, max(plane, vec4(0.0))));
+    return mix(mix(blocked.x, blocked.y, weight.x), mix(blocked.z, blocked.w, weight.x), weight.y);
 }
 
-float manualShadowPcfStable(vec2 uv, int layer, float compareDepth) {
-    return manualShadowCompareLinear(uv, layer, compareDepth);
-}
-
-float hardShadowCompare(vec2 uv, int layer, float compareDepth) {
-    ivec2 texel = shadowTexelCoord(uv);
-    return hardShadowCompareTexel(texel, layer, compareDepth);
+float shadowMargin() {
+    int tier = int(global.shadow_params.x);
+    // Include the half-texel support of each bilinear comparison.
+    return shadows.shadow_params.y * (tier <= 1 ? 0.5 : (tier <= 4 ? 2.0 : (tier <= 9 ? 2.5 : 3.0)));
 }
 
 int selectShadowCascade(vec3 fragPosWorld, float cascadeDistance) {
     int preferred = cascadeDistance < shadows.cascade_splits[0] ? 0
                   : (cascadeDistance < shadows.cascade_splits[1] ? 1
                   : (cascadeDistance < shadows.cascade_splits[2] ? 2 : 3));
-    int tier = int(global.shadow_params.x);
-    float kernelRadius = tier <= 1 ? 0.5 : (tier <= 4 ? 1.5 : (tier <= 9 ? 2.0 : 2.5));
-    float margin = shadows.shadow_params.y * kernelRadius;
+    float margin = shadowMargin();
 
     if (shadowProjInBounds(shadowProjCoords(fragPosWorld, preferred), margin)) return preferred;
 
@@ -232,19 +229,40 @@ int selectShadowCascade(vec3 fragPosWorld, float cascadeDistance) {
     return preferred;
 }
 
-float computeShadowFactor(vec3 fragPosWorld, vec3 N, vec3 L, int layer) {
-    vec3 projCoords = shadowProjCoords(fragPosWorld, layer);
-    
+float computeShadowFactor(vec3 projCoords, vec3 N, vec3 L, int layer) {
     int pcfSamples = int(global.shadow_params.x);
-    float kernelRadius = pcfSamples <= 1 ? 0.5 : (pcfSamples <= 4 ? 1.5 : (pcfSamples <= 9 ? 2.0 : 2.5));
-    if (!shadowProjInBounds(projCoords, shadows.shadow_params.y * kernelRadius)) return 0.0;
 
     float currentDepth = projCoords.z;
     float worldTexelSize = shadows.shadow_texel_sizes[layer];
     float depthSpan = max(shadows.shadow_depth_spans[layer], 0.0001);
     float uvTexelSize = max(shadows.shadow_params.y, 1.0 / 4096.0);
     
-    float NdotL = max(dot(N, L), 0.001);
+    // Standard orthographic cascades scale both light axes by 1/radius.
+    // Undo that scale and solve N dot delta = 0 in light space. Use the
+    // geometric face, never the material normal. Keep archived comparisons.
+    float cosine = dot(vNormal, L);
+    if (global.reserved0.z > 0.5 && abs(cosine) > 0.001) {
+        float radius = 0.5 * worldTexelSize / uvTexelSize;
+        vec2 normalXY = (mat3(shadows.light_space_matrices[layer]) * vNormal).xy * radius;
+        vec2 slope = -normalXY * (worldTexelSize / (cosine * depthSpan));
+        vec2 receiver = projCoords.xy / uvTexelSize - 0.5;
+        // Only account for floating-point projection and depth quantization.
+        float depth = currentDepth + 0.02 * worldTexelSize / depthSpan;
+        if (pcfSamples <= 1) {
+            ivec2 texel = shadowTexelCoord(projCoords.xy);
+            float plane = depth + dot(vec2(texel) - receiver, slope);
+            return hardShadowCompareTexel(texel, layer, max(plane, 0.0));
+        }
+        int count = pcfSamples <= 4 ? 4 : (pcfSamples <= 9 ? 9 : 16);
+        float sum = 0.0;
+        for (int i = 0; i < count; i++) {
+            vec2 offset = count == 4 ? pcfCross4[i] * 1.5 : poissonDisk16[i] * (count == 9 ? 2.0 : 2.5);
+            sum += planeShadowTap(receiver, offset, layer, depth, slope);
+        }
+        return sum / float(count);
+    }
+
+    float NdotL = clamp(dot(N, L), 0.001, 1.0);
     float sinTheta = sqrt(1.0 - NdotL * NdotL);
     float tanTheta = sinTheta / NdotL;
     
@@ -256,7 +274,7 @@ float computeShadowFactor(vec3 fragPosWorld, vec3 N, vec3 L, int layer) {
     float compareDepth = min(currentDepth + bias, 1.0);
 
     if (pcfSamples <= 1) {
-        return hardShadowCompare(projCoords.xy, layer, compareDepth);
+        return hardShadowCompareTexel(shadowTexelCoord(projCoords.xy), layer, compareDepth);
     }
 
     if (pcfSamples <= 4) {
@@ -280,16 +298,20 @@ float computeShadowFactor(vec3 fragPosWorld, vec3 N, vec3 L, int layer) {
 float computeShadowCascades(vec3 fragPosWorld, vec3 N, vec3 L, float cascadeDistance, int layer) {
     if (global.shadow_params.z <= 0.0) return 0.0;
 
-    float shadow = computeShadowFactor(fragPosWorld, N, L, layer);
+    vec3 coords = shadowProjCoords(fragPosWorld, layer);
+    if (!shadowProjInBounds(coords, shadowMargin())) return 0.0;
+    float shadow = computeShadowFactor(coords, N, L, layer);
     
     // Cascade blending transition (only when enabled).
     // shadow_params.y is packed as 1.0 (on) or 0.0 (off) from ShadowConfig.cascade_blend.
     if (global.shadow_params.y > 0.0 && layer < 3) {
         float nextSplit = shadows.cascade_splits[layer];
         float blendThreshold = shadows.overlap_starts[layer + 1];
-        if (cascadeDistance > blendThreshold) {
+        if (cascadeDistance > blendThreshold && cascadeDistance < nextSplit) {
+            vec3 nextCoords = shadowProjCoords(fragPosWorld, layer + 1);
+            if (!shadowProjInBounds(nextCoords, shadowMargin())) return shadow;
             float blend = (cascadeDistance - blendThreshold) / (nextSplit - blendThreshold);
-            float nextShadow = computeShadowFactor(fragPosWorld, N, L, layer + 1);
+            float nextShadow = computeShadowFactor(nextCoords, N, L, layer + 1);
             shadow = mix(shadow, nextShadow, clamp(blend, 0.0, 1.0));
         }
     }
@@ -582,7 +604,7 @@ void main() {
                   : vec3(0.8, 0.3, 1.0);
         } else if (debugChannel < DEBUG_CASTER_COVERAGE + 0.5) {
             vec3 projCoords = shadowProjCoords(vFragPosWorld, layer);
-            bool inBounds = projCoords.x >= 0.0 && projCoords.x <= 1.0 && projCoords.y >= 0.0 && projCoords.y <= 1.0 && projCoords.z >= 0.0 && projCoords.z <= 1.0;
+            bool inBounds = shadowProjInBounds(projCoords, shadowMargin());
             float mapDepth = inBounds ? fetchShadowDepthNearest(projCoords.xy, layer) : 0.0;
             float fragDepth = projCoords.z;
             float hasCaster = (mapDepth > 0.001) ? 1.0 : 0.0;

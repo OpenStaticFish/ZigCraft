@@ -55,3 +55,24 @@ cargo xtask capture --release --matrix lighting --validation \
 Keep a separate reference for normal gameplay with the corrected renderer.
 The [original performance sample](benchmarks/lighting-phase0-high.json)
 retains the draw and memory breaches observed at that time.
+
+## Grazing-light regression (#1043)
+
+The [comparison](shaders/shadow-comparison.jpg) shows `7b8e499a` on the left
+and receiver-plane comparisons on the right. Rows are default Overworld spawn
+(`--auto-world normal --seed 12345 --settle --no-hud`, default clock and weather),
+low-sun beauty, low-sun shadow factor and foliage shadow factor. All use
+1920×1080, frame 60, RX 5700 XT (RADV NAVI10). The low-sun fixture looks from
+feet (0, 68, 18), yaw 90°, pitch −8°, phase 0.3. Its **single** depth sample
+and disabled blending isolate stripes from cascade blending. The open ground
+beyond the long shadow should be black in channel 1.
+
+The [split sequence](shaders/shadow-splits.png) uses the Vulkan test
+`grazing_receiver_stays_clear_and_caster_survives_split_crossings`. Each pair
+of rows is before/after for one successive split. Read left to right in
+pairs (clear, caster added), at −0.75, −0.25, 0 and +0.25 overlap widths
+from the split. These are center crops of 320×180 indirect draws with four
+filtered samples, blending on and fixed light (3, 0, 1) normalized. The clear
+receiver must stay black as the camera backs away along +Z. The test also
+runs direct draws and checks shadows off. Run `cargo xtask graphics integration`
+to include the stepped contact, cutout, offscreen caster and save/reload checks.
