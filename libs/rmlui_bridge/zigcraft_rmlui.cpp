@@ -367,7 +367,20 @@ bool zigcraft_rmlui_document_set_inner_rml(ZigCraftRmlUiDocument *document, cons
     if (!document || !element_id || !rml) return false;
     Rml::Element *element = as_document(document)->GetElementById(element_id);
     if (!element) return false;
+    // Refreshing a list recreates its buttons. Preserve the focused button
+    // by stable ID, without keeping a pointer into the replaced subtree.
+    auto *focused = as_document(document)->GetContext()->GetFocusElement();
+    Rml::String focus_id;
+    if (focused && focused->GetTagName() == "button" && !focused->GetId().empty() &&
+        element->GetElementById(focused->GetId()) == focused)
+        focus_id = focused->GetId();
     element->SetInnerRML(rml);
+    if (!focus_id.empty()) {
+        auto *replacement = element->GetElementById(focus_id);
+        if (replacement && replacement->GetTagName() == "button" && !replacement->IsClassSet("disabled") &&
+            !replacement->IsPseudoClassSet("disabled"))
+            replacement->Focus();
+    }
     return true;
 }
 

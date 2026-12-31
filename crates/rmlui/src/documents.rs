@@ -137,6 +137,7 @@ impl Layout {
             Inner("world-list", list),
             Inner("world-detail", details(selected)),
             Disabled("clear-worlds", worlds.is_empty()),
+            Class("library-page", "covered", modal.is_some()),
             Class("modal-layer", "visible", modal.is_some()),
         ]);
         let Some(modal) = modal else {

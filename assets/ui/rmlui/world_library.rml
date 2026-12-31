@@ -4,7 +4,7 @@
     <link type="text/rcss" href="menu.rcss" />
   </head>
   <body>
-    <div class="page">
+    <div id="library-page" class="page">
       <div class="shell wide">
         <div class="header">
           <div class="kicker">PLAY</div>

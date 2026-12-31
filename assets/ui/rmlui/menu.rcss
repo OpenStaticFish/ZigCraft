@@ -185,6 +185,7 @@ button:disabled, button.disabled, input:disabled, select:disabled {
 .status { color: #83D9EF; font-size: 12dp; }
 .modal-layer { position: absolute; display: none; left: 0; top: 0; width: 100%; height: 100%; background-color: #000000D1; }
 .modal-layer.visible { display: flex; align-items: center; justify-content: center; }
+.covered button { tab-index: none; }
 .detail h2, .summary-item span, .row strong, #modal-copy, .modal p { word-break: break-all; }
 .modal { display: block; width: 460dp; max-width: 86%; box-sizing: border-box; padding: 24dp; background-color: #10202F; border: 1dp #BDE5F080; border-top: 1dp #ECFBFFB8; border-radius: 9dp; }
 #modal-title { display: block; font-size: 21dp; font-weight: 600; margin-bottom: 10dp; }

@@ -36,7 +36,7 @@ fn create(step: usize, name: &str) -> Page {
 }
 
 #[test]
-fn cancelled_play_click_replaces_keyboard_focus_on_quit() {
+fn cancelled_settings_click_replaces_keyboard_focus_on_quit() {
     let _lock = GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
     let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
     let mut renderer = Renderer::new(Recorder {
@@ -47,7 +47,7 @@ fn cancelled_play_click_replaces_keyboard_focus_on_quit() {
     let mut input = InputFrame::default();
     input.button(ButtonId::Key(0x4000_0052), true);
     input.button(ButtonId::Key(0x4000_0052), false);
-    input.pointer = [210., 286.].into();
+    input.pointer = [210., 351.].into();
     input.button(ButtonId::Mouse(1), true);
     input.pointer = [800., 286.].into();
     input.button(ButtonId::Mouse(1), false);
@@ -59,7 +59,50 @@ fn cancelled_play_click_replaces_keyboard_focus_on_quit() {
     assert!(render(&input).is_empty());
     input.begin();
     input.button(ButtonId::Key(13), true);
-    assert_eq!(render(&input), [Action::Play]);
+    assert_eq!(render(&input), [Action::Settings]);
+    runtime.shutdown(&mut renderer);
+}
+
+#[test]
+fn tab_stays_in_dialog_and_adjustment_survives_refresh() {
+    let _lock = GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let mut renderer = Renderer::new(Recorder {
+        size: [1280, 720],
+        ..Default::default()
+    });
+    let mut runtime = RmlUi::new(&assets).unwrap();
+    let mut activate = |page: &Page, tabs: usize, reverse: bool| {
+        let mut input = InputFrame::default();
+        if reverse {
+            input.button(ButtonId::Key(0x4000_00e1), true);
+        }
+        for key in std::iter::repeat_n(9, tabs).chain([13]) {
+            input.button(ButtonId::Key(key), true);
+            input.button(ButtonId::Key(key), false);
+        }
+        runtime
+            .render(page, &input, None, &mut renderer, &mut Ui::default())
+            .unwrap()
+    };
+    let dialog = Page::Library {
+        worlds: vec![world()],
+        selected: Some(0),
+        modal: Some(Modal::Delete),
+    };
+    assert_eq!(activate(&dialog, 1, true), [Action::Confirm]);
+    assert_eq!(activate(&dialog, 1, false), [Action::Cancel]);
+    let settings = |value: &str| Page::Settings {
+        tab: 0,
+        rows: vec![Setting {
+            title: "Distance".into(),
+            detail: "Chunks".into(),
+            value: value.into(),
+            toggle: false,
+        }],
+    };
+    assert_eq!(activate(&settings("8"), 8, false), [Action::Adjust(0, 1)]);
+    assert_eq!(activate(&settings("9"), 0, false), [Action::Adjust(0, 1)]);
     runtime.shutdown(&mut renderer);
 }
 
