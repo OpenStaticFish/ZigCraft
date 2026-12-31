@@ -321,9 +321,13 @@ impl Session<'_> {
             }
             let h = &mut self.host;
             let events = h.platform.poll();
-            if events.interrupted() {
+            let blocked = !events.focused || events.minimized;
+            if events.interrupted() && !blocked {
+                // Lost and regained focus in one poll. Drop old commands,
+                // but accept fresh input generated after focus returned.
                 self.play.game.release_input();
             }
+            self.play.game.set_input_interrupted(blocked);
             if events.quit {
                 if bounded
                     || h.platform.window.is_none()
