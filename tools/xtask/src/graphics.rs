@@ -474,6 +474,19 @@ pub fn run(args: Args) -> Result<()> {
                 ("empty", "hidden", true),
             ],
         )?;
+        // Frozen sky and an out-of-reach target isolate hand motion. The
+        // same material must return to its exact resting image after a miss.
+        args.recording(
+            &app,
+            root,
+            "hand",
+            "low",
+            &[
+                ("equip", "rest", false),
+                ("rest", "strike", false),
+                ("rest", "recovered", true),
+            ],
+        )?;
     }
     if matches!(args.suite, Suite::Presentation | Suite::All) {
         args.present(&app, root)?;

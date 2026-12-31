@@ -1,0 +1,15 @@
+{
+  "show_hand": true,
+  "steps": [
+    {
+      "feet": [8.5, 65, 8.5],
+      "angles": [0, 0],
+      "draw_clouds": false,
+      "input": { "commands": ["toggle_clock", { "select": 1 }] },
+      "capture": "equip.png"
+    },
+    { "ticks": 9, "capture": "rest.png" },
+    { "input": { "commands": ["break"] }, "ticks": 7, "capture": "strike.png" },
+    { "ticks": 10, "capture": "recovered.png" }
+  ]
+}

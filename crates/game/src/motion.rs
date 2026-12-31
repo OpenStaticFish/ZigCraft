@@ -3,6 +3,8 @@
 use crate::{Player, TICK};
 use glam::Vec4;
 
+pub(super) const EQUIP_START: Vec4 = Vec4::new(0.04, -0.4, 0., -0.18);
+
 pub(super) struct Action {
     pub breaking: bool,
     pub contact: bool,
@@ -77,7 +79,7 @@ impl Hand {
         self.previous = self.current;
         if equip || action.is_some() {
             if equip {
-                self.gesture = Vec4::new(0.04, -0.4, 0., -0.18);
+                self.gesture = EQUIP_START;
                 self.previous = self.gesture + self.drift;
             }
             // Retrigger from the interrupted pose, never queue visual edits.

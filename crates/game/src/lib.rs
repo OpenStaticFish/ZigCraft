@@ -91,6 +91,8 @@ pub struct Session {
     pub target: Option<RayHit>,
     pub ticks: u64,
     hand: motion::Hand,
+    presented_item: (usize, BlockId),
+    interrupted: bool,
     climate_column: Option<(i32, i32)>,
     accumulator: f64,
     pending: Input,
@@ -99,9 +101,12 @@ pub struct Session {
 
 impl Session {
     pub fn new(seed: u64, feet: Vec3, profile: WeatherProfile) -> Self {
+        let inventory = Inventory::default();
         Self {
             player: Player::new(feet),
-            inventory: Inventory::default(),
+            presented_item: (inventory.selected(), inventory.held().block),
+            inventory,
+            interrupted: false,
             actors: Actors::default(),
             environment: Environment::new(seed, profile),
             target: None,
@@ -132,6 +137,13 @@ impl Session {
 
     /// Screen displacement, depth displacement and roll in radians.
     pub fn hand_pose(&self) -> glam::Vec4 {
+        // A backpack change can be visible before the first resumed tick.
+        if self.inventory.held().is_empty() {
+            return glam::Vec4::ZERO;
+        }
+        if self.hand_item() != self.presented_item {
+            return motion::EQUIP_START;
+        }
         self.hand.sample(self.fraction())
     }
 
@@ -144,6 +156,19 @@ impl Session {
         self.pending = Input::default();
         self.hand = Default::default();
         self.actors.reset_motion();
+    }
+
+    /// An unfocused but visible window can keep simulating. Discard pending
+    /// input throughout the interruption, but snap motion only on entry.
+    pub fn set_input_interrupted(&mut self, interrupted: bool) {
+        if interrupted {
+            if self.interrupted {
+                self.pending = Input::default();
+            } else {
+                self.release_input();
+            }
+        }
+        self.interrupted = interrupted;
     }
 
     pub fn toggle_creative(&mut self) {
@@ -253,7 +278,6 @@ impl Session {
         }
         self.target = self.player.target(terrain);
         let mut action = None;
-        let initial = self.hand_item();
         for command in commands {
             match command {
                 Command::Select(idx) => self.inventory.select(idx),
@@ -274,10 +298,11 @@ impl Session {
         self.hand.step(
             &self.player,
             !grounded && self.player.grounded,
-            held != initial,
+            held != self.presented_item,
             action.filter(|(item, _)| *item == held).map(|(_, a)| a),
             self.inventory.held().is_empty(),
         );
+        self.presented_item = held;
         Ok(())
     }
 
