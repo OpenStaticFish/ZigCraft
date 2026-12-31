@@ -10,7 +10,7 @@ layout(set = 0, binding = 14) uniform sampler2D uWaterExit;
 // the near-plane columns. Internal steps have no face along a submerged ray.
 float waterPathWeight(vec3 ray, float view_z, bool horizon) {
     float weight = waterEntryWeight(ray, view_z, false);
-    if (weight == 0.0 || global.render_flags.y == 0.0) return weight;
+    if (weight == 0.0 || global.horizon_color.w == 0.0) return weight;
     float raw = texelFetch(uWaterExit, ivec2(gl_FragCoord.xy), 0).r;
     if (raw == 0.0) return weight;
     float exit_z = waterViewDepth(raw);

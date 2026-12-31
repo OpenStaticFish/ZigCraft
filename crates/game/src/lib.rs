@@ -131,6 +131,11 @@ impl Session {
         self.player.interpolated_eye(self.fraction())
     }
 
+    /// Continuous simulation time, independent of the settable day clock.
+    pub fn elapsed_seconds(&self) -> f64 {
+        self.ticks as f64 * TICK + self.accumulator
+    }
+
     fn fraction(&self) -> f32 {
         (self.accumulator / TICK) as f32
     }

@@ -390,6 +390,8 @@ pub struct Frame {
     /// Order: (-X,-Z), (+X,-Z), (-X,+Z), (+X,+Z); empty intervals are dry.
     pub camera_water: [[f32; 2]; 4],
     pub sky: Sky,
+    /// Simulation seconds modulo 512, independent of sky time and camera history.
+    pub water_seconds: f32,
     pub settings: Settings,
     pub draws: Vec<Draw>,
     pub lights: Vec<Light>,

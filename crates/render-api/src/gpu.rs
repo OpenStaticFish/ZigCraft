@@ -32,7 +32,7 @@ pub struct Globals {
     pub water_projection: [f32; 4],
     pub params: [f32; 4],
     pub lighting: [f32; 4],
-    /// Atlas filtering, current water exit depth, post effects, reserved.
+    /// Atlas tap limit, water animation seconds, post effects, volume pass.
     pub render_flags: [f32; 4],
     pub shadow_params: [f32; 4],
     pub pbr_params: [f32; 4],
@@ -44,7 +44,7 @@ pub struct Globals {
     pub sky_color: [f32; 4],
     /// XYZ: world-space correction per clip W. W: moon intensity, negative if sky is off.
     pub sky_ray_offset: [f32; 4],
-    /// Sky background at the horizon, independent of local haze.
+    /// Horizon RGB, W indicates a current water exit depth binding.
     pub horizon_color: [f32; 4],
     /// Camera-relative bounds of the four near-plane water columns.
     pub water_bottom: [f32; 4],

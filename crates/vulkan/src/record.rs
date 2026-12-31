@@ -115,7 +115,7 @@ fn reflection_globals(scene: Globals, mode: ProjectionMode, mirror: Matrix) -> G
     // Neither reflection path is immersed in the player's local water.
     // Reference keeps the original unmirrored projection.
     reflected.water_top = reflected.water_bottom;
-    reflected.render_flags[1] = 0.;
+    reflected.horizon_color[3] = 0.;
     if mode == ProjectionMode::Standard {
         reflected.view_proj = mirror;
         reflected.view_proj_prev = mirror;
@@ -130,7 +130,7 @@ fn reflection_globals(scene: Globals, mode: ProjectionMode, mirror: Matrix) -> G
 fn reflection_binds_a_dry_copy_in_both_projections() {
     let scene = Globals {
         water_top: [1.; 4],
-        render_flags: [0., 1., 0., 0.],
+        horizon_color: [0., 0., 0., 1.],
         ..Default::default()
     };
     let uniforms = Uniforms {
@@ -144,7 +144,7 @@ fn reflection_binds_a_dry_copy_in_both_projections() {
     for mode in [ProjectionMode::Standard, ProjectionMode::Reference] {
         let reflected = reflection_globals(scene, mode, mirror);
         assert_eq!(reflected.water_top, reflected.water_bottom);
-        assert_eq!(reflected.render_flags[1], 0.);
+        assert_eq!(reflected.horizon_color[3], 0.);
         assert_eq!(
             reflected.view_proj == mirror,
             mode == ProjectionMode::Standard
@@ -169,7 +169,7 @@ pub(super) fn record(
     let cmd = slot.cmd;
     let gpu = slot.gpu.clone();
     let mut scene = commands.scene;
-    scene.render_flags[1] = f32::from(commands.passes.contains(&Pass::WaterExit));
+    scene.horizon_color[3] = f32::from(commands.passes.contains(&Pass::WaterExit));
     let reflected = reflection_globals(
         scene,
         commands.frame.settings.projection_mode,
@@ -177,7 +177,7 @@ pub(super) fn record(
     );
     let mut hand = scene;
     hand.water_top = hand.water_bottom;
-    hand.render_flags[1] = 0.;
+    hand.horizon_color[3] = 0.;
     hand.view_proj = Mat4::perspective_rh(
         commands.frame.camera.fov_y,
         commands.render_extent[0] as f32 / commands.render_extent[1] as f32,
