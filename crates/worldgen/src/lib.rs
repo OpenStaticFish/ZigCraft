@@ -121,7 +121,12 @@ impl Generator {
     pub fn sample_at(&self, x: i32, z: i32) -> MapSample {
         self.continents().map_or_else(
             || self.map_sample(x as f32, z as f32, 0),
-            |a| a.surface(x, z).map(self.options.water),
+            |a| {
+                continents::Sampler::new(a)
+                    .caves(self.options.caves)
+                    .sample(x.into(), z.into(), 0.)
+                    .map(self.options.water)
+            },
         )
     }
     pub fn overworld_revision(&self) -> Option<OverworldRevision> {

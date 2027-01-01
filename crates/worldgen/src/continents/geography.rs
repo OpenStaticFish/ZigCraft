@@ -242,6 +242,13 @@ impl Region {
                 + ridge * peaks
                 + n(80, 101.) * 3. * smooth(coast / 75.)
         };
+        // Roll off the tallest ridges before the local folds are applied.
+        // A hard ceiling here turns the entire summit into a flat terrace.
+        let height = if height > 230. {
+            230. + 40. * ((height - 230.) / 40.).tanh()
+        } else {
+            height
+        };
         let temperature = (temperature - (height - 90.).max(0.) * 0.0038).max(0.);
         let rainfall =
             (0.54 + 0.45 * n(81, 2630.) + 0.2 * n(82, 812.) + 0.09 * (1. - inland)).clamp(0., 1.);

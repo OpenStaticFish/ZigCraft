@@ -8,6 +8,10 @@ pub(super) fn cover(chunk: &mut Chunk, seed: u64, (x, z): Key, i: usize, s: Surf
     let base = i + (s.height + 65) as usize * CHUNK_AREA;
     if s.water != MapWater::None {
         let depth = s.level - s.height;
+        if water && s.relief.temperature < 0.14 && depth <= 7 && patch > -0.25 {
+            chunk.blocks[base + (depth - 1) as usize * CHUNK_AREA] = B::ICE;
+            return;
+        }
         if !water || !(3..=24).contains(&depth) {
             return;
         }
@@ -29,6 +33,10 @@ pub(super) fn cover(chunk: &mut Chunk, seed: u64, (x, z): Key, i: usize, s: Surf
                     if tall { B::KELP } else { B::SEAGRASS };
             }
         }
+    } else if s.biome == Biome::Desert && patch > 0.52 && h.is_multiple_of(29) {
+        for dy in 0..=1 + (mix(h) % 2) as usize {
+            chunk.blocks[base + dy * CHUNK_AREA] = B::CACTUS;
+        }
     } else if s.top == B::GRASS && patch > 0.12 && unit(h) < 0.12 + 0.28 * patch {
         chunk.blocks[base] = match mix(h) % 16 {
             0..=2 if patch > 0.47 => B::FLOWER_YELLOW,
@@ -40,7 +48,12 @@ pub(super) fn cover(chunk: &mut Chunk, seed: u64, (x, z): Key, i: usize, s: Surf
 
 // Jitter is confined to the cell interior. Query the canopy halo even
 // when the trunk is in the next chunk; emit only this chunk's intersection.
-pub(super) fn stamp(chunk: &mut Chunk, (ox, oz): Key, sampler: &mut Sampler<'_>) {
+pub(super) fn stamp(
+    chunk: &mut Chunk,
+    (ox, oz): Key,
+    sampler: &mut Sampler<'_>,
+    site: Option<super::Site>,
+) {
     let seed = sampler.atlas.seed;
     let start = sampler.atlas.start();
     let clear = |x: i64, z: i64, r: u64| {
@@ -51,7 +64,7 @@ pub(super) fn stamp(chunk: &mut Chunk, (ox, oz): Key, sampler: &mut Sampler<'_>)
             return;
         }
         let i = (x - ox) as usize + (z - oz) as usize * 16 + (y + 64) as usize * CHUNK_AREA;
-        if !chunk.blocks[i].def().is_solid {
+        if !chunk.blocks[i].def().is_solid || (chunk.blocks[i].is_leaves() && !b.is_leaves()) {
             chunk.blocks[i] = b;
         }
     };
@@ -60,7 +73,7 @@ pub(super) fn stamp(chunk: &mut Chunk, (ox, oz): Key, sampler: &mut Sampler<'_>)
             let key = id(seed ^ 410, (i, j));
             let x = i * 6 + 1 + (key % 4) as i64;
             let z = j * 6 + 1 + (mix(key) % 4) as i64;
-            if clear(x, z, 10) {
+            if clear(x, z, 10) || site.is_some_and(|p| p.reserves((x, z), 3)) {
                 continue;
             }
             let s = sampler.sample(x, z, 0.);
@@ -77,6 +90,30 @@ pub(super) fn stamp(chunk: &mut Chunk, (ox, oz): Key, sampler: &mut Sampler<'_>)
             };
             if unit(mix(key ^ 1)) > chance {
                 continue;
+            }
+            if matches!(s.biome, Biome::Forest | Biome::BirchForest | Biome::Taiga)
+                && mix(key ^ 3).is_multiple_of(19)
+            {
+                // A fallen trunk lies flat only where every segment has support.
+                if (-2..=2).all(|dx| {
+                    let p = sampler.sample(x + dx, z, 0.);
+                    p.height == s.height && p.water == MapWater::None
+                }) {
+                    for dx in -2..=2 {
+                        put(x + dx, s.height + 1, z, log);
+                    }
+                    continue;
+                }
+            }
+            if log == B::MANGROVE_LOG {
+                for (dx, dz) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+                    let foot = sampler.sample(x + dx, z + dz, 0.);
+                    if foot.height.abs_diff(s.height) <= 2 {
+                        for y in foot.height + 1..=s.height + 2 {
+                            put(x + dx, y, z + dz, B::MANGROVE_ROOTS);
+                        }
+                    }
+                }
             }
             let conifer = log == B::SPRUCE_LOG;
             let height = 4
@@ -102,7 +139,10 @@ pub(super) fn stamp(chunk: &mut Chunk, (ox, oz): Key, sampler: &mut Sampler<'_>)
                 };
                 for v in -radius..=radius {
                     for u in -radius..=radius {
-                        if u * u + v * v <= radius * radius + 1 {
+                        let d = u * u + v * v;
+                        if d <= radius * radius + 1
+                            && (d < radius * radius || id(key ^ dy as u64, (u, v)) % 5 < 4)
+                        {
                             put(x + u, top + dy as i32, z + v, leaf);
                         }
                     }

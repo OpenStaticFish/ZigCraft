@@ -1,6 +1,6 @@
 //! Natural top, before structures and vegetation. The water elevation here is
 //! the last wet voxel, one below the corresponding surface plane.
-use super::{Atlas, Basin, Key, Region, Relief, TILE, ecology, noise, smooth, underground};
+use super::{Atlas, Basin, Key, Region, Relief, Site, TILE, ecology, noise, smooth, underground};
 use crate::{GeneratorOptions, MapSample, MapWater};
 use std::sync::Arc;
 use zc_voxel::{Biome, BlockId as B, Chunk};
@@ -22,6 +22,7 @@ pub enum Feature {
     Ridge,
     Mesa,
     Pass,
+    CaveMouth,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -56,6 +57,7 @@ pub(crate) struct Sampler<'a> {
     pub(super) atlas: &'a Atlas,
     region: Option<(Key, Arc<Region>)>,
     basin: Option<(Key, Arc<Basin>)>,
+    caves: bool,
 }
 
 impl<'a> Sampler<'a> {
@@ -64,7 +66,13 @@ impl<'a> Sampler<'a> {
             atlas,
             region: None,
             basin: None,
+            caves: true,
         }
+    }
+
+    pub(crate) fn caves(mut self, enabled: bool) -> Self {
+        self.caves = enabled;
+        self
     }
 
     pub(crate) fn sample(&mut self, x: i64, z: i64, padding: f64) -> Surface {
@@ -103,6 +111,8 @@ impl<'a> Sampler<'a> {
                 self.basin = Some((r.owner, self.atlas.basin(r.owner)));
             }
             let basin = &self.basin.as_ref().unwrap().1;
+            // The maritime lowlands regain moisture below the lee foothills.
+            wetness += basin.exposure(x, z) * 0.72 * smooth((r.height - 90.) / 32.);
             let flow = basin.flow(x, z, r.height, padding.max(64.));
             let coast = smooth(r.coast / 100.);
             let exposure =
@@ -117,6 +127,9 @@ impl<'a> Sampler<'a> {
                 + bluff * (21. + 8. * n(211, 78.));
             let terrace = h / 8.;
             h += mesa * ((terrace.floor() + smooth((terrace.fract() - 0.35) * 3.3)) * 8. - h);
+            if h > 255. {
+                h = 255. + 20. * ((h - 255.) / 20.).tanh();
+            }
             h = h.max(64.);
             feature = if bluff > 0.32 {
                 Feature::Bluff
@@ -169,7 +182,13 @@ impl<'a> Sampler<'a> {
                 }
             }
         }
-        let height = h.round().clamp(-46., 275.) as i32;
+        let mut height = h.round().clamp(-46., 275.) as i32;
+        if self.caves
+            && let Some(floor) = underground::mouth(self.atlas.seed, (x, z), feature, height)
+        {
+            height = floor;
+            feature = Feature::CaveMouth;
+        }
         wetness = (wetness + 0.095 * n(213, 178.) + 0.04 * n(214, 37.)).clamp(0., 1.);
         use Biome::*;
         let biome = match feature {
@@ -186,6 +205,7 @@ impl<'a> Sampler<'a> {
                 }
             }
             Feature::Bluff => StonyShore,
+            Feature::CaveMouth => Mountains,
             Feature::Beach if t < 0.21 => SnowyBeach,
             Feature::Beach if t > 0.69 && wetness > 0.7 => MangroveSwamp,
             Feature::Beach => Beach,
@@ -245,7 +265,11 @@ impl Atlas {
 
     pub(crate) fn generate(&self, chunk: &mut Chunk, options: GeneratorOptions) {
         let origin = (i64::from(chunk.pos.x) * 16, i64::from(chunk.pos.z) * 16);
-        let mut sampler = Sampler::new(self);
+        let mut sampler = Sampler::new(self).caves(options.caves);
+        let site = options
+            .decorations
+            .then(|| Site::plan(&mut sampler, origin))
+            .flatten();
         for i in 0..256 {
             let x = origin.0 + (i % 16) as i64;
             let z = origin.1 + (i / 16) as i64;
@@ -253,12 +277,14 @@ impl Atlas {
             chunk.biomes[i] = s.biome;
             chunk.heightmap[i] = s.height as i16;
             underground::fill(chunk, self.seed, (x, z), i, s, options);
-            if options.decorations {
+            if let Some(plan) = site.filter(|plan| plan.reserves((x, z), 0)) {
+                plan.stamp(chunk, i, (x, z));
+            } else if options.decorations {
                 ecology::cover(chunk, self.seed, (x, z), i, s, options.water);
             }
         }
         if options.decorations {
-            ecology::stamp(chunk, origin, &mut sampler);
+            ecology::stamp(chunk, origin, &mut sampler, site);
         }
     }
 }

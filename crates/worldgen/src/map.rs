@@ -173,7 +173,9 @@ pub fn render(
     let (cols, rows) = (w.div_ceil(step), h.div_ceil(step));
     let mut pixels = vec![Pixel::default(); cols * rows];
     let render_rows = |first: usize, slice: &mut [Pixel]| {
-        let mut sampler = generator.continents().map(crate::continents::Sampler::new);
+        let mut sampler = generator
+            .continents()
+            .map(|a| crate::continents::Sampler::new(a).caves(generator.options().caves));
         let mut sample = |x: f64, z: f64| {
             if let Some(sampler) = sampler.as_mut() {
                 let padding = ((scale * step as f64 - 1.) * 0.55).clamp(0., 128.);
@@ -190,6 +192,9 @@ pub fn render(
             }
             let z = start_z + (((first + row) * step + step / 2).min(h - 1) as f64) * scale;
             for (col, p) in out.iter_mut().enumerate() {
+                if col % 16 == 0 && cancelled() {
+                    return None;
+                }
                 let x = start_x + ((col * step + step / 2).min(w - 1) as f64) * scale;
                 let (height, water, rgb) = if let Some((height, b)) =
                     representative(x, z, view.scale * step as f32, &overlay)

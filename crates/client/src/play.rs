@@ -69,6 +69,10 @@ impl Play {
                 .unwrap_or((8, 8));
             world.load_square(ChunkPos::from_world(x, z), 1)?;
             game.player.teleport(find_spawn(&world, x, z));
+            if world.generator().continents().is_some() {
+                game.player.set_flying(false);
+                game.player.yaw = walk_direction(&world, game.player.position);
+            }
             world.record_position(game.player.position.to_array());
         }
         let mut play = Self { world, game };
@@ -110,6 +114,26 @@ impl Play {
         self.world.prepare_close()?;
         Ok(())
     }
+}
+
+// A walkable terrace can still have a one-block step directly in front
+// of the player. Face a clear approach without changing the saved start.
+fn walk_direction(world: &World, feet: Vec3) -> f32 {
+    let p = BlockPos::from_point(feet);
+    for (dx, dz, angle) in [(0, -1, -90_f32), (1, 0, 0.), (0, 1, 90.), (-1, 0, 180.)] {
+        if (1..=5).all(|n| {
+            let x = p.x.saturating_add(n * dx);
+            let z = p.z.saturating_add(n * dz);
+            world.block(x, p.y - 1, z).def().is_solid
+                && (0..=1).all(|dy| {
+                    let b = world.block(x, p.y + dy, z).def();
+                    !b.is_solid && !b.is_fluid
+                })
+        }) {
+            return angle.to_radians();
+        }
+    }
+    -std::f32::consts::FRAC_PI_2
 }
 
 fn find_spawn(world: &World, x: i32, z: i32) -> Vec3 {
@@ -195,6 +219,7 @@ mod tests {
             || Play::open(config.clone(), &Settings::default(), [[0; 3]; 256], None).unwrap();
         let mut play = open();
         let start = play.game.player.position;
+        assert!(!play.game.player.flying);
         let x = start.x.floor() as i32;
         let z = start.z.floor() as i32;
         assert_eq!((x, z), (705, -8));

@@ -69,6 +69,8 @@ impl Reach {
 
 #[derive(Debug)]
 pub(super) struct Basin {
+    climate: Grid,
+    exposure: Vec<i8>,
     origin: Key,
     width: usize,
     bins: Vec<Vec<usize>>,
@@ -76,6 +78,7 @@ pub(super) struct Basin {
     starts: Vec<Start>,
 }
 
+#[derive(Debug)]
 struct Grid {
     width: usize,
     origin: Key,
@@ -136,6 +139,7 @@ impl Basin {
         let mut level = heights.clone();
         let mut coast = vec![u32::MAX; n];
         let mut wave = VecDeque::new();
+        let mut exposure = vec![0_i8; n];
         for i in 0..n {
             if !land[i] {
                 continue;
@@ -155,9 +159,9 @@ impl Basin {
                 }
                 barrier = barrier.max(h);
             }
-            rain[i] =
-                (rain[i] + fetch + ((heights[i] - barrier) as f64 * 0.004).clamp(-0.42, 0.18))
-                    .clamp(0.06, 1.);
+            let anomaly = fetch + ((heights[i] - barrier) as f64 * 0.004).clamp(-0.42, 0.18);
+            exposure[i] = (anomaly * 250.).round() as i8;
+            rain[i] = (rain[i] + anomaly).clamp(0.06, 1.);
             if let Some(j) = grid.neighbors(i).into_iter().find(|&j| heights[j] == 64) {
                 parent[i] = j;
                 heap.push(Reverse((level[i], i)));
@@ -296,6 +300,8 @@ impl Basin {
             }
         }
         Self {
+            climate: grid,
+            exposure,
             origin,
             width,
             bins,
@@ -306,6 +312,7 @@ impl Basin {
 
     pub(super) fn bytes(&self) -> usize {
         size_of::<Self>()
+            + self.exposure.capacity()
             + self.bins.capacity() * size_of::<Vec<usize>>()
             + self
                 .bins
@@ -314,6 +321,19 @@ impl Basin {
                 .sum::<usize>()
             + self.reaches.capacity() * size_of::<Reach>()
             + self.starts.capacity() * size_of::<Start>()
+    }
+
+    // Interpolate the bounded upwind transect before adding valley moisture.
+    // The flood's accumulated runoff would make every large river tropical.
+    pub(super) fn exposure(&self, x: i64, z: i64) -> f64 {
+        let w = self.climate.width;
+        let u = (x.div_euclid(STEP) - self.climate.origin.0) as usize;
+        let v = (z.div_euclid(STEP) - self.climate.origin.1) as usize;
+        let tx = super::smooth(x.rem_euclid(STEP) as f64 / STEP as f64);
+        let tz = super::smooth(z.rem_euclid(STEP) as f64 / STEP as f64);
+        let row =
+            |i| f64::from(self.exposure[i]) * (1. - tx) + f64::from(self.exposure[i + 1]) * tx;
+        (row(v * w + u) * (1. - tz) + row((v + 1) * w + u) * tz) / 250.
     }
 
     pub(super) fn flow(&self, x: i64, z: i64, height: f64, padding: f64) -> Option<Flow> {
@@ -330,14 +350,24 @@ impl Basin {
             cols.clone()
                 .flat_map(move |col| &self.bins[row * self.width + col])
         })
-        .map(|&i| (i, self.reaches[i].sample((x, z))))
-        // A depression marks a spill plane. Follow the local contour;
-        // never cut a circular lake through a higher adjoining ridge.
-        .filter(|(_, f)| !f.lake || height < f.level as f64)
+        .map(|&i| {
+            let mut f = self.reaches[i].sample((x, z));
+            // Clip a pond to its spill contour, keeping a strip of dry bank
+            // where finer relief could otherwise undercut the last wet cell.
+            if f.lake && height >= f64::from(f.level) {
+                let bank = 0.5 + (height - f64::from(f.level)) * 5.;
+                f.distance = f.distance.max(f.radius + bank);
+            }
+            (i, f)
+        })
         .filter(|(_, f)| f.distance <= f.radius + padding)
         .min_by(|(i, a), (j, b)| {
-            (a.distance - a.radius)
-                .total_cmp(&(b.distance - b.radius))
+            // A wider tributary must not capture the rounded centerline of
+            // its neighbor. Either axis rounds by at most half a block.
+            let axis = |f: &Flow| !f.lake && f.distance <= 0.5;
+            axis(b)
+                .cmp(&axis(a))
+                .then_with(|| (a.distance - a.radius).total_cmp(&(b.distance - b.radius)))
                 .then(i.cmp(j))
         })
         .map(|(_, f)| f)
@@ -437,6 +467,7 @@ impl Atlas {
     fn walkable(&self, s: Start) -> bool {
         let center = self.surface(s.x, s.z);
         center.water == crate::MapWater::None
+            && center.feature != super::Feature::CaveMouth
             && center.height >= 65
             && [-6, 0, 6].into_iter().all(|dx| {
                 [-6, 0, 6].into_iter().all(|dz| {
@@ -455,6 +486,12 @@ mod tests {
     fn coarse_pixel_reaches_beyond_its_own_bin() {
         // The reach's western margin starts at X=262, beyond the first bin.
         let basin = Basin {
+            climate: Grid {
+                width: 0,
+                origin: (0, 0),
+                seed: 0,
+            },
+            exposure: vec![],
             origin: (0, 0),
             width: 2,
             bins: vec![vec![], vec![0]],
@@ -472,6 +509,45 @@ mod tests {
         let f = basin.flow(254, 120, 84., 256. * 0.55).unwrap();
         assert_eq!((f.distance, f.level), (146., 80));
         assert!(basin.flow(249, 120, 84., 256. * 0.55).is_none());
+    }
+
+    #[test]
+    fn rounded_channels_reach_their_outlets_without_climbing() {
+        let mut samples = 0;
+        for seed in crate::report::REPRESENTATIVE_SEEDS {
+            let atlas = Atlas::new(seed);
+            let s = atlas.start().unwrap();
+            let basin = atlas.basin(atlas.relief(s.x, s.z).owner);
+            let mut sampler = super::super::Sampler::new(&atlas);
+            for reach in basin.reaches.iter().filter(|r| !r.lake) {
+                let (x, z) = reach.from;
+                let (dx, dz) = (reach.to.0 - x, reach.to.1 - z);
+                let steps = dx.abs().max(dz.abs());
+                let mut last = i32::MAX;
+                for i in 0..=steps {
+                    let offset = |d: i64| (d * i + d.signum() * steps / 2) / steps;
+                    let p = (x + offset(dx), z + offset(dz));
+                    let surface = sampler.sample(p.0, p.1, 0.);
+                    assert_ne!(
+                        surface.water,
+                        crate::MapWater::None,
+                        "{seed} {p:?} {reach:?}"
+                    );
+                    assert!(surface.level > surface.height);
+                    assert!(
+                        surface.level <= last,
+                        "{seed} {p:?} {reach:?} {last} -> {}",
+                        surface.level
+                    );
+                    samples += 1;
+                    if surface.water == crate::MapWater::Ocean {
+                        break;
+                    }
+                    last = surface.level;
+                }
+            }
+        }
+        assert!(samples > 1000);
     }
 
     #[test]

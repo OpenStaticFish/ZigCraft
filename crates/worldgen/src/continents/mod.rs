@@ -3,6 +3,8 @@
 mod drainage;
 mod ecology;
 mod geography;
+mod sites;
+pub use sites::{Landmark, Site};
 mod terrain;
 mod underground;
 pub(crate) use terrain::Sampler;
