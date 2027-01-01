@@ -33,7 +33,12 @@ env:
 jobs:
   staticfish:
     name: StaticFish
-    if: github.event_name == 'pull_request' && vars.STATICFISH_REVIEW_ENABLED == 'true'
+    if: >-
+      github.event_name == 'pull_request' &&
+      (vars.STATICFISH_REVIEW_ENABLED == 'true' ||
+       (vars.STATICFISH_PILOT == 'review' &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        github.head_ref == 'ci/staticfish-pilot'))
     permissions:
       actions: read
       contents: read

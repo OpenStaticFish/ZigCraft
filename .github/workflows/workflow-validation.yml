@@ -93,6 +93,11 @@ jobs:
       - name: Require isolated caches for untrusted input
         run: |
           ruby -ryaml <<'RUBY'
+          %w[staticfish-review staticfish-squash].each do |file|
+            YAML.safe_load_file(".github/workflows/#{file}.yml").fetch("jobs").each do |job, config|
+              abort "Missing cache isolation in #{file}/#{job}" unless config["cache-mode"] == "none"
+            end
+          end
           {"opencode" => "slash", "opencode-pr" => "review", "opencode-triage" => "triage"}.each do |file, job|
             data = YAML.safe_load_file(".github/workflows/#{file}.yml", aliases: true)
             abort "Missing cache isolation in #{file}" unless data.dig("jobs", job, "cache-mode") == "none"

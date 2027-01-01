@@ -7,6 +7,7 @@ on:
 permissions: {}
 jobs:
   merge:
+    cache-mode: none
     if: >-
       vars.STATICFISH_REVIEW_ENABLED == 'true' &&
       vars.STATICFISH_SQUASH_ENABLED == 'true' &&
@@ -21,6 +22,8 @@ jobs:
       pull-requests: read
       statuses: read
     uses: OpenStaticFish/staticfish-ai/.github/workflows/squash.yml@main
+    secrets:
+      STATICFISH_APP_PRIVATE_KEY: ${{ secrets.STATICFISH_APP_PRIVATE_KEY }}
     with:
       profile: zigcraft
       environment: staticfish
