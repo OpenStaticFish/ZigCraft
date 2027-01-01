@@ -7,9 +7,34 @@ use crate::{World, section_mask};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use zc_voxel::{
-    BlockId, BlockPos, CHUNK_AREA, CHUNK_VOLUME, Chunk, ChunkPos, GeneratorId, LocalPos,
-    PackedLight,
+    BlockId, BlockPos, CHUNK_AREA, Chunk, ChunkPos, GeneratorId, LocalPos, PackedLight, WorldBounds,
 };
+
+#[test]
+fn tall_light_and_wet_cells_cross_local_section_boundaries() {
+    let key = ChunkPos::new(-1, 1);
+    let mut c = Chunk::with_bounds(key, WorldBounds::Tall);
+    c.set_block(0, 255, 0, BlockId::GLOWSTONE);
+    c.set_block(1, 63, 1, BlockId::KELP);
+    c.set_block(1, 64, 1, BlockId::WATER);
+    c.set_block(15, 383, 15, BlockId::WATER);
+    initialize(&mut c);
+    assert_eq!(c.light_at(0, 192, 0).sky(), 15);
+    assert_ne!(c.light_at(0, 192, 0).rgb(), [0; 3]);
+    assert_eq!(c.light_at(15, 318, 15).sky(), 14);
+    let mask = crate::WaterMask::from_chunk(&c);
+    assert_eq!(mask.bytes(), 12288);
+    assert!(mask.contains(BlockPos::new(-15, -1, 17)));
+    assert!(mask.contains(BlockPos::new(-1, 319, 31)));
+    assert!(!mask.contains(BlockPos::new(-1, 320, 31)));
+    let mut frontier = Frontier::default();
+    for i in [65535, 65536, 98303] {
+        frontier.push_local(key, i);
+    }
+    for i in [65535, 65536, 98303] {
+        assert_eq!(frontier.pop(), Some((key, i)));
+    }
+}
 
 /// Direct sunlight can only change at the first opaque block and at most
 /// five water cells (15 → 13 → 11 → 9 → 7 → 6). Keep those heights per
@@ -24,7 +49,7 @@ impl SunColumn {
     pub(crate) fn read(chunk: &Chunk, column: usize) -> Self {
         let mut sun = Self::default();
         let mut water = 0;
-        for y in (0..256).rev() {
+        for y in (0..chunk.bounds().height()).rev() {
             let block = chunk.blocks[y * CHUNK_AREA + column];
             if block.def().is_opaque() {
                 sun.floor = y as u16 + 1;
@@ -66,7 +91,7 @@ fn attenuate(source: PackedLight, target: BlockId) -> PackedLight {
     )
 }
 
-fn adjacent(i: usize) -> [Option<usize>; 6] {
+fn adjacent(i: usize, volume: usize) -> [Option<usize>; 6] {
     let x = i % 16;
     let z = (i / 16) % 16;
     [
@@ -75,7 +100,7 @@ fn adjacent(i: usize) -> [Option<usize>; 6] {
         (z > 0).then_some(i.wrapping_sub(16)),
         (z < 15).then_some(i + 16),
         i.checked_sub(CHUNK_AREA),
-        (i + CHUNK_AREA < CHUNK_VOLUME).then_some(i + CHUNK_AREA),
+        (i + CHUNK_AREA < volume).then_some(i + CHUNK_AREA),
     ]
 }
 
@@ -95,7 +120,7 @@ fn seed(chunk: &mut Chunk, legacy: Option<bool>) {
     let mut queue = VecDeque::new();
     for column in 0..CHUNK_AREA {
         let mut sky = 15;
-        for y in (0..256).rev() {
+        for y in (0..chunk.bounds().height()).rev() {
             let i = y * CHUNK_AREA + column;
             let block = chunk.blocks[i];
             let def = block.def();
@@ -118,14 +143,14 @@ fn seed(chunk: &mut Chunk, legacy: Option<bool>) {
     }
     // Seed only the open edges of the direct field. A completely open sky
     // never enters the queue.
-    for i in 0..CHUNK_VOLUME {
+    for i in 0..chunk.blocks.len() {
         let block = chunk.blocks[i];
         let value = chunk.light[i];
         if value.sky() >= 14 || block.def().is_opaque() {
             continue;
         }
         let mut brightest = 0;
-        for j in adjacent(i).into_iter().flatten() {
+        for j in adjacent(i, chunk.blocks.len()).into_iter().flatten() {
             if legacy.is_some() && j + CHUNK_AREA == i {
                 continue;
             }
@@ -139,7 +164,7 @@ fn seed(chunk: &mut Chunk, legacy: Option<bool>) {
     }
     while let Some(i) = queue.pop_front() {
         let source = chunk.light[i];
-        for j in adjacent(i).into_iter().flatten() {
+        for j in adjacent(i, chunk.blocks.len()).into_iter().flatten() {
             let block = chunk.blocks[j];
             if block.def().is_opaque() {
                 continue;
@@ -159,14 +184,14 @@ fn seed(chunk: &mut Chunk, legacy: Option<bool>) {
 }
 
 struct Pending {
-    bits: Box<[u64; CHUNK_VOLUME / 64]>,
-    queue: VecDeque<u16>,
+    bits: Box<[u64; WorldBounds::Tall.volume() / 64]>,
+    queue: VecDeque<u32>,
 }
 
 impl Default for Pending {
     fn default() -> Self {
         Self {
-            bits: Box::new([0; CHUNK_VOLUME / 64]),
+            bits: Box::new([0; WorldBounds::Tall.volume() / 64]),
             queue: VecDeque::new(),
         }
     }
@@ -209,12 +234,6 @@ impl Frontier {
         }
     }
 
-    fn push(&mut self, pos: BlockPos) {
-        if let Some(local) = pos.local() {
-            self.push_local(pos.chunk(), local.index());
-        }
-    }
-
     fn push_local(&mut self, pos: ChunkPos, index: usize) {
         let pending = self.pending.entry(pos).or_insert_with(|| {
             self.active.push_back(pos);
@@ -224,7 +243,9 @@ impl Frontier {
         let mask = 1u64 << (index % 64);
         if *entry & mask == 0 {
             *entry |= mask;
-            pending.queue.push_back(index as u16);
+            pending
+                .queue
+                .push_back(index.try_into().expect("column index"));
             self.count += 1;
         }
     }
@@ -232,7 +253,7 @@ impl Frontier {
     fn pop(&mut self) -> Option<(ChunkPos, usize)> {
         let key = self.active.pop_front()?;
         let pending = self.pending.get_mut(&key).unwrap();
-        let i = usize::from(pending.queue.pop_front().unwrap());
+        let i = pending.queue.pop_front().unwrap() as usize;
         pending.bits[i / 64] &= !(1 << (i % 64));
         self.count -= 1;
         if pending.queue.is_empty() {
@@ -250,7 +271,12 @@ impl Frontier {
 /// Avoid hashing six global coordinates on every relaxation. Interior
 /// neighbors can read the same chunk by index. The four horizontal edge
 /// cases wrap the local coordinate and advance the chunk key together.
-fn world_neighbors(key: ChunkPos, i: usize, local: LocalPos) -> [Option<(ChunkPos, usize)>; 6] {
+fn world_neighbors(
+    key: ChunkPos,
+    i: usize,
+    local: LocalPos,
+    volume: usize,
+) -> [Option<(ChunkPos, usize)>; 6] {
     let ChunkPos { x, z } = key;
     [
         Some(if local.x == 0 {
@@ -274,7 +300,7 @@ fn world_neighbors(key: ChunkPos, i: usize, local: LocalPos) -> [Option<(ChunkPo
             (key, i + 16)
         }),
         i.checked_sub(CHUNK_AREA).map(|below| (key, below)),
-        (i + CHUNK_AREA < CHUNK_VOLUME).then_some((key, i + CHUNK_AREA)),
+        (i + CHUNK_AREA < volume).then_some((key, i + CHUNK_AREA)),
     ]
 }
 
@@ -289,7 +315,6 @@ impl World {
             let Some(neighbor) = self.chunks.get(&other) else {
                 continue;
             };
-            let (ox, oz) = source.pos.origin();
             for h in 0..16 {
                 let x = if dx == 0 {
                     h
@@ -311,7 +336,7 @@ impl World {
                     0,
                     if dz == 0 { z } else { 15 - z },
                 );
-                for y in 0..256 {
+                for y in 0..source.bounds().height() {
                     let i = y * CHUNK_AREA + col_a;
                     let j = y * CHUNK_AREA + col_b;
                     let a = source.light[i];
@@ -319,19 +344,17 @@ impl World {
                     if a == b {
                         continue;
                     }
-                    let origin = BlockPos::new(ox + x as i32, y as i32, oz + z as i32);
-                    let edge = BlockPos::new(origin.x + dx, origin.y, origin.z + dz);
                     let block = neighbor.chunk.blocks[j];
                     if !block.def().is_opaque() {
                         let incoming = attenuate(a, block);
                         if removing && incoming != PackedLight::DARK || combine(incoming, b) != b {
-                            self.light_queue.push(edge);
+                            self.light_queue.push_local(other, j);
                         }
                     }
                     let block = source.blocks[i];
                     if !removing && !block.def().is_opaque() && combine(attenuate(b, block), a) != a
                     {
-                        self.light_queue.push(origin);
+                        self.light_queue.push_local(source.pos, i);
                     }
                 }
             }
@@ -341,17 +364,19 @@ impl World {
     pub(crate) fn relight_column(&mut self, pos: BlockPos) {
         let key = pos.chunk();
         let entry = self.chunks.get_mut(&key).unwrap();
-        let column = pos.local().unwrap().index() % CHUNK_AREA;
+        let bounds = entry.chunk.bounds();
+        let index = pos.local_in(bounds).unwrap().index();
+        let column = index % CHUNK_AREA;
         let before = entry.sun[column];
         let now = SunColumn::read(&entry.chunk, column);
         entry.sun[column] = now;
-        for y in 0..256u16 {
+        for y in 0..bounds.height() as u16 {
             if before.direct(y) != now.direct(y) {
                 self.light_queue
-                    .push(BlockPos::new(pos.x, i32::from(y), pos.z));
+                    .push_local(key, usize::from(y) * CHUNK_AREA + column);
             }
         }
-        self.light_queue.push(pos);
+        self.light_queue.push_local(key, index);
     }
 
     pub(crate) fn process_light(&mut self, budget: usize) {
@@ -364,13 +389,13 @@ impl World {
             };
             let local = LocalPos {
                 x: (i % 16) as u8,
-                y: (i / CHUNK_AREA) as u8,
+                y: (i / CHUNK_AREA) as u16,
                 z: ((i / 16) % 16) as u8,
             };
-            let neighbors = world_neighbors(key, i, local);
+            let neighbors = world_neighbors(key, i, local, entry.chunk.blocks.len());
             let block = entry.chunk.blocks[i];
             let [r, g, b] = block.def().light_emission;
-            let sky = entry.sun[i % CHUNK_AREA].direct(u16::from(local.y));
+            let sky = entry.sun[i % CHUNK_AREA].direct(local.y);
             let mut light = PackedLight::new(sky, r, g, b);
             if !block.def().is_opaque() {
                 let mut incoming = PackedLight::DARK;

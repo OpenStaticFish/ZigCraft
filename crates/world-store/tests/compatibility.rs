@@ -11,6 +11,43 @@ const LAST: ChunkPos = ChunkPos::new(-1, 63);
 const ZIG_FILE: &[u8] = include_bytes!("fixtures/r.-1.1.mca");
 
 #[test]
+fn tall_dense_and_uniform_sections_survive_region_replacement() {
+    use zc_voxel::{SECTION_VOLUME, WorldBounds};
+    let dir = tempdir().unwrap();
+    let path = dir.path().join(region::filename(FIRST));
+    let mut c = Chunk::with_bounds(FIRST, WorldBounds::Tall);
+    let mut bits = 42u32;
+    for (block, light) in c.blocks.iter_mut().zip(c.light.iter_mut()) {
+        bits ^= bits << 13;
+        bits ^= bits >> 17;
+        bits ^= bits << 5;
+        *block = BlockId(bits as u8);
+        *light = PackedLight((bits >> 8) as u16);
+    }
+    c.heightmap[..5].copy_from_slice(&[-65, -64, -1, 256, 319]);
+    c.biomes[255] = Biome::FrozenPeaks;
+    assert_eq!(codec::encode(&c, true).len(), codec::MAX_SIZE);
+    region::write(&path, &c, true).unwrap();
+    assert!(path.metadata().unwrap().len() > 288 * 1024);
+    let saved = region::read(&path, FIRST).unwrap().unwrap();
+    assert!(saved.lighting_current);
+    assert_eq!(saved.chunk, c);
+    assert!(matches!(
+        region::write(&path, &Chunk::new(FIRST), true),
+        Err(Error::Layout)
+    ));
+    c.blocks.fill(BlockId::AIR);
+    c.light.fill(PackedLight::DARK);
+    c.light[23 * SECTION_VOLUME..].fill(PackedLight::DAYLIGHT);
+    c.blocks[..SECTION_VOLUME].fill(BlockId::BEDROCK);
+    region::write(&path, &c, false).unwrap();
+    let saved = region::read(&path, FIRST).unwrap().unwrap();
+    assert!(!saved.lighting_current);
+    assert_eq!(saved.chunk, c);
+    assert!(codec::encode(&c, false).len() < 1024);
+}
+
+#[test]
 fn zig_region_decodes_and_rewrites_both_slots() {
     let dir = tempdir().unwrap();
     let path = dir.path().join(region::filename(FIRST));
@@ -183,10 +220,10 @@ fn reject_corruption_before_exposing_any_data() {
         Err(Error::Coordinates { .. })
     ));
     let mut bytes = good.clone();
-    bytes[4] = 4;
+    bytes[4] = 5;
     assert!(matches!(
         codec::decode(&bytes, None),
-        Err(Error::Version(4))
+        Err(Error::Version(5))
     ));
     bytes[4] = 3;
     bytes[18 + 65536] = 255;

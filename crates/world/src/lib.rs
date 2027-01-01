@@ -143,7 +143,7 @@ struct Resident {
     water: WaterMask,
     mesh_content: u64,
     mesh_revision: u64,
-    dirty: u16,
+    dirty: u32,
     revision: Revision,
     persisted: bool,
     save_revision: u64,
@@ -162,7 +162,7 @@ impl Resident {
             water: WaterMask::default(),
             mesh_content: 0,
             mesh_revision: 0,
-            dirty: u16::MAX,
+            dirty: u32::MAX,
             revision: Revision {
                 residency,
                 content: 0,
@@ -292,6 +292,9 @@ impl World {
     pub fn generator(&self) -> &Generator {
         &self.generator
     }
+    pub fn bounds(&self) -> zc_voxel::WorldBounds {
+        self.generator.id().bounds()
+    }
     pub fn level(&self) -> Option<&Level> {
         self.store.as_ref().map(SaveWorker::level)
     }
@@ -323,7 +326,7 @@ impl World {
             ticket.cancelled.store(true, Ordering::Release);
         }
         for chunk in self.chunks.values_mut() {
-            chunk.dirty = u16::MAX;
+            chunk.dirty = u32::MAX;
         }
     }
 
@@ -350,15 +353,15 @@ impl World {
     pub fn resident_block(&self, pos: BlockPos) -> Option<BlockId> {
         let chunk = self.chunk(pos.chunk())?;
         Some(
-            pos.local()
+            pos.local_in(chunk.bounds())
                 .map_or(BlockId::AIR, |local| chunk.blocks[local.index()]),
         )
     }
 
     pub fn light(&self, x: i32, y: i32, z: i32) -> PackedLight {
         let pos = BlockPos::new(x, y, z);
-        let Some(local) = pos.local() else {
-            return if y >= 256 {
+        let Some(local) = pos.local_in(self.bounds()) else {
+            return if y >= self.bounds().max_y_exclusive() {
                 PackedLight::DAYLIGHT
             } else {
                 PackedLight::DARK
@@ -369,7 +372,7 @@ impl World {
     }
 
     /// None means that the caller should use the generator map. An empty
-    /// resident column is distinct, carrying air at height -1.
+    /// resident column is distinct, carrying air one below its minimum Y.
     pub fn surface(&self, x: i32, z: i32) -> Option<(BlockId, i16)> {
         let pos = BlockPos::new(x, 0, z);
         Some(self.chunks.get(&pos.chunk())?.surface[pos.local()?.index()])
@@ -387,7 +390,7 @@ impl World {
 
     pub fn set_block(&mut self, x: i32, y: i32, z: i32, block: BlockId) -> Result<bool> {
         let pos = BlockPos::new(x, y, z);
-        let Some(local) = pos.local() else {
+        let Some(local) = pos.local_in(self.bounds()) else {
             return Ok(false);
         };
         let key = pos.chunk();
@@ -428,7 +431,7 @@ impl World {
         let mut below = i;
         while below >= CHUNK_AREA && chunk.blocks[below - CHUNK_AREA].is_aquatic_plant() {
             below -= CHUNK_AREA;
-            mask |= section_mask((below / CHUNK_AREA) as u8);
+            mask |= section_mask((below / CHUNK_AREA) as u16);
         }
         self.invalidate(key, local, mask);
         if old.def().is_opaque() != block.def().is_opaque()
@@ -440,7 +443,8 @@ impl World {
         Ok(true)
     }
 
-    fn invalidate(&mut self, key: ChunkPos, local: LocalPos, mask: u16) {
+    fn invalidate(&mut self, key: ChunkPos, local: LocalPos, mask: u32) {
+        let mask = mask & ((1 << self.bounds().sections()) - 1);
         self.chunks.get_mut(&key).unwrap().dirty |= mask;
         for pos in edge_neighbors(key, local) {
             if let Some(neighbor) = self.chunks.get_mut(&pos) {
@@ -469,8 +473,8 @@ fn edge_neighbors(key: ChunkPos, local: LocalPos) -> impl Iterator<Item = ChunkP
     })
 }
 
-fn section_mask(y: u8) -> u16 {
-    let mut mask = 1u16 << (y / 16);
+fn section_mask(y: u16) -> u32 {
+    let mut mask = 1u32 << (y / 16);
     if y.is_multiple_of(16) {
         mask |= mask >> 1;
     }

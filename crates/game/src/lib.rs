@@ -26,6 +26,9 @@ const MAX_STEPS: u32 = 8;
 /// A replay, a miniature test level and a streaming world use the same rules.
 /// Absence is distinct from air at the streaming boundary.
 pub trait Terrain {
+    fn world_bounds(&self) -> zc_voxel::WorldBounds {
+        zc_voxel::WorldBounds::Legacy
+    }
     /// A single read distinguishes unavailable terrain from known air.
     fn block(&self, pos: BlockPos) -> Option<BlockId>;
     fn edit(&mut self, pos: BlockPos, block: BlockId) -> anyhow::Result<bool>;

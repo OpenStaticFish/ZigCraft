@@ -97,7 +97,7 @@ impl MapWorker {
                     let lookup = |x: i32, z: i32| {
                         let pos = BlockPos::new(x, 0, z);
                         let (id, height) = overlay.get(&pos.chunk())?[pos.local()?.index()];
-                        Some((height.max(0) as u8, id))
+                        Some((height, id))
                     };
                     for pass in [MapPass::Coarse, MapPass::Full] {
                         if pass == MapPass::Coarse && key.view.coarse_step() == 1 {

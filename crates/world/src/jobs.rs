@@ -63,7 +63,9 @@ impl Loaded {
 pub(super) fn map_cell(chunk: &Chunk, column: usize) -> (BlockId, i16) {
     chunk
         .map_surface(column % 16, column / 16)
-        .map_or((BlockId::AIR, -1), |(y, id)| (id, i16::from(y)))
+        .map_or((BlockId::AIR, chunk.bounds().empty_height()), |(y, id)| {
+            (id, y)
+        })
 }
 
 pub(super) const DIRECTIONS: [(i32, i32); 4] = [(0, -1), (0, 1), (1, 0), (-1, 0)];
@@ -74,7 +76,7 @@ pub(super) struct MeshInputs {
     pub previous: Option<Arc<Mesh>>,
     pub water: Option<WaterMask>,
     pub tiles: Arc<Tiles>,
-    pub dirty: u16,
+    pub dirty: u32,
 }
 
 impl MeshInputs {

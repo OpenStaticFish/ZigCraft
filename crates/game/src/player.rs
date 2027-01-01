@@ -23,7 +23,8 @@ fn ankle(feet: Vec3) -> BlockPos {
 // Both generators leave water above aquatic decorations, including stacked
 // kelp. Follow the column so the same plants placed on land stay dry.
 fn water_at(mut pos: BlockPos, block: impl Fn(BlockPos) -> Option<BlockId>) -> Option<bool> {
-    while pos.local().is_some() {
+    // The callback returns air outside its world's vertical profile.
+    while zc_voxel::WorldBounds::Tall.contains(pos.y) {
         match block(pos)? {
             BlockId::WATER => return Some(true),
             plant if plant.is_aquatic_plant() => pos = pos.neighbor(Face::Top),
@@ -242,7 +243,7 @@ impl Player {
 
     pub fn target(&self, world: &impl Terrain) -> Option<RayHit> {
         raycast(self.eye(), self.forward(), REACH, |p| {
-            if p.local().is_none() {
+            if !world.world_bounds().contains(p.y) {
                 Some(BlockId::AIR)
             } else {
                 world.block(p)
@@ -251,7 +252,7 @@ impl Player {
     }
 
     pub fn can_place(&self, world: &impl Terrain, pos: BlockPos) -> bool {
-        pos.local().is_some()
+        world.world_bounds().contains(pos.y)
             && world
                 .block(pos)
                 .is_some_and(|old| old == BlockId::AIR || old.def().is_fluid)

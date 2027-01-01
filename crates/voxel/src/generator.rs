@@ -27,6 +27,9 @@ pub enum GeneratorId {
 }
 
 impl GeneratorId {
+    pub const fn bounds(self) -> crate::WorldBounds {
+        crate::WorldBounds::Legacy
+    }
     /// Legacy menu indices are persisted. Only append new entries.
     pub const ALL: [Self; 4] = [
         Self::Overworld,

@@ -62,7 +62,7 @@ impl MapView {
     }
 }
 
-type LiveCell = (u8, B);
+type LiveCell = (i16, B);
 
 fn representative(
     x: f64,

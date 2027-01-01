@@ -16,6 +16,9 @@ pub struct Play {
 struct ResidentTerrain<'a>(&'a mut World);
 
 impl Terrain for ResidentTerrain<'_> {
+    fn world_bounds(&self) -> zc_voxel::WorldBounds {
+        self.0.bounds()
+    }
     fn block(&self, pos: BlockPos) -> Option<BlockId> {
         self.0.resident_block(pos)
     }

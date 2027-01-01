@@ -15,12 +15,14 @@ const MAX_PENDING: usize = 16;
 #[derive(Clone)]
 pub struct Reader {
     root: Arc<PathBuf>,
+    bounds: Option<zc_voxel::WorldBounds>,
 }
 
 impl Reader {
     pub fn new(dir: impl Into<PathBuf>) -> Self {
         Self {
             root: Arc::new(dir.into()),
+            bounds: None,
         }
     }
 
@@ -28,6 +30,11 @@ impl Reader {
         atomic::check_path(&self.root)?;
         let dir = self.root.join("regions");
         let mut record = region::read(&dir.join(region::filename(pos)), pos)?;
+        if let Some(saved) = &record
+            && self.bounds.is_some_and(|b| b != saved.chunk.bounds())
+        {
+            return Err(Error::Layout);
+        }
         if let Some(saved) = &mut record
             && !saved.lighting_current
         {
@@ -118,7 +125,10 @@ impl SaveWorker {
         &self.level
     }
     pub fn reader(&self) -> Reader {
-        Reader::new(&self.dir)
+        Reader {
+            root: Arc::new(self.dir.clone()),
+            bounds: Some(self.level.generator.bounds()),
+        }
     }
     pub fn pending(&self) -> usize {
         self.pending
@@ -142,6 +152,9 @@ impl SaveWorker {
     /// Returns false under backpressure. The owning chunk remains dirty until
     /// the caller has submitted it and observed a successful acknowledgement.
     pub fn submit(&mut self, job: SaveJob) -> Result<bool> {
+        if job.chunk.bounds() != self.level.generator.bounds() {
+            return Err(Error::Layout);
+        }
         if self.pending == MAX_PENDING {
             return Ok(false);
         }

@@ -38,6 +38,8 @@ pub enum Error {
     Flags(u8),
     #[error("invalid chunk payload size")]
     Length,
+    #[error("invalid or incompatible vertical layout")]
+    Layout,
     #[error("chunk checksum mismatch")]
     Checksum,
     #[error("chunk at {requested:?} belongs to {found:?}")]

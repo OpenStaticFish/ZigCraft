@@ -8,10 +8,14 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
-use zc_voxel::{CHUNK_VOLUME, ChunkPos};
+use zc_voxel::ChunkPos;
 use zc_world_store::SaveWorker;
 
-const BASE_BYTES: usize = CHUNK_VOLUME * 3 + 8192;
+impl World {
+    fn base_bytes(&self) -> usize {
+        self.bounds().volume() * 3 + 8192
+    }
+}
 
 fn disk_count(radius: i32) -> usize {
     let r = i64::from(radius);
@@ -131,7 +135,7 @@ impl World {
             .config
             .memory_budget_bytes
             .saturating_sub(self.edits.bytes());
-        let capacity = available / BASE_BYTES.saturating_add(average);
+        let capacity = available / self.base_bytes().saturating_add(average);
         fit_disk(self.config.render_distance, capacity)
     }
 
@@ -191,7 +195,7 @@ impl World {
         if radius < 0 {
             return Err(Error::Coordinate);
         }
-        let capacity = self.config.memory_budget_bytes / BASE_BYTES;
+        let capacity = self.config.memory_budget_bytes / self.base_bytes();
         if capacity == 0 || radius as usize > capacity.isqrt() {
             return Err(Error::Capacity);
         }
@@ -253,7 +257,7 @@ impl World {
                 .checked_offset(dx, dz)
                 .and_then(|p| self.chunks.get_mut(&p))
             {
-                other.dirty = u16::MAX;
+                other.dirty = u32::MAX;
             }
         }
     }
@@ -330,7 +334,7 @@ impl World {
                 };
                 (Work::Mesh(mesh), Some(self.inputs(pos)))
             } else {
-                if bytes.saturating_add((loading + 1) * BASE_BYTES)
+                if bytes.saturating_add((loading + 1) * self.base_bytes())
                     > self.config.memory_budget_bytes
                 {
                     if self.tasks.is_empty() && !self.can_reclaim() {
@@ -395,7 +399,7 @@ impl World {
                     .values()
                     .filter(|task| task.inputs.is_none())
                     .count()
-                    * BASE_BYTES;
+                    * self.base_bytes();
                 if self.resident_bytes() - current + replacement + reserved
                     > self.config.memory_budget_bytes
                 {
@@ -669,7 +673,7 @@ impl World {
     }
 
     fn resident_bytes(&self) -> usize {
-        self.chunks.len() * BASE_BYTES + self.mesh_bytes + self.edits.bytes()
+        self.chunks.len() * self.base_bytes() + self.mesh_bytes + self.edits.bytes()
     }
 
     fn generating(&self) -> usize {

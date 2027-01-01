@@ -117,6 +117,9 @@ impl Region {
             return Err(Error::Region("incomplete or oversized zlib stream"));
         }
         out.truncate(decoder.total_out() as usize);
+        if out.len() > codec::MAX_SIZE {
+            return Err(Error::Length);
+        }
         Ok(Some(out))
     }
 
@@ -171,7 +174,13 @@ fn rewrite(path: &Path, pos: ChunkPos, data: Option<Vec<u8>>) -> Result<()> {
     if let Some(region) = &mut old
         && let Some(previous) = region.read_raw(pos)?
     {
-        codec::decode(&previous, Some(pos))?;
+        let old = codec::decode(&previous, Some(pos))?;
+        if let Some(next) = &data
+            && (next[4] == codec::TALL_VERSION)
+                != (old.chunk.bounds() == zc_voxel::WorldBounds::Tall)
+        {
+            return Err(Error::Layout);
+        }
         if previous[4] == 2 {
             region.back_up_v2(path, pos, &previous)?;
         }

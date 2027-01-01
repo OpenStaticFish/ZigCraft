@@ -252,7 +252,7 @@ fn inland_water_keeps_its_tint_across_the_residency_boundary() {
 #[test]
 fn atlas_separates_shore_elevation_and_zoom_dependent_contours() {
     let generator = Generator::new(GeneratorId::Flat, 42);
-    let raster = |scale, surface: fn(i32) -> (u8, BlockId)| {
+    let raster = |scale, surface: fn(i32) -> (i16, BlockId)| {
         render(
             &generator,
             MapView { scale, ..view() },
@@ -287,10 +287,10 @@ fn atlas_separates_shore_elevation_and_zoom_dependent_contours() {
 
 #[test]
 fn atlas_pixels_cover_live_terrain_shading_and_water() {
-    fn overlay(x: i32, z: i32) -> Option<(u8, BlockId)> {
+    fn overlay(x: i32, z: i32) -> Option<(i16, BlockId)> {
         if (0..16).contains(&x) && (0..16).contains(&z) {
             let i = (x + z * 16) as u8;
-            Some((64 + i % 19, BlockId(i % 79)))
+            Some((64 + i16::from(i % 19), BlockId(i % 79)))
         } else {
             None
         }
