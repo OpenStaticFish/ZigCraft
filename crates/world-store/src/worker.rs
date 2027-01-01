@@ -124,18 +124,8 @@ impl SaveWorker {
     pub fn level(&self) -> &Level {
         &self.level
     }
-    pub fn record_position(&mut self, spawn: (i32, i32), position: [f32; 3]) {
-        if self.level.generator == zc_voxel::GeneratorId::Continents
-            && position
-                .iter()
-                .all(|v| v.is_finite() && v.abs() <= 2_147_480_000.)
-        {
-            if !self.level.spawn_ready {
-                (self.level.spawn_x, self.level.spawn_z) = spawn;
-                self.level.spawn_ready = true;
-            }
-            self.level.player_position = Some(position);
-        }
+    pub fn record_position(&mut self, position: [f32; 3], flying: bool) {
+        self.level.record_position(position, flying);
     }
     pub fn reader(&self) -> Reader {
         Reader {

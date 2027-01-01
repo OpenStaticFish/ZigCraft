@@ -139,20 +139,29 @@ impl Generator {
         self.options
     }
 
+    /// The frame HUD needs only a role. Avoid computing focus and mood,
+    /// which can require a full drainage plan on Continents.
+    pub fn region_role(&self, x: i32, z: i32) -> Role {
+        if let Some(terrain) = &self.overworld {
+            terrain.region(x, z).role
+        } else if self.id == GeneratorId::Flat {
+            Role::Transit
+        } else {
+            Role::Destination
+        }
+    }
+
     pub fn region(&self, x: i32, z: i32) -> Region {
         if let Some(terrain) = self.overworld.as_ref() {
             return terrain.region(x, z);
         }
         let mut region = Region {
             mood: Mood::Calm,
-            role: Role::Destination,
+            role: self.region_role(x, z),
             focus: Focus::None,
             center_x: x,
             center_z: z,
         };
-        if self.id == GeneratorId::Flat {
-            region.role = Role::Transit;
-        }
         if matches!(self.id, GeneratorId::OverworldV2 | GeneratorId::Continents) {
             let c = self.sample_at(x, z);
             region.focus = if matches!(c.biome, Biome::River | Biome::FrozenRiver) {

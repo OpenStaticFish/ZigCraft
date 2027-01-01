@@ -10,7 +10,7 @@ pub(crate) fn player(play: &Play) -> String {
     let eye = play.game.eye();
     let pos = BlockPos::from_point(eye);
     let chunk = pos.chunk();
-    let region = play.world.generator().region(pos.x, pos.z);
+    let role = play.world.generator().region_role(pos.x, pos.z);
     let env = &play.game.environment;
     let minutes = (env.clock.hours() * 60.) as u32;
     format!(
@@ -23,7 +23,7 @@ pub(crate) fn player(play: &Play) -> String {
         minutes / 60,
         minutes % 60,
         env.snapshot().sky.sun_intensity * 100.,
-        region.role,
+        role,
     )
 }
 
@@ -192,6 +192,27 @@ mod tests {
         assert!(text.contains("4 buffers   3.0 MiB"));
         assert!(timings(&world, &stats, None, true).contains("pending"));
         assert!(timings(&world, &stats, None, false).contains("unavailable"));
+    }
+
+    #[test]
+    fn player_readout_keeps_evicted_continents_plans_cold() {
+        let play = Play::open(
+            WorldConfig {
+                generator: GeneratorId::Continents,
+                seed: 42,
+                workers: 1,
+                ..Default::default()
+            },
+            &Settings::default(),
+            [[0; 3]; 256],
+            None,
+        )
+        .unwrap();
+        assert!(play.world.chunk(play.game.center()).is_some());
+        let atlas = play.world.generator().continents().unwrap();
+        atlas.clear_plans();
+        assert!(player(&play).contains("Role Destination"));
+        assert_eq!(atlas.cache_bytes(), 0);
     }
 
     #[test]

@@ -6,7 +6,7 @@ use super::{Error, Result, WaterMask, edits::Overrides, lighting};
 use crossbeam_channel::{Receiver, Sender, TryRecvError, bounded};
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::{
-    Arc,
+    Arc, OnceLock,
     atomic::{AtomicBool, Ordering},
 };
 use std::thread::{self, JoinHandle};
@@ -133,6 +133,9 @@ pub(super) struct Completed {
 }
 
 pub(super) struct Pool {
+    // Menu creation validates the spawn before publishing its save. Workers
+    // keep the same generator and gain a reader once that save exists.
+    pub reader: Arc<OnceLock<Reader>>,
     jobs: Option<Sender<Task>>,
     results: Receiver<Completed>,
     threads: Vec<JoinHandle<()>>,
@@ -147,6 +150,7 @@ impl Pool {
         let (jobs, work) = bounded::<Task>(capacity);
         let (complete, results) = bounded(capacity);
         let mut pool = Self {
+            reader: Arc::new(OnceLock::new()),
             jobs: Some(jobs),
             results,
             threads: Vec::new(),
@@ -154,11 +158,14 @@ impl Pool {
             outstanding: 0,
             capacity,
         };
+        if let Some(reader) = reader {
+            pool.reader.get_or_init(|| reader);
+        }
         for i in 0..count {
             let work = work.clone();
             let complete = complete.clone();
             let generator = generator.clone();
-            let reader = reader.clone();
+            let reader = pool.reader.clone();
             let stop = pool.stop.clone();
             let thread = thread::Builder::new()
                 .name(format!("world-{i}"))
@@ -180,7 +187,7 @@ impl Pool {
                                 Work::Generate(edits) => Loaded::load(
                                     task.pos,
                                     &generator,
-                                    reader.as_ref(),
+                                    reader.get(),
                                     edits.as_deref(),
                                     cancelled,
                                 )

@@ -61,6 +61,7 @@ pub struct Level {
     pub spawn_z: i32,
     pub spawn_ready: bool,
     pub player_position: Option<[f32; 3]>,
+    pub player_flying: Option<bool>,
     pub lighting_algorithm_version: u32,
     pub extra: BTreeMap<String, Value>,
 }
@@ -94,6 +95,8 @@ struct TallLevel {
     max_y_exclusive: i32,
     chunk_codec: u8,
     player_position: Option<[f32; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    player_flying: Option<bool>,
     level: Metadata,
 }
 
@@ -145,8 +148,25 @@ impl Level {
             spawn_z: 8,
             spawn_ready: generator != GeneratorId::Continents,
             player_position: None,
+            player_flying: None,
             lighting_algorithm_version: LIGHTING_VERSION,
             extra: BTreeMap::new(),
+        }
+    }
+
+    pub fn record_position(&mut self, position: [f32; 3], flying: bool) {
+        if self.generator == GeneratorId::Continents
+            && position
+                .iter()
+                .all(|v| v.is_finite() && v.abs() <= 2_147_480_000.)
+        {
+            if !self.spawn_ready {
+                self.spawn_x = position[0].floor() as i32;
+                self.spawn_z = position[2].floor() as i32;
+                self.spawn_ready = true;
+            }
+            self.player_position = Some(position);
+            self.player_flying = Some(flying);
         }
     }
 
@@ -158,11 +178,11 @@ impl Level {
         let file = atomic::open_file(&dir.join("level.dat"))?
             .ok_or(io::Error::from(io::ErrorKind::NotFound))?;
         let bytes = read_bytes(file)?;
-        let (meta, revision, tall, player_position) = match serde_json::from_slice(&bytes)? {
-            Document::Original(meta) => (meta, None, false, None),
+        let (meta, revision, player) = match serde_json::from_slice(&bytes)? {
+            Document::Original(meta) => (meta, None, None),
             Document::Versioned(envelope) => {
                 let inner = envelope.craftination_v2;
-                (inner.level, Some(inner.overworld_revision), false, None)
+                (inner.level, Some(inner.overworld_revision), None)
             }
             Document::Tall(envelope) => {
                 let inner = envelope.craftination_v3;
@@ -181,9 +201,15 @@ impl Level {
                 {
                     return Err(Error::Metadata("invalid player position"));
                 }
-                (inner.level, None, true, inner.player_position)
+                (
+                    inner.level,
+                    None,
+                    Some((inner.player_position, inner.player_flying)),
+                )
             }
         };
+        let tall = player.is_some();
+        let (player_position, player_flying) = player.unwrap_or_default();
         // The old menu wrote the index and optional ID. The save manager
         // wrote only the display name. Rust always supplies all three.
         let legacy = matches!(
@@ -245,6 +271,7 @@ impl Level {
             spawn_z: meta.spawn_z.unwrap_or(8),
             spawn_ready: !tall || meta.spawn_x.is_some(),
             player_position,
+            player_flying,
             lighting_algorithm_version: meta.lighting_algorithm_version.unwrap_or_default(),
             extra: meta.extra,
         };
@@ -297,6 +324,7 @@ impl Level {
                     max_y_exclusive: bounds.max_y_exclusive(),
                     chunk_codec: crate::codec::TALL_VERSION,
                     player_position: self.player_position,
+                    player_flying: self.player_flying,
                     level: meta,
                 },
             })?;
@@ -435,8 +463,11 @@ impl Catalog {
     }
 
     pub fn create(&self, name: &str, seed: u64, generator: GeneratorId) -> Result<Entry> {
+        self.create_level(Level::new(name, seed, generator))
+    }
+
+    pub fn create_level(&self, level: Level) -> Result<Entry> {
         fs::create_dir_all(&self.root)?;
-        let level = Level::new(name, seed, generator);
         // Directory identity is unrelated to user input. Two creations in one
         // millisecond must still have separate save directories.
         for index in 0.. {

@@ -66,6 +66,9 @@ impl Play {
             world.load_square(game.center(), 1)?;
         } else if let Some(saved) = world.level().and_then(|l| l.player_position) {
             game.player.teleport(Vec3::from_array(saved));
+            if let Some(flying) = world.level().and_then(|l| l.player_flying) {
+                game.player.set_flying(flying);
+            }
             world.load_square(game.center(), 1)?;
         } else {
             let recorded = world
@@ -85,7 +88,7 @@ impl Play {
                 game.player.set_flying(false);
                 game.player.yaw = walk_direction(&world, game.player.position);
             }
-            world.record_position(game.player.position.to_array());
+            world.record_position(game.player.position.to_array(), game.player.flying);
         }
         let mut play = Self { world, game };
         play.refresh_climate();
@@ -121,8 +124,10 @@ impl Play {
 
     pub fn prepare_close(&mut self) -> Result<()> {
         self.world.cancel_map();
-        self.world
-            .record_position(self.game.player.position.to_array());
+        self.world.record_position(
+            self.game.player.position.to_array(),
+            self.game.player.flying,
+        );
         self.world.prepare_close()?;
         Ok(())
     }
@@ -334,16 +339,18 @@ mod tests {
         let z = start.z.floor() as i32;
         assert_eq!((x, z), (705, -8));
         assert!(play.world.block(x, start.y as i32 - 1, z).def().is_solid);
-        for y in [-20, 300] {
+        for (y, flying) in [(-20, false), (300, true)] {
             let feet = Vec3::new(start.x, y as f32, start.z);
             for (dy, b) in [(-1, BlockId::GLASS), (0, BlockId::AIR), (1, BlockId::AIR)] {
                 play.world.set_block(x, y + dy, z, b).unwrap();
             }
             play.game.player.teleport(feet);
+            play.game.player.set_flying(flying);
             play.prepare_close().unwrap();
             drop(play);
             play = open();
             assert_eq!(play.game.player.position, feet);
+            assert_eq!(play.game.player.flying, flying);
             let sample = play.world.generator().sample_at(x, z);
             assert_eq!(
                 play.world.resident_climate(x, z),
@@ -356,6 +363,30 @@ mod tests {
                     .unwrap()
             );
         }
+    }
+
+    #[test]
+    fn continents_position_without_flight_flag_keeps_previous_default() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut level =
+            zc_world_store::Level::new("Earlier", 42, zc_voxel::GeneratorId::Continents);
+        level.player_position = Some([705.5, 300., -7.5]);
+        let entry = zc_world_store::Catalog::new(dir.path()).create_level(level)?;
+        let play = Play::open(
+            WorldConfig {
+                seed: 42,
+                generator: zc_voxel::GeneratorId::Continents,
+                save_dir: Some(entry.dir),
+                workers: 1,
+                ..Default::default()
+            },
+            &Settings::default(),
+            [[0; 3]; 256],
+            None,
+        )?;
+        assert!(play.game.player.flying);
+        assert_eq!(play.game.player.position.y, 300.);
+        Ok(())
     }
 
     #[test]

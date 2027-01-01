@@ -34,14 +34,16 @@ Double-tap jump for creative flight. There are no controllable boats.
 `zigcraft:continents` is slot 4. The CLI also accepts `continents`. Generator
 revision 1 is independent of the `craftination_v3` metadata envelope and
 chunk codec 4. The envelope records the vertical interval, generator, seed,
-codec, first start and last player position. A returning player resumes at
-the recorded position. This does not persist the camera orientation or
-change player persistence in earlier generators.
+codec, first start, last player position and flight mode. A returning player
+resumes walking or flying at the recorded position. Saves with a position
+and no flight flag retain the previous flying default. Camera orientation
+is not saved. Earlier generators keep their existing persistence rules.
 
 For a new start, the game checks the chosen island against generated
 blocks. It searches up to 12 blocks from the candidate for solid ground,
 dry feet and headroom. Creation reports an error if the atlas finds no
-walkable island or the local search fails.
+walkable island or the local search fails. Both menus wait for a valid
+start before adding a Continents world to the library.
 
 Y is signed in game and local in storage. Add 64 to obtain the row in a
 Continents column. The 24 consecutive 16³ sections span Y=−64…319, with

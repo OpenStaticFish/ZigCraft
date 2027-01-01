@@ -307,15 +307,33 @@ impl World {
     pub fn level(&self) -> Option<&Level> {
         self.store.as_ref().map(SaveWorker::level)
     }
-    pub fn record_position(&mut self, position: [f32; 3]) {
+    /// Publish only a fresh, unedited world after checking the walking start.
+    /// Keep the loaded spawn chunks and their workers for the first frame.
+    pub fn publish_start(
+        &mut self,
+        catalog: &zc_world_store::Catalog,
+        feet: [f32; 3],
+    ) -> Result<()> {
+        if self.store.is_some() || self.edits.bytes() != 0 || self.pool.outstanding() != 0 {
+            return Err(zc_world_store::Error::Busy.into());
+        }
+        let mut level = Level::new(&self.config.name, self.config.seed, self.config.generator);
+        level.record_position(feet, false);
+        if level.player_position.is_none() {
+            return Err(zc_world_store::Error::Metadata("invalid starting position").into());
+        }
+        let entry = catalog.create_level(level)?;
+        let store = SaveWorker::open(&entry.dir, entry.level)?;
+        self.pool.reader.get_or_init(|| store.reader());
+        self.config.save_dir = Some(entry.dir);
+        self.store = Some(store);
+        Ok(())
+    }
+    pub fn record_position(&mut self, position: [f32; 3], flying: bool) {
         if let Some(store) = &mut self.store
             && self.generator.id() == GeneratorId::Continents
         {
-            let spawn = self
-                .generator
-                .spawn()
-                .unwrap_or((position[0].floor() as i32, position[2].floor() as i32));
-            store.record_position(spawn, position);
+            store.record_position(position, flying);
             self.entered = true;
         }
     }
