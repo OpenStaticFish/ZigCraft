@@ -8,6 +8,7 @@ on:
       - ".github/actions/**"
       - ".github/actionlint.yaml"
       - ".github/opencode/**"
+      - ".github/staticfish-ai.json"
       - "scripts/*.sh"
       - "scripts/*.py"
       - "scripts/*.jq"
@@ -26,6 +27,7 @@ on:
       - ".github/actions/**"
       - ".github/actionlint.yaml"
       - ".github/opencode/**"
+      - ".github/staticfish-ai.json"
       - "scripts/*.sh"
       - "scripts/*.py"
       - "scripts/*.jq"
@@ -79,6 +81,14 @@ jobs:
 
       - name: Check OpenCode provider config
         run: jq -e '.providers.zigcraft.models[.model | split("/")[1]] != null' .github/opencode/provider.json
+
+      - name: Check StaticFish review policy
+        run: |
+          jq -e '.review_gate == {"min_confidence":0,"block_at":"high"} and
+            .review_verdict_json == true and
+            (.review_required_workflows // []) == [] and
+            .prompts.review == ".github/prompts/staticfish-review.md"' .github/staticfish-ai.json
+          test -s .github/prompts/staticfish-review.md
 
       - name: Require isolated caches for untrusted input
         run: |

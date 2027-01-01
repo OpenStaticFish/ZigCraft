@@ -1,0 +1,37 @@
+name: StaticFish review
+on:
+  pull_request_target:
+    branches: [dev]
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+    inputs:
+      pr_number: { type: number, required: true }
+      head_sha: { type: string, required: true }
+
+permissions: {}
+jobs:
+  review:
+    if: >-
+      vars.STATICFISH_REVIEW_ENABLED == 'true' &&
+      github.repository == 'OpenStaticFish/Craftination' &&
+      github.ref == 'refs/heads/dev' &&
+      (github.event_name == 'workflow_dispatch' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
+    permissions:
+      actions: read
+      contents: read
+      issues: read
+      pull-requests: read
+      id-token: write
+    uses: OpenStaticFish/staticfish-ai/.github/workflows/run.yml@main
+    with:
+      task: review
+      profile: zigcraft
+      environment: staticfish
+      publish: true
+      reuse-review: true
+      bot-id: 362172316
+      pr-number: ${{ inputs.pr_number || 0 }}
+      head-sha: ${{ inputs.head_sha }}
+      tailscale: true
+      tailscale-tag: tag:opencode-ci

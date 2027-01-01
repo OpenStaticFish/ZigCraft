@@ -1,0 +1,5 @@
+{
+  "review_gate": { "min_confidence": 0, "block_at": "high" },
+  "review_verdict_json": true,
+  "prompts": { "review": ".github/prompts/staticfish-review.md" }
+}

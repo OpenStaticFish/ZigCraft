@@ -25,6 +25,7 @@ concurrency:
 jobs:
   bind:
     if: >-
+      vars.STATICFISH_REVIEW_ENABLED != 'true' &&
       github.repository == 'OpenStaticFish/Craftination' &&
       github.event.repository.default_branch == 'dev' && github.ref == 'refs/heads/dev' &&
       (github.event_name == 'workflow_dispatch' ||

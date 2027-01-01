@@ -1,0 +1,28 @@
+name: Protected squash
+on:
+  workflow_run:
+    workflows: [Build, DCO]
+    types: [completed]
+
+permissions: {}
+jobs:
+  merge:
+    if: >-
+      vars.STATICFISH_REVIEW_ENABLED == 'true' &&
+      vars.STATICFISH_SQUASH_ENABLED == 'true' &&
+      github.repository == 'OpenStaticFish/Craftination' &&
+      github.ref == 'refs/heads/dev' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+      statuses: read
+    uses: OpenStaticFish/staticfish-ai/.github/workflows/squash.yml@main
+    with:
+      profile: zigcraft
+      environment: staticfish
+      auto-squash: true
+      bot-id: 362172316
