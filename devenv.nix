@@ -96,6 +96,7 @@ let
   '';
 
   graphics = {
+    craftination.addMesaHardware = false;
     packages = lib.optionals pkgs.stdenv.isLinux [
       pkgs.mesa
       pkgs.weston
@@ -117,6 +118,16 @@ let
   ];
 in
 {
+  imports = [
+    {
+      options.craftination.addMesaHardware = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = "Expose pinned Mesa hardware drivers for plain Linux game launches.";
+      };
+    }
+  ];
+
   # rust-toolchain.toml pins rustc, rustfmt, Clippy and rust-analyzer.
   # RmlUi is linked only by Cargo builds enabling the rmlui feature.
   packages = [
@@ -133,8 +144,7 @@ in
     rmluiBridge
     rmlui
   ] ++ lib.optionals pkgs.stdenv.isLinux [ pkgs.patchelf pkgs.sccache ]
-    # The graphics profile already exposes the full Mesa package.
-    ++ lib.optional (pkgs.stdenv.isLinux && !(config.env ? ZIGCRAFT_LAVAPIPE_ICD)) mesaHardware;
+    ++ lib.optional (pkgs.stdenv.isLinux && config.craftination.addMesaHardware) mesaHardware;
 
   env = lib.optionalAttrs pkgs.stdenv.isLinux {
     # Vulkan opens its loader at runtime, including for offscreen tests.
@@ -154,8 +164,11 @@ in
 
   profiles = {
     default.module = graphics;
-    unit.module = { };
-    coverage.module = { packages = [ pkgs.cargo-llvm-cov ]; };
+    unit.module = { craftination.addMesaHardware = false; };
+    coverage.module = {
+      craftination.addMesaHardware = false;
+      packages = [ pkgs.cargo-llvm-cov ];
+    };
     graphics.module = graphics;
   };
 }
