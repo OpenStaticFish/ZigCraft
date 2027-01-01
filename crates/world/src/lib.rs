@@ -322,10 +322,9 @@ impl World {
         if level.player_position.is_none() {
             return Err(zc_world_store::Error::Metadata("invalid starting position").into());
         }
-        let entry = catalog.create_level(level)?;
-        let store = SaveWorker::open(&entry.dir, entry.level)?;
+        let (dir, store) = catalog.create_writer(level)?;
         self.pool.reader.get_or_init(|| store.reader());
-        self.config.save_dir = Some(entry.dir);
+        self.config.save_dir = Some(dir);
         self.store = Some(store);
         Ok(())
     }

@@ -64,26 +64,15 @@ impl Play {
             game.environment.clock.set(time);
             game.environment.clock.frozen = true;
             world.load_square(game.center(), 1)?;
-        } else if let Some(saved) = world.level().and_then(|l| l.player_position) {
+        } else if let Some(level) = world.level()
+            && let Some(saved) = level.player_position
+            && !fell_below_world(&world, saved[1], level.player_flying.unwrap_or(true))
+        {
             game.player.teleport(Vec3::from_array(saved));
-            if let Some(flying) = world.level().and_then(|l| l.player_flying) {
-                game.player.set_flying(flying);
-            }
+            game.player.set_flying(level.player_flying.unwrap_or(true));
             world.load_square(game.center(), 1)?;
         } else {
-            let recorded = world
-                .level()
-                .filter(|l| l.spawn_ready)
-                .map(|level| (level.spawn_x, level.spawn_z));
-            let (x, z) = if world.generator().continents().is_some() {
-                recorded
-                    .or_else(|| world.generator().spawn())
-                    .context("Continents could not find a walkable starting island for this seed")?
-            } else {
-                recorded.unwrap_or((8, 8))
-            };
-            world.load_square(ChunkPos::from_world(x, z), 1)?;
-            game.player.teleport(find_spawn(&world, x, z)?);
+            game.player.teleport(load_start(&mut world)?);
             if world.generator().continents().is_some() {
                 game.player.set_flying(false);
                 game.player.yaw = walk_direction(&world, game.player.position);
@@ -105,6 +94,17 @@ impl Play {
         let ticks = self
             .game
             .advance(&mut ResidentTerrain(&mut self.world), seconds, input)?;
+        let feet = self.game.player.position;
+        if fell_below_world(&self.world, feet.y, self.game.player.flying) {
+            // Prefer checked ground in the already resident neighborhood. A
+            // shaft under deep water may require returning to the home island.
+            let pos = BlockPos::from_point(feet);
+            let safe =
+                find_spawn(&self.world, pos.x, pos.z).or_else(|_| load_start(&mut self.world))?;
+            self.game.player.teleport(safe);
+            self.game.target = None;
+            self.refresh_climate();
+        }
         self.world.tick(self.game.center())?;
         Ok(ticks)
     }
@@ -131,6 +131,26 @@ impl Play {
         self.world.prepare_close()?;
         Ok(())
     }
+}
+
+fn fell_below_world(world: &World, feet_y: f32, flying: bool) -> bool {
+    !flying && world.generator().continents().is_some() && feet_y < world.bounds().min_y() as f32
+}
+
+fn load_start(world: &mut World) -> Result<Vec3> {
+    let recorded = world
+        .level()
+        .filter(|l| l.spawn_ready)
+        .map(|level| (level.spawn_x, level.spawn_z));
+    let (x, z) = if world.generator().continents().is_some() {
+        recorded
+            .or_else(|| world.generator().spawn())
+            .context("Continents could not find a walkable starting island for this seed")?
+    } else {
+        recorded.unwrap_or((8, 8))
+    };
+    world.load_square(ChunkPos::from_world(x, z), 1)?;
+    find_spawn(world, x, z)
 }
 
 // A walkable terrace can still have a one-block step directly in front
@@ -363,6 +383,47 @@ mod tests {
                     .unwrap()
             );
         }
+    }
+
+    #[test]
+    fn continents_recovers_below_an_edited_foundation_and_on_reopen() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let config = WorldConfig {
+            seed: 42,
+            generator: zc_voxel::GeneratorId::Continents,
+            save_dir: Some(dir.path().to_owned()),
+            workers: 1,
+            render_distance: 2,
+            ..Default::default()
+        };
+        let open = || Play::open(config.clone(), &Settings::default(), [[0; 3]; 256], None);
+        let mut play = open()?;
+        let start = play.game.player.position;
+        let bottom = play.world.bounds().min_y();
+        for y in bottom..=bottom + 3 {
+            play.world.set_block(705, y, -8, BlockId::AIR)?;
+        }
+        play.game
+            .player
+            .teleport(start.with_y(bottom as f32 + 0.25));
+        for _ in 0..60 {
+            play.advance(zc_game::TICK, Input::default())?;
+            if play.game.player.position.y > 0. {
+                break;
+            }
+        }
+        assert_eq!(play.game.player.position, start);
+        assert!(!play.game.player.flying);
+        assert_eq!(play.game.player.velocity, Vec3::ZERO);
+        // Simulate metadata saved by an earlier build during a fall.
+        play.game.player.teleport(start.with_y(-500.));
+        play.prepare_close()?;
+        drop(play);
+        let play = open()?;
+        assert_eq!(play.game.player.position, start);
+        assert!(!play.game.player.flying);
+        assert_eq!(play.world.block(705, bottom, -8), BlockId::AIR);
+        Ok(())
     }
 
     #[test]

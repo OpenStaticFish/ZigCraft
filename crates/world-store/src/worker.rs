@@ -84,7 +84,7 @@ impl SaveWorker {
                 }
                 level.preflight()?;
                 original.needs_backup(dir)?;
-                (level, original)
+                (level, Some(original))
             }
             Err(Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => {
                 // Refuse to relabel an orphaned region directory with a new
@@ -95,8 +95,7 @@ impl SaveWorker {
                     return Err(Error::Metadata("missing level.dat for existing save"));
                 }
                 requested.preflight()?;
-                let original = requested.create(dir)?;
-                (requested, original)
+                (requested, None)
             }
             Err(e) => return Err(e),
         };
@@ -108,6 +107,18 @@ impl SaveWorker {
         let thread = thread::Builder::new()
             .name("world-save".to_owned())
             .spawn(move || save_loop(&root, jobs, replies))?;
+        // Publish a new entry only after all writer setup has succeeded.
+        let original = match original {
+            Some(original) => original,
+            None => match level.create(dir) {
+                Ok(original) => original,
+                Err(error) => {
+                    drop(tx);
+                    let _ = thread.join();
+                    return Err(error);
+                }
+            },
+        };
         Ok(Self {
             dir: dir.to_owned(),
             level,

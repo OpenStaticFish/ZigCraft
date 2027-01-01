@@ -77,7 +77,9 @@ for checking the original generator's initial lighting independently.
 
 The default 1 GiB budget estimates resident CPU storage. `stats().bytes`
 counts block and light arrays, an 8 KiB allowance per chunk for supporting
-data, retained mesh capacities and sparse transient edits. Worker snapshots,
+data, retained mesh capacities and sparse transient edits. Continents adds
+2 KiB of weather data per chunk and counts cached atlas plans. Streaming
+reclaims those plans before reducing terrain distance. Worker snapshots,
 queues, temporary allocations, map images, allocator overhead and GPU memory
 can raise total process usage above this estimate.
 

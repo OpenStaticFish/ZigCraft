@@ -135,12 +135,16 @@ impl World {
             .mesh_bytes
             .checked_div(self.chunks.len())
             .unwrap_or(4096 * size_of::<zc_meshing::Vertex>());
+        // Recomputable atlas plans may use spare room but cannot determine
+        // the persistent terrain radius after browsing a distant map.
         let available = self
             .config
             .memory_budget_bytes
-            .saturating_sub(self.edits.bytes() + self.generator.cache_bytes());
-        let capacity = available / self.base_bytes().saturating_add(average);
-        fit_disk(self.config.render_distance, capacity)
+            .saturating_sub(self.edits.bytes());
+        let per_chunk = self.base_bytes().saturating_add(average);
+        let radius = fit_disk(self.config.render_distance, available / per_chunk);
+        self.trim_plans(self.edits.bytes() + disk_count(radius) * per_chunk);
+        radius
     }
 
     fn plan_disk(&mut self, center: ChunkPos) -> Result<()> {
@@ -309,7 +313,7 @@ impl World {
         if self.pool.available() == 0 {
             return Ok(());
         }
-        let bytes = self.resident_bytes();
+        let bytes = self.terrain_bytes();
         let mut loading = self.generating();
         for &pos in &self.targets {
             if self.pool.available() == 0 {
@@ -341,9 +345,9 @@ impl World {
                 };
                 (Work::Mesh(mesh), Some(self.inputs(pos)))
             } else {
-                if bytes.saturating_add((loading + 1) * self.base_bytes())
-                    > self.config.memory_budget_bytes
-                {
+                let required = bytes.saturating_add((loading + 1) * self.base_bytes());
+                if required > self.config.memory_budget_bytes {
+                    self.trim_plans(required);
                     if self.tasks.is_empty() && !self.can_reclaim() {
                         return Err(Error::Capacity);
                     }
@@ -370,6 +374,7 @@ impl World {
                 },
             );
         }
+        self.trim_plans(bytes + loading * self.base_bytes());
         Ok(())
     }
 
@@ -407,9 +412,9 @@ impl World {
                     .filter(|task| task.inputs.is_none())
                     .count()
                     * self.base_bytes();
-                if self.resident_bytes() - current + replacement + reserved
-                    > self.config.memory_budget_bytes
-                {
+                let required = self.terrain_bytes() - current + replacement + reserved;
+                self.trim_plans(required);
+                if required > self.config.memory_budget_bytes {
                     if self.can_reclaim() {
                         self.discarded += 1;
                         return Ok(());
@@ -679,11 +684,16 @@ impl World {
         }
     }
 
-    fn resident_bytes(&self) -> usize {
-        self.chunks.len() * self.base_bytes()
-            + self.mesh_bytes
-            + self.edits.bytes()
-            + self.generator.cache_bytes()
+    fn terrain_bytes(&self) -> usize {
+        self.chunks.len() * self.base_bytes() + self.mesh_bytes + self.edits.bytes()
+    }
+
+    fn trim_plans(&self, required: usize) {
+        if let Some(atlas) = self.generator.continents()
+            && atlas.cache_bytes() > self.config.memory_budget_bytes.saturating_sub(required)
+        {
+            atlas.clear_plans();
+        }
     }
 
     fn generating(&self) -> usize {
@@ -700,7 +710,7 @@ impl World {
             generating,
             meshing: self.tasks.len() - generating,
             resident: self.chunks.len(),
-            bytes: self.resident_bytes(),
+            bytes: self.terrain_bytes() + self.generator.cache_bytes(),
             upload_queue: self.changed.len(),
             light_queue: self.light_queue.len(),
             save_failures: self.save_failures(),
@@ -732,6 +742,40 @@ mod tests {
     use super::*;
     use crate::WorldConfig;
     use zc_voxel::{BlockId, GeneratorId};
+
+    #[test]
+    fn distant_continents_plans_yield_to_resident_terrain() -> Result<()> {
+        let mut world = World::new(WorldConfig {
+            generator: GeneratorId::Continents,
+            seed: 42,
+            workers: 1,
+            render_distance: 2,
+            ..Default::default()
+        })?;
+        let center = ChunkPos::from_world(705, -8);
+        world.settle(center)?;
+        let radius = world.active_render_distance();
+        assert_eq!(radius, 2);
+        let budget = world.terrain_bytes() + 4096;
+        world.config.memory_budget_bytes = budget;
+        let warm_map = |world: &World| {
+            for x in 1..=8 {
+                world.generator().sample_at(x * 8192, -16384);
+            }
+            assert!(world.stats().bytes > budget);
+        };
+        warm_map(&world);
+        assert_eq!(world.budgeted_radius(), radius);
+        assert!(world.stats().bytes <= budget);
+        warm_map(&world);
+        world.set_tiles([[1; 3]; 256]);
+        world.settle(center)?;
+        let stats = world.stats();
+        assert_eq!(stats.active_distance, radius);
+        assert_eq!(stats.ready, disk_count(radius));
+        assert!(stats.bytes <= budget);
+        Ok(())
+    }
 
     #[test]
     fn arrival_one_excludes_diagonal_chunks() -> Result<()> {

@@ -43,7 +43,10 @@ For a new start, the game checks the chosen island against generated
 blocks. It searches up to 12 blocks from the candidate for solid ground,
 dry feet and headroom. Creation reports an error if the atlas finds no
 walkable island or the local search fails. Both menus wait for a valid
-start before adding a Continents world to the library.
+start and a running save writer before adding a Continents world to the
+library. Walking through a hole below Y=−64 returns you to checked ground
+nearby or at the starting island. A save opened mid-fall below that limit
+uses the checked starting area. Flight is exempt.
 
 Y is signed in game and local in storage. Add 64 to obtain the row in a
 Continents column. The 24 consecutive 16³ sections span Y=−64…319, with

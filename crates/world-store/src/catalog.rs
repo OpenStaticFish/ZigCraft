@@ -466,6 +466,26 @@ impl Catalog {
         self.create_level(Level::new(name, seed, generator))
     }
 
+    /// Only this attempt owns the new directory. Keep it on success, after
+    /// the writer has locked it, started its thread and published level.dat.
+    pub fn create_writer(&self, level: Level) -> Result<(PathBuf, crate::SaveWorker)> {
+        self.create_writer_with(level, crate::SaveWorker::open)
+    }
+
+    fn create_writer_with(
+        &self,
+        level: Level,
+        open: impl FnOnce(&Path, Level) -> Result<crate::SaveWorker>,
+    ) -> Result<(PathBuf, crate::SaveWorker)> {
+        fs::create_dir_all(&self.root)?;
+        let dir = tempfile::Builder::new()
+            .prefix(&format!("world_{}_", level.created_timestamp))
+            .tempdir_in(&self.root)?;
+        atomic::sync_dir(&self.root)?;
+        let writer = open(dir.path(), level)?;
+        Ok((dir.keep(), writer))
+    }
+
     pub fn create_level(&self, level: Level) -> Result<Entry> {
         fs::create_dir_all(&self.root)?;
         // Directory identity is unrelated to user input. Two creations in one
@@ -512,5 +532,27 @@ impl Catalog {
         let _checked = self.checked_world(dir)?;
         fs::remove_dir_all(dir)?;
         atomic::sync_dir(&self.root)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_writer_handoff_removes_only_its_own_new_entry() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let catalog = Catalog::new(root.path());
+        let keep = catalog.create("Inlet", 42, GeneratorId::Continents)?;
+        let result = catalog.create_writer_with(keep.level.clone(), |dir, level| {
+            let _writer = crate::SaveWorker::open(dir, level)?;
+            assert!(dir.join("level.dat").is_file());
+            Err(Error::Worker)
+        });
+        assert!(matches!(result, Err(Error::Worker)));
+        assert_eq!(fs::read_dir(root.path())?.count(), 1);
+        assert_eq!(catalog.scan()?.len(), 1);
+        assert_eq!(Level::read(&keep.dir)?, keep.level);
+        Ok(())
     }
 }
