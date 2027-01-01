@@ -3,6 +3,12 @@ name: OpenCode via private proxy
 on:
   workflow_call:
     inputs:
+      candidate:
+        type: string
+        required: false
+      bound-pr:
+        type: string
+        required: false
       task:
         required: true
         type: string
@@ -16,6 +22,9 @@ on:
         description: Only the slash caller supplies the token that opens edit PRs
         required: false
     outputs:
+      review-result:
+        description: Validated severity gate result for the review caller
+        value: ${{ jobs.run.outputs.review-result }}
       tests-artifact:
         description: Proposed tests, if the test writer produced a patch
         value: ${{ jobs.run.outputs.tests-artifact }}
@@ -33,6 +42,7 @@ jobs:
     env:
       TASK: ${{ inputs.task }}
     outputs:
+      review-result: ${{ steps.infer.outputs.review-result }}
       tests-artifact: ${{ steps.tests.outputs.artifact-id && format('opencode-tests-{0}-{1}', github.run_id, github.run_attempt) }}
     steps:
       - name: Verify task and trusted revision before joining
@@ -40,7 +50,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           case "$TASK:$GITHUB_EVENT_NAME" in
-            review:pull_request_target|review:workflow_dispatch|triage:issues|slash:issue_comment) ;;
+            review:workflow_run|review:workflow_dispatch|triage:issues|slash:issue_comment) ;;
             audit:schedule|audit:workflow_dispatch|test-writer:schedule|test-writer:workflow_dispatch) ;;
             smoke:workflow_dispatch) ;;
             *) exit 1 ;;
@@ -75,11 +85,14 @@ jobs:
           use-cache: "false"
           log-mode: quiet
       - name: Run OpenCode task
+        id: infer
         env:
           OPENCODE_PROXY_BASE_URL: ${{ secrets.OPENCODE_PROXY_BASE_URL }}
           OPENCODE_PROXY_KEY: ${{ secrets.OPENCODE_PROXY_KEY }}
           GH_TOKEN: ${{ github.token }}
           PROXY_JOINED: ${{ steps.join.outcome }}
+          BOUND_PR: ${{ inputs.bound-pr }}
+          CANDIDATE: ${{ inputs.candidate }}
         run: |
           if [[ "$PROXY_JOINED" != success ]] ||
             ! sudo -n tailscale set --accept-routes=false ||

@@ -3,32 +3,47 @@ set -euo pipefail
 
 repo="repos/$GITHUB_REPOSITORY"
 event=$GITHUB_EVENT_PATH
+base=$GITHUB_SHA
+[[ $GITHUB_REPOSITORY == OpenStaticFish/Craftination && $GITHUB_REF == refs/heads/dev ]]
 case "$GITHUB_EVENT_NAME" in
-    pull_request_target)
-        number=$(jq -er '.pull_request.number' "$event")
-        head=$(jq -er '.pull_request.head.sha' "$event")
-        base=$(jq -er '.pull_request.base.sha' "$event")
+    workflow_run)
+        jq -e --arg repo "$GITHUB_REPOSITORY" '.workflow_run |
+            .event == "pull_request" and .path == ".github/workflows/dco.yml"
+            and .conclusion == "success" and .run_attempt == 1
+            and .head_repository.full_name == $repo and .actor.type == "User"' "$event" >/dev/null
+        head=$(jq -er '.workflow_run.head_sha' "$event")
+        branch=$(jq -er '.workflow_run.head_branch | @uri' "$event")
+        # GitHub can omit pull_requests. Resolve only this branch and head,
+        # and pin the number for subsequent jobs even if the branch moves.
+        number=${BOUND_PR:-}
+        if [[ ${1:-} == pending ]]; then
+            number=$(gh api "$repo/pulls?state=open&base=dev&head=OpenStaticFish:$branch" |
+                jq -r --arg head "$head" '[.[] | select(.head.sha == $head and
+                    .draft == false and .user.type == "User")] |
+                    if length == 1 then .[0].number else empty end')
+            [[ -n $number ]] || exit 0
+        fi
         ;;
     workflow_dispatch)
         number=$(jq -er '.inputs.pr_number' "$event")
         head=$(jq -er '.inputs.head_sha' "$event")
-        base=$GITHUB_SHA
         ;;
     *) exit 1 ;;
 esac
 [[ $number =~ ^[1-9][0-9]{0,9}$ && $head =~ ^[a-f0-9]{40}$ && $base =~ ^[a-f0-9]{40}$ ]]
 run="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
 status() {
-    gh api "$repo/statuses/$head" -f context="$1" -f state="$2" -f description="$3" -f target_url="$run" --silent
+    gh api "$repo/statuses/${4:-$head}" -f context="$1" -f state="$2" -f description="$3" -f target_url="$run" --silent
 }
 
 if [[ ${1:-} == failed ]]; then
-    # bind verified the immutable event head. Preserve a completed, negative verdict.
-    state=$(gh api "$repo/commits/$head/status" | jq -r --arg run "$run" \
+    # Preserve a completed negative verdict on the candidate bound by this run.
+    [[ $CANDIDATE =~ ^[a-f0-9]{40}$ ]]
+    state=$(gh api "$repo/commits/$CANDIDATE/status" | jq -r --arg run "$run" \
         '.statuses[] | select(.context == "ai-merge-gate" and .target_url == $run) | .state')
-    if [[ $state != failure ]]; then
+    if [[ $state == pending ]]; then
         status ai-review failure 'Pinned diff review failed'
-        status ai-merge-gate failure 'Pinned diff review could not be validated'
+        status ai-merge-gate failure 'Pinned diff review could not be validated' "$CANDIDATE"
     fi
     exit 0
 fi
@@ -37,23 +52,119 @@ tmp=$(mktemp -d)
 diff_dir=
 trap 'rm -rf -- "$tmp" ${diff_dir:+"$diff_dir"}' EXIT
 check_target() {
-    for actor in "$GITHUB_ACTOR" "$GITHUB_TRIGGERING_ACTOR"; do
-        [[ -n $actor && $actor != 'dependabot[bot]' ]]
+    local actors=("$GITHUB_ACTOR")
+    if [[ $GITHUB_TRIGGERING_ACTOR != "$GITHUB_ACTOR" ]]; then
+        actors+=("$GITHUB_TRIGGERING_ACTOR")
+    fi
+    if [[ $GITHUB_EVENT_NAME == workflow_run ]]; then
+        source_actor=$(jq -er .workflow_run.actor.login "$event")
+        if [[ $source_actor != "$GITHUB_ACTOR" ]]; then actors+=("$source_actor"); fi
+    fi
+    for actor in "${actors[@]}"; do
+        [[ -n $actor && $actor != *'[bot]' ]]
         gh api "$repo/collaborators/$(jq -rn --arg a "$actor" '$a|@uri')/permission" |
             jq -e '.permission | IN("admin","maintain","write")' >/dev/null
     done
     gh api "$repo/pulls/$number" > "$tmp/pr"
     jq -e --arg repo "$GITHUB_REPOSITORY" --arg head "$head" --argjson n "$number" '
-        .number == $n and .state == "open" and .draft == false and .user.login != "dependabot[bot]"
+        .number == $n and .state == "open" and .draft == false and .user.type == "User"
+        and (.user.login | endswith("[bot]") | not)
         and .head.repo.full_name == $repo and .head.sha == $head
         and .base.repo.full_name == $repo and .base.ref == "dev"' "$tmp/pr" >/dev/null
 }
 
-check_target
-status ai-merge-gate pending 'Awaiting pinned diff review'
-[[ ${1:-} != pending ]] || exit 0
 check_base() { jq -e --arg base "$base" '.base.sha == $base' "$tmp/pr" >/dev/null; }
+check_candidate() {
+    local sha
+    sha=$(gh api "$repo/git/ref/pull/$number/merge" --jq .object.sha) || return 1
+    if [[ ${1:-} == bind ]]; then CANDIDATE=$sha; fi
+    [[ $sha =~ ^[a-f0-9]{40}$ && $sha == "$CANDIDATE" ]] || return 1
+    gh api "$repo/git/commits/$sha" |
+        jq -e --arg base "$base" --arg head "$head" '[.parents[].sha] == [$base, $head]' >/dev/null
+}
+check_dco() {
+    # Dispatch must meet the same DCO prerequisite as workflow_run. Also
+    # validate the immutable commit range independently of PR workflow code.
+    gh api "$repo/actions/workflows/dco.yml/runs?event=pull_request&head_sha=$head&per_page=1" |
+        jq -e --arg head "$head" --arg repo "$GITHUB_REPOSITORY" '
+            .workflow_runs[0] | .head_sha == $head and .head_repository.full_name == $repo
+            and .path == ".github/workflows/dco.yml" and .conclusion == "success"' >/dev/null
+    gh api --paginate "$repo/compare/$base...$head?per_page=100" |
+        jq -se --arg head "$head" '
+            [.[].commits[]] as $commits |
+            ($commits | length) == .[0].total_commits and $commits[-1].sha == $head
+            and all($commits[]; (.parents | length) > 1 or
+                (.commit.message | split("\n") | any(test("^Signed-off-by: .+ <.+@.+>$"; "i"))))
+        ' >/dev/null
+}
+check_protection() {
+    # GitHub enforces the Actions app at merge time. Also verify this run
+    # owns both pending statuses before requesting or releasing auto-merge.
+    gh api "$repo/rules/branches/dev" | jq -e '
+        [.[] | select(.type == "required_status_checks") |
+            .parameters.required_status_checks[]] as $checks |
+        (["ai-merge-gate","build","unit-test"] - [$checks[].context] | length == 0)
+        and all($checks[] | select(.context == "ai-merge-gate");
+            .integration_id == 15368)
+        ' >/dev/null || { echo "Cannot verify required dev checks for GitHub Actions" >&2; exit 1; }
+    local sha
+    for sha in "$head" "$CANDIDATE"; do
+        gh api "$repo/commits/$sha/statuses?per_page=100" | jq -e --arg run "$run" '
+            first(.[] | select(.context == "ai-merge-gate")) |
+            .state == "pending" and .target_url == $run and .creator.id == 41898282
+            and .creator.login == "github-actions[bot]"' >/dev/null || {
+                echo 'Missing pending gate for this attempt. Re-run all jobs or dispatch a fresh review.' >&2
+                exit 1
+            }
+    done
+}
+check_target
 check_base
+if [[ ${1:-} == pending ]]; then
+    # Clear any legacy passing head status. GitHub prefers a test-merge
+    # status and falls back to the head if the merge ref is regenerated.
+    status ai-merge-gate pending 'Review required on current test merge'
+    # GitHub may still be preparing the test merge after a push.
+    for delay in 2 4 8 16 0; do
+        if check_candidate bind; then break; fi
+        (( delay > 0 )) || exit 1
+        sleep "$delay"
+        check_target
+        check_base
+    done
+else
+    check_candidate
+fi
+if [[ ${1:-} == publish ]]; then
+    [[ ${REVIEW_RESULT:-} == success ]]
+    check_dco
+    check_protection
+    if jq -e '.auto_merge == null' "$tmp/pr" >/dev/null; then
+        id=$(jq -er .node_id "$tmp/pr")
+        # shellcheck disable=SC2016 # GraphQL variables
+        gh api graphql -f id="$id" -f head="$head" -f query='
+            mutation($id: ID!, $head: GitObjectID!) {
+              enablePullRequestAutoMerge(input: {
+                pullRequestId: $id, expectedHeadOid: $head, mergeMethod: SQUASH
+              }) { pullRequest { autoMergeRequest { mergeMethod } } }
+            }' | jq -e '.data.enablePullRequestAutoMerge.pullRequest.autoMergeRequest.mergeMethod == "SQUASH"' >/dev/null
+    else
+        jq -e 'if .auto_merge.merge_method == "squash" then true
+               else error("Disable existing \(.auto_merge.merge_method) auto-merge before retrying")
+               end' "$tmp/pr" >/dev/null
+    fi
+    check_target
+    check_base
+    check_candidate
+    check_protection
+    status ai-merge-gate success 'No critical or high priority issues' "$CANDIDATE"
+    exit 0
+fi
+status ai-merge-gate pending 'Awaiting pinned diff review' "$CANDIDATE"
+if [[ ${1:-} == pending ]]; then
+    printf 'eligible=true\nnumber=%s\ncandidate=%s\n' "$number" "$CANDIDATE" >> "$GITHUB_OUTPUT"
+    exit 0
+fi
 max_diff=$((4 * 1024 * 1024))
 gh api -H 'Accept: application/vnd.github.diff' "$repo/compare/$base...$head" |
     head -c "$((max_diff + 1))" > "$tmp/diff"
@@ -85,7 +196,7 @@ gh api --paginate "$repo/pulls/$number/reviews?per_page=100" > "$tmp/reviews"
     echo 'Previous automated reviews:'
     jq -s -f scripts/opencode_review_history.jq "$tmp/comments" "$tmp/reviews"
     if [[ -n $diff_dir ]]; then
-        printf 'The complete pinned diff (%s lines) is at %s/pr.diff. Use the read tool with line offsets to review every page. If coverage is incomplete, do not recommend MERGE.\n' \
+        printf 'The complete pinned diff (%s lines) is at %s/pr.diff. Read every page with line offsets. If coverage is incomplete, omit the JSON verdict.\n' \
             "$(wc -l < "$diff_dir/pr.diff")" "$diff_dir"
     else
         cat "$tmp/diff"
@@ -106,24 +217,13 @@ awk -v verdict="$tmp/verdict" -v prose="$tmp/prose" '
     stage == 1 { print > verdict }
     END { if (stage != 2) exit 1 }
 ' "$tmp/result"
-# jq normally collapses duplicate keys: count the six scalar fields before parsing.
-jq -n --stream -e '[inputs | select(length == 2)] | length == 6' "$tmp/verdict" >/dev/null
-decision=$(jq -ser --arg head "$head" '
-    def nat: type == "number" and . >= 0 and floor == .;
-    if length == 1 and (.[0] | type == "object" and length == 6 and .reviewed_sha == $head
-        and ([.critical_issues,.high_priority_issues,.medium_priority_issues] | all(nat))
-        and (.overall_confidence_score | nat and . <= 100)
-        and (.recommendation | IN("MERGE","MERGE WITH FIXES","DO NOT MERGE")))
-    then .[0] | if .recommendation == "MERGE" and .overall_confidence_score >= 80 and
-        ([.critical_issues,.high_priority_issues] | all(. == 0))
-        then "success" else "failure" end
-    else error("invalid review verdict") end' "$tmp/verdict")
+decision=$(python3 scripts/opencode_verdict.py "$head" "$tmp/prose" "$number" < "$tmp/verdict")
 
 {
     printf '%s\n<!-- zigcraft-static-review -->\n### AI merge gate · %s\n\nBase %s.\n\n' "$marker" "$head" "$base"
     sed -e 's/\&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/@/\&#64;/g' "$tmp/prose"
     echo '```json'
-    jq . "$tmp/verdict"
+    cat "$tmp/verdict"
     echo '```'
 } > "$tmp/comment"
 check_target
@@ -138,5 +238,8 @@ fi
 check_target
 check_base
 status ai-review success 'Pinned diff review complete'
-status ai-merge-gate "$decision" "Pinned diff merge criteria: $decision"
-[[ $decision == success ]]
+if [[ $decision == failure ]]; then
+    status ai-merge-gate failure 'Critical or high priority issues remain' "$CANDIDATE"
+    exit 1
+fi
+echo 'review-result=success' >> "$GITHUB_OUTPUT"

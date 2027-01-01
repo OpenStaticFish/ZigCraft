@@ -183,6 +183,35 @@ stays pinned to stable. Look for the matching profile's log on failure.
   directory. Validation uses a separate Git index, vendored dependencies
   and network-disabled containers for formatting, the focused target and
   workspace tests. Publication requires the same validated tree.
+- [OpenCode review](../.github/workflows/opencode-pr.yml) runs from trusted
+  `dev` after the first DCO run succeeds for a PR event (open, push,
+  reopen or ready for review). Both automatic and manual publication require
+  a successful DCO run for the head and independently verify sign-offs on
+  every non-merge commit in the pinned range. After a DCO rerun, use manual
+  recovery to avoid duplicate inference.
+  It accepts same-repository, non-draft human PRs to `dev` from trusted
+  actors. It reads the pinned diff as data and posts prose and a six-field
+  JSON verdict. Only critical and high priority findings block a complete
+  review. Medium and low findings, confidence and recommendation are advisory.
+  Missing, incomplete, invalid, failed or stale reviews cannot pass.
+  Rollout requires effective `dev` rules for `build`, `unit-test` and
+  `ai-merge-gate`, with the gate restricted to GitHub Actions (app `15368`).
+  This trusts the Actions app across workflows. The publisher refuses
+  unrestricted sources and verifies this run's pending
+  GitHub Actions statuses on both head and candidate before requesting merge
+  and before posting success. If either check fails, publication stops.
+  After successful inference, a separate job requests GitHub squash auto-merge
+  for the reviewed head while `ai-merge-gate` is pending, then rechecks head
+  and base before passing the gate **only on the test merge commit**. Its
+  parents must match the reviewed base and head. The head stays pending as
+  a fallback: if `dev` advances during CI, a new merge candidate needs a
+  fresh review (push an update or use recovery). GitHub enforces `build`, `unit-test`,
+  thread resolution and all other branch rules. For recovery, dispatch
+  `opencode-pr.yml` on `dev` with `pr_number` and the full current `head_sha`.
+  For retries, rerun **all jobs** so both pending statuses belong to the
+  same attempt. Rerunning only failed jobs cannot refresh the binding.
+  If another auto-merge method is already selected, a maintainer must
+  disable that request before recovery.
 - [Workflow Validation](../.github/workflows/workflow-validation.yml)
   checks workflow syntax, routing, publication and proposal restrictions.
   It independently requires [GitHub cache access](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idcache-mode)

@@ -57,7 +57,12 @@ If linked issues are found:
 Then provide 2-3 sentences summarizing the PR purpose, scope, and overall quality.
 
 ## 🔴 Critical Issues (Must Fix - Blocks Merge)
-**IMPORTANT:** Check previous reviews first. If critical issues were reported before, verify if they're fixed. If fixed, say "✅ All previously reported critical issues have been resolved."
+Check previous reviews first. In both blocking sections, put each resolved
+issue on one line starting `✅ **[FIXED]** `. When there are no unresolved
+findings, write only `None identified.` and any such fixed lines. Reserve
+`[CRITICAL]` and `[HIGH]` exclusively for unresolved finding headers in
+the corresponding section. Start each header at column one, exactly as
+shown below. Count those headers in the JSON; never repeat the tags elsewhere.
 
 Only report NEW critical issues that could cause crashes, security vulnerabilities, data loss, or major bugs.
 
@@ -114,7 +119,6 @@ Rate your confidence in this PR being ready to merge (0-100%).
 ### Merge Readiness:
 - [ ] All critical and high priority issues resolved
 - [ ] SOLID average score >= 6.0
-- [ ] Overall confidence >= 80%
 - [ ] No security concerns
 - [ ] Tests present and passing (if applicable)
 
@@ -125,7 +129,13 @@ One-sentence explanation of the verdict.
 
 ## Machine Readable Verdict
 
-Append this exact JSON block at the end of your review. Do not wrap it in another code block and do not add trailing commentary after it.
+If you could not review the entire diff, explain what is missing and omit both
+the completion line and JSON. Otherwise, include all eight `##` sections
+from Summary through Final Assessment in order, with the exact headings
+and nonempty content. After the review prose, write this
+exact line and then one final fenced JSON block with no trailing commentary:
+
+Review complete: $HEAD_SHA
 
 ```json
 {
@@ -140,10 +150,10 @@ Append this exact JSON block at the end of your review. Do not wrap it in anothe
 
 Rules for the JSON block:
 - `reviewed_sha` must match the PR head SHA above.
-- Counts must be integers.
+- Counts must be nonnegative integers.
 - `overall_confidence_score` must be an integer from 0 to 100.
 - If any critical, high, or medium issues remain, the counts must reflect them.
-- Use `MERGE` only when there are no unresolved critical or high priority issues and the score is at least 80. Medium priority issues are advisory and do not by themselves prevent a `MERGE` recommendation.
+- Only unresolved critical or high priority findings block the AI gate. Medium and low findings, confidence, scores and the recommendation are advisory. Never increase severity to enforce optional changes.
 
 ---
 
