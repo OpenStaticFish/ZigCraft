@@ -2,7 +2,7 @@
 //! the last wet voxel, one below the corresponding surface plane.
 use super::{Atlas, Basin, Key, Region, Relief, Site, TILE, ecology, noise, smooth, underground};
 use crate::{GeneratorOptions, MapSample, MapWater};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use zc_voxel::{Biome, BlockId as B, CHUNK_AREA, Chunk, ChunkPos};
 
 /// Temperature and humidity, indexed like the chunk's surface biome.
@@ -61,8 +61,16 @@ impl Surface {
     }
 }
 
+/// One immutable watershed shared only by the current batch of chunk jobs.
+/// Map lookups and subsequent batches cannot keep this snapshot alive.
+#[derive(Default)]
+pub struct GenerationBatch {
+    first: OnceLock<(u64, Key, Arc<Basin>)>,
+}
+
 pub(crate) struct Sampler<'a> {
     pub(super) atlas: &'a Atlas,
+    batch: Option<&'a GenerationBatch>,
     region: Option<(Key, Arc<Region>)>,
     basin: Option<(Key, Arc<Basin>)>,
     caves: bool,
@@ -72,6 +80,7 @@ impl<'a> Sampler<'a> {
     pub(crate) fn new(atlas: &'a Atlas) -> Self {
         Self {
             atlas,
+            batch: None,
             region: None,
             basin: None,
             caves: true,
@@ -81,6 +90,18 @@ impl<'a> Sampler<'a> {
     pub(crate) fn caves(mut self, enabled: bool) -> Self {
         self.caves = enabled;
         self
+    }
+
+    fn watershed(&self, key: Key) -> Arc<Basin> {
+        if let Some(batch) = self.batch {
+            let (seed, owner, basin) = batch
+                .first
+                .get_or_init(|| (self.atlas.seed, key, self.atlas.basin(key)));
+            if *seed == self.atlas.seed && *owner == key {
+                return basin.clone();
+            }
+        }
+        self.atlas.basin(key)
     }
 
     pub(crate) fn sample(&mut self, x: i64, z: i64, padding: f64) -> Surface {
@@ -116,7 +137,7 @@ impl<'a> Sampler<'a> {
             };
         } else {
             if self.basin.as_ref().is_none_or(|e| e.0 != r.owner) {
-                self.basin = Some((r.owner, self.atlas.basin(r.owner)));
+                self.basin = Some((r.owner, self.watershed(r.owner)));
             }
             let basin = &self.basin.as_ref().unwrap().1;
             // The maritime lowlands regain moisture below the lee foothills.
@@ -273,8 +294,13 @@ impl Atlas {
 
     /// Rebuild derived weather data for a disk hit on the loading worker.
     /// Edits and cave openings do not change rainfall or temperature.
-    pub fn climate_columns(&self, pos: ChunkPos) -> Box<ClimateColumns> {
+    pub fn climate_columns(
+        &self,
+        pos: ChunkPos,
+        batch: Option<&GenerationBatch>,
+    ) -> Box<ClimateColumns> {
         let mut sampler = Sampler::new(self).caves(false);
+        sampler.batch = batch;
         Box::new(std::array::from_fn(|i| {
             let x = i64::from(pos.x) * 16 + (i % 16) as i64;
             let z = i64::from(pos.z) * 16 + (i / 16) as i64;
@@ -287,9 +313,11 @@ impl Atlas {
         chunk: &mut Chunk,
         options: GeneratorOptions,
         mut climate: Option<&mut ClimateColumns>,
+        batch: Option<&GenerationBatch>,
     ) {
         let origin = (i64::from(chunk.pos.x) * 16, i64::from(chunk.pos.z) * 16);
         let mut sampler = Sampler::new(self).caves(options.caves);
+        sampler.batch = batch;
         let site = options
             .decorations
             .then(|| Site::plan(&mut sampler, origin))

@@ -240,6 +240,7 @@ impl World {
         self.targets = targets;
         self.center = Some(center);
         self.plan = Some(plan);
+        self.generation_batch = None;
         self.tasks.retain(|pos, ticket| {
             if self.wanted.contains(pos) {
                 return true;
@@ -354,7 +355,13 @@ impl World {
                     break;
                 }
                 loading += 1;
-                (Work::Generate(self.edits.get(pos)), None)
+                if self.generator.continents().is_some() {
+                    self.generation_batch.get_or_insert_with(Arc::default);
+                }
+                (
+                    Work::Generate(self.edits.get(pos), self.generation_batch.clone()),
+                    None,
+                )
             };
             self.serial += 1;
             let cancelled = Arc::new(AtomicBool::new(false));
@@ -373,6 +380,11 @@ impl World {
                     tile_version: self.tile_version,
                 },
             );
+        }
+        // Mesh work can fill the queue between groups of loads. End the
+        // batch only after a scheduling pass has drained the plan.
+        if self.tasks.is_empty() {
+            self.generation_batch = None;
         }
         self.trim_plans(bytes + loading * self.base_bytes());
         Ok(())
@@ -689,10 +701,9 @@ impl World {
     }
 
     fn trim_plans(&self, required: usize) {
-        if let Some(atlas) = self.generator.continents()
-            && atlas.cache_bytes() > self.config.memory_budget_bytes.saturating_sub(required)
-        {
-            atlas.clear_plans();
+        if let Some(atlas) = self.generator.continents() {
+            let available = self.config.memory_budget_bytes.saturating_sub(required);
+            atlas.trim_plans(available, self.center.map_or((0, 0), |p| p.origin()));
         }
     }
 
@@ -742,6 +753,43 @@ mod tests {
     use super::*;
     use crate::WorldConfig;
     use zc_voxel::{BlockId, GeneratorId};
+
+    #[test]
+    fn constrained_continents_traversal_reuses_the_active_basin() -> Result<()> {
+        let mut world = World::new(WorldConfig {
+            generator: GeneratorId::Continents,
+            seed: 8675309,
+            workers: 1,
+            render_distance: 2,
+            ..Default::default()
+        })?;
+        let center = ChunkPos::from_world(-1608, -897);
+        world.settle(center)?;
+        let mut budget = world.terrain_bytes();
+        for dx in 1..=4 {
+            world.settle(center.checked_offset(dx, 0).unwrap())?;
+            budget = budget.max(world.terrain_bytes());
+        }
+        // Traverse the same strip backwards with barely enough memory for
+        // the largest settled disk. Each move needs five fresh chunks.
+        world.config.memory_budget_bytes = budget + 4096;
+        world.generator().continents().unwrap().clear_plans();
+        for dx in (0..4).rev() {
+            let entering = center.checked_offset(dx - 2, 0).unwrap();
+            assert!(world.chunk(entering).is_none());
+            let solves = world.generator().continents().unwrap().basin_solves();
+            world.settle(center.checked_offset(dx, 0).unwrap())?;
+            let stats = world.stats();
+            let delta = world.generator().continents().unwrap().basin_solves() - solves;
+            assert!(world.generation_batch.is_none());
+            assert!(world.chunk(entering).is_some());
+            assert_eq!(stats.active_distance, 2);
+            assert_eq!(stats.ready, disk_count(2));
+            assert!(stats.bytes <= world.config.memory_budget_bytes);
+            assert!(delta <= 1, "{delta} basin solves for step {dx}");
+        }
+        Ok(())
+    }
 
     #[test]
     fn distant_continents_plans_yield_to_resident_terrain() -> Result<()> {

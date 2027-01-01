@@ -376,25 +376,16 @@ impl Basin {
 
 impl Atlas {
     pub(super) fn basin(&self, key: Key) -> Arc<Basin> {
-        let lookup =
-            |v: &[(Key, Arc<Basin>)]| v.iter().rev().find(|e| e.0 == key).map(|e| e.1.clone());
-        if let Some(b) = lookup(&self.basins.lock().unwrap()) {
+        if let Some(b) = self.basins.lock().unwrap().get(key) {
             return b;
         }
+        self.basin_solves.fetch_add(1, super::Ordering::Relaxed);
         let b = Arc::new(Basin::solve(self, key));
-        let mut entries = self.basins.lock().unwrap();
-        if let Some(old) = lookup(&entries) {
-            return old;
-        }
         let bytes = b.bytes();
-        if bytes <= MAX_BYTES {
-            let mut total = entries.iter().map(|e| e.1.bytes()).sum::<usize>() + bytes;
-            while total > MAX_BYTES {
-                total -= entries.remove(0).1.bytes();
-            }
-            entries.push((key, b.clone()));
-        }
-        b
+        self.basins
+            .lock()
+            .unwrap()
+            .insert(key, b, bytes, usize::MAX, MAX_BYTES)
     }
 
     pub fn flow(&self, x: i32, z: i32) -> Option<Flow> {

@@ -77,8 +77,10 @@ exposure and ranked starts. A worker evaluates only its chunk and the
 bounded planning halo. A cell can reserve one site; the first viable
 proposal wins. The inset covers paths, supports and tree crowns. Tree
 anchors include a three-block halo. Full samples return the solid top
-before cover or structures. Live map snapshots include player changes.
-At broad scales the map expands reaches by part of a pixel. Planning
+before cover or structures. At one block per pixel or closer, the live map
+uses the exact resident column, including a cut or a completely empty
+column. At broad scales it uses the highest resident surface in the
+sample area and expands reaches by part of a pixel. Planning
 tiles are 4,096 blocks wide and independent of the 128-block site grid.
 
 ## Habitat and material guide
@@ -168,16 +170,19 @@ each pair is Overworld / Continents.
 
 | Seed | Cold | Warm median | Warm p95 | Map | Retained Continents plans (bytes) |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 42 | 4.00 / 10.40 | 3.63 / 0.36 | 4.15 / 0.39 | 24.58 / 32.86 | 248896 |
-| 1337 | 3.17 / 10.91 | 3.18 / 0.49 | 3.89 / 0.63 | 28.09 / 39.01 | 189242 |
-| 424242 | 3.59 / 12.65 | 3.19 / 0.38 | 3.67 / 0.50 | 23.58 / 30.18 | 225192 |
-| 8675309 | 3.13 / 30.24 | 3.14 / 0.40 | 3.93 / 0.54 | 23.93 / 32.44 | 658760 |
-| 987654321 | 3.25 / 11.74 | 3.08 / 0.45 | 5.58 / 0.57 | 24.46 / 40.21 | 205280 |
+| 42 | 4.00 / 10.40 | 3.63 / 0.36 | 4.15 / 0.39 | 24.58 / 32.86 | 249056 |
+| 1337 | 3.17 / 10.91 | 3.18 / 0.49 | 3.89 / 0.63 | 28.09 / 39.01 | 189338 |
+| 424242 | 3.59 / 12.65 | 3.19 / 0.38 | 3.67 / 0.50 | 23.58 / 30.18 | 225352 |
+| 8675309 | 3.13 / 30.24 | 3.14 / 0.40 | 3.93 / 0.54 | 23.93 / 32.44 | 659048 |
+| 987654321 | 3.25 / 11.74 | 3.08 / 0.45 | 5.58 / 0.57 | 24.46 / 40.21 | 205440 |
 
 The first island solve and map pass cost more. Warm chunk generation met
-both timing targets in this sample. The highest retained plan measurement
-after start selection across 32 seeds was 692,358 bytes. This measures
-retained cache capacity, excluding transient allocations during a solve.
+both timing targets in this sample. The last column comes from a separate
+start survey after adding per-plan byte counts. The highest retained
+capacity across 32 seeds was 692,646 bytes. This excludes temporary
+solve buffers and in-flight snapshots. Under pressure the streamer drops
+distant plans first. Chunk jobs share one watershed snapshot until the
+batch drains or the streaming target changes.
 
 ## Streaming measurements
 

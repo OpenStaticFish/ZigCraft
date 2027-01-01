@@ -1,6 +1,6 @@
 use super::{Key, Relief, TILE, id, mix, noise, smooth, unit};
 
-const PITCH: i64 = 5888;
+pub(super) const PITCH: i64 = 5888;
 // Displacement <= 1472 along either axis; ocean depth saturates before
 // 2048. Include the runner-up in the halo for the shared strait test.
 const HALO: f64 = 1472. + 2048.;

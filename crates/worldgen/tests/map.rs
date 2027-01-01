@@ -166,6 +166,40 @@ fn map_passes_preserve_live_edits_and_alpha() {
 }
 
 #[test]
+fn continents_live_pixels_preserve_cuts_and_empty_columns_beside_higher_ground() {
+    let generator = Generator::new(GeneratorId::Continents, 42);
+    let pixel = |scale, cell| {
+        let view = MapView {
+            center_x: -16. + scale * 0.5,
+            center_z: -32. + scale * 0.5,
+            scale,
+            width: 1,
+            height: 1,
+        };
+        render(
+            &generator,
+            view,
+            MapPass::Full,
+            |x, z| match (x, z) {
+                (-16, -32) => cell,
+                (-17, -32) | (-16, -33) => Some((120, BlockId::STONE)),
+                _ => None,
+            },
+            || false,
+        )
+        .unwrap()
+    };
+    let cut = Some((-2, BlockId::SAND));
+    for scale in [1., 0.5] {
+        assert_eq!(pixel(scale, cut), [229, 198, 122, 255]);
+        let air = BlockId::AIR.def().default_color.map(|v| (v * 255.) as u8);
+        assert_eq!(pixel(scale, Some((-65, BlockId::AIR)))[..3], air);
+        assert_ne!(pixel(scale, None)[..3], air);
+    }
+    assert_eq!(pixel(2., cut), [122, 124, 119, 255]);
+}
+
+#[test]
 fn scale_selects_noise_detail_and_stale_images_are_discarded() {
     let generator = Generator::new(GeneratorId::Flat, 42);
     for (scale, expected) in [(0.05, 0), (1., 0), (4., 1), (8., 2), (32., 3), (128., 4)] {

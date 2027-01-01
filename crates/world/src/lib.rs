@@ -214,6 +214,7 @@ pub struct World {
     targets: Vec<ChunkPos>,
     wanted: HashSet<ChunkPos>,
     plan: Option<stream::Plan>,
+    generation_batch: Option<Arc<zc_worldgen::continents::GenerationBatch>>,
     diagnostic_region: Option<DiagnosticRegion>,
     pool: Pool,
     tasks: HashMap<ChunkPos, Ticket>,
@@ -298,6 +299,7 @@ impl World {
             targets: Vec::new(),
             wanted: HashSet::new(),
             plan: None,
+            generation_batch: None,
             diagnostic_region: DiagnosticRegion::from_env(),
             pool,
             tasks: HashMap::new(),
@@ -377,6 +379,9 @@ impl World {
     }
     pub fn set_paused(&mut self, paused: bool) {
         self.paused = paused;
+        if paused {
+            self.generation_batch = None;
+        }
     }
     pub fn is_paused(&self) -> bool {
         self.paused

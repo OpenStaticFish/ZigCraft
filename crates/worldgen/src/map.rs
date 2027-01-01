@@ -223,6 +223,9 @@ fn rasterize(
     let [start_x, start_z] = grid.origin;
     let (scale, step) = (grid.scale, grid.step);
     let footprint = scale as f32 * step as f32;
+    // Match the generated column at native zoom, even if a taller adjacent
+    // surface overlaps this pixel or the resident column was cleared.
+    let exact = generator.continents().is_some() && footprint <= 1.;
     let (cols, rows) = (w.div_ceil(step), h.div_ceil(step));
     let mut pixels = vec![Pixel::default(); cols * rows];
     let render_rows = |first: usize, slice: &mut [Pixel]| {
@@ -249,9 +252,12 @@ fn rasterize(
                     return None;
                 }
                 let x = start_x + ((col * step + step / 2).min(w - 1) as f64) * scale;
-                let (height, water, rgb) = if let Some((height, b)) =
+                let live = if exact {
+                    overlay(x.floor() as i32, z.floor() as i32)
+                } else {
                     representative(x, z, footprint, &overlay)
-                {
+                };
+                let (height, water, rgb) = if let Some((height, b)) = live {
                     // A resident surface stores the waterline, not the bed.
                     // Match depth tint across the residency boundary; the
                     // snapshot still decides whether water is present.

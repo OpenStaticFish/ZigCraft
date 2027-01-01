@@ -8,16 +8,87 @@ pub use sites::{Landmark, Site};
 mod terrain;
 mod underground;
 pub(crate) use terrain::Sampler;
-pub use terrain::{ClimateColumns, Feature, Surface};
+pub use terrain::{ClimateColumns, Feature, GenerationBatch, Surface};
 pub mod survey;
 use drainage::Basin;
 pub use drainage::{Flow, Start};
 use geography::Region;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 const TILE: i64 = 4096;
 const REVISION: u64 = 1;
 type Key = (i64, i64);
+
+#[derive(Debug)]
+struct Plans<T> {
+    entries: Vec<(Key, Arc<T>, usize)>,
+    payload: usize,
+}
+
+impl<T> Default for Plans<T> {
+    fn default() -> Self {
+        Self {
+            entries: Vec::new(),
+            payload: 0,
+        }
+    }
+}
+
+impl<T> Plans<T> {
+    fn get(&self, key: Key) -> Option<Arc<T>> {
+        self.entries
+            .iter()
+            .rev()
+            .find(|e| e.0 == key)
+            .map(|e| e.1.clone())
+    }
+
+    fn bytes(&self) -> usize {
+        self.payload + self.entries.capacity() * size_of::<(Key, Arc<T>, usize)>()
+    }
+
+    fn insert(
+        &mut self,
+        key: Key,
+        plan: Arc<T>,
+        bytes: usize,
+        count_limit: usize,
+        byte_limit: usize,
+    ) -> Arc<T> {
+        if let Some(old) = self.get(key) {
+            return old;
+        }
+        if bytes <= byte_limit {
+            while self.entries.len() >= count_limit || self.payload > byte_limit - bytes {
+                self.payload -= self.entries.remove(0).2;
+            }
+            self.entries.push((key, plan.clone(), bytes));
+            self.payload += bytes;
+        }
+        plan
+    }
+
+    fn reclaim(&mut self, excess: &mut usize, eligible: impl Fn(Key) -> bool) {
+        if *excess == 0 {
+            return;
+        }
+        let before = self.bytes();
+        let mut removed = 0;
+        self.entries.retain(|&(key, _, bytes)| {
+            if removed < *excess && eligible(key) {
+                removed += bytes;
+                return false;
+            }
+            true
+        });
+        self.payload -= removed;
+        if self.entries.is_empty() {
+            self.entries = Vec::new();
+        }
+        *excess = excess.saturating_sub(before - self.bytes());
+    }
+}
 
 fn mix(mut x: u64) -> u64 {
     x = (x ^ (x >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
@@ -63,8 +134,9 @@ pub struct Relief {
 #[derive(Debug)]
 pub struct Atlas {
     seed: u64,
-    regions: Mutex<Vec<(Key, Arc<Region>)>>,
-    basins: Mutex<Vec<(Key, Arc<Basin>)>>,
+    regions: Mutex<Plans<Region>>,
+    basins: Mutex<Plans<Basin>>,
+    basin_solves: AtomicUsize,
     starts: OnceLock<[Option<Start>; 2]>,
 }
 
@@ -74,48 +146,60 @@ impl Atlas {
             seed: mix(seed ^ mix(REVISION)),
             regions: Mutex::default(),
             basins: Mutex::default(),
+            basin_solves: AtomicUsize::new(0),
             starts: OnceLock::new(),
         }
     }
 
     fn region(&self, x: i64, z: i64) -> Arc<Region> {
         let key = (x.div_euclid(TILE), z.div_euclid(TILE));
-        let lookup = |entries: &[(Key, Arc<Region>)]| {
-            entries
-                .iter()
-                .rev()
-                .find(|e| e.0 == key)
-                .map(|e| e.1.clone())
-        };
-        if let Some(r) = lookup(&self.regions.lock().unwrap()) {
+        if let Some(r) = self.regions.lock().unwrap().get(key) {
             return r;
         }
         let r = Arc::new(Region::new(self.seed, key));
-        let mut entries = self.regions.lock().unwrap();
-        if let Some(old) = lookup(&entries) {
-            return old;
-        }
-        if entries.len() == 128 {
-            entries.remove(0);
-        }
-        entries.push((key, r.clone()));
-        r
+        let bytes = r.bytes();
+        self.regions
+            .lock()
+            .unwrap()
+            .insert(key, r, bytes, 128, usize::MAX)
+    }
+
+    /// Includes duplicate cold solves from concurrent workers.
+    pub fn basin_solves(&self) -> usize {
+        self.basin_solves.load(Ordering::Relaxed)
     }
 
     pub fn cache_bytes(&self) -> usize {
-        let entries = self.regions.lock().unwrap();
+        let regions = self.regions.lock().unwrap();
         let basins = self.basins.lock().unwrap();
-        entries.capacity() * size_of::<(Key, Arc<Region>)>()
-            + entries.iter().map(|e| e.1.bytes()).sum::<usize>()
-            + basins.capacity() * size_of::<(Key, Arc<Basin>)>()
-            + basins.iter().map(|e| e.1.bytes()).sum::<usize>()
+        regions.bytes() + basins.bytes()
+    }
+
+    /// Prefer the neighborhood of the streaming center over distant map
+    /// entries. Never sample terrain or solve a basin on the calling thread.
+    pub fn trim_plans(&self, limit: usize, center: (i32, i32)) {
+        let mut regions = self.regions.lock().unwrap();
+        let mut basins = self.basins.lock().unwrap();
+        let mut excess = (regions.bytes() + basins.bytes()).saturating_sub(limit);
+        if excess == 0 {
+            return;
+        }
+        let distant = |pitch| {
+            let x = i64::from(center.0).div_euclid(pitch);
+            let z = i64::from(center.1).div_euclid(pitch);
+            move |(i, j): Key| i.abs_diff(x) > 1 || j.abs_diff(z) > 1
+        };
+        regions.reclaim(&mut excess, distant(TILE));
+        basins.reclaim(&mut excess, distant(geography::PITCH));
+        regions.reclaim(&mut excess, |_| true);
+        basins.reclaim(&mut excess, |_| true);
     }
 
     /// Release retained plans under memory pressure. Workers with a snapshot
     /// can finish normally; the ranked start is independent of these caches.
     pub fn clear_plans(&self) {
-        *self.regions.lock().unwrap() = Vec::new();
-        *self.basins.lock().unwrap() = Vec::new();
+        *self.regions.lock().unwrap() = Plans::default();
+        *self.basins.lock().unwrap() = Plans::default();
     }
 
     pub fn relief(&self, x: i32, z: i32) -> Relief {
@@ -149,6 +233,30 @@ mod tests {
     }
 
     #[test]
+    fn trimming_reclaims_distant_basins_before_the_local_watershed() {
+        let atlas = Atlas::new(42);
+        let here = (705, -8);
+        let home = atlas.relief(here.0, here.1).owner;
+        let local = atlas.basin(home);
+        let far = (0..64)
+            .map(|i| atlas.relief(100_000 + 1024 * i, -80_000))
+            .find(|r| r.coast > 0.)
+            .unwrap()
+            .owner;
+        let distant = atlas.basin(far);
+        let limit = atlas.cache_bytes() - distant.bytes();
+        atlas.trim_plans(limit, here);
+        assert!(atlas.cache_bytes() <= limit);
+        let basins = atlas.basins.lock().unwrap();
+        assert!(basins.get(far).is_none());
+        assert!(Arc::ptr_eq(&basins.get(home).unwrap(), &local));
+        assert_eq!(basins.payload, local.bytes());
+        drop(basins);
+        atlas.trim_plans(0, here);
+        assert_eq!(atlas.cache_bytes(), 0);
+    }
+
+    #[test]
     fn upper_bits_and_far_world_survive_eviction() {
         let atlas = Atlas::new(42);
         let point = (i32::MIN, i32::MAX);
@@ -158,7 +266,7 @@ mod tests {
         for i in 0..140 {
             atlas.relief(4096 * i, -1);
         }
-        assert_eq!(atlas.regions.lock().unwrap().len(), 128);
+        assert_eq!(atlas.regions.lock().unwrap().entries.len(), 128);
         assert_eq!(sample, atlas.relief(point.0, point.1));
     }
 }

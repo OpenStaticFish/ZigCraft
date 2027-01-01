@@ -13,7 +13,7 @@ use std::thread::{self, JoinHandle};
 use zc_meshing::{Mesh, Neighbors, Tiles};
 use zc_voxel::{BlockId, CHUNK_AREA, Chunk, ChunkPos};
 use zc_world_store::Reader;
-use zc_worldgen::Generator;
+use zc_worldgen::{Generator, continents::GenerationBatch};
 
 pub(super) struct Loaded {
     pub chunk: Arc<Chunk>,
@@ -30,6 +30,7 @@ impl Loaded {
         generator: &Generator,
         reader: Option<&Reader>,
         edits: Option<&Overrides>,
+        batch: Option<&GenerationBatch>,
         cancelled: impl Fn() -> bool,
     ) -> Result<Option<Self>> {
         let record = reader.map(|r| r.load(pos)).transpose()?.flatten();
@@ -41,9 +42,11 @@ impl Loaded {
         let (mut chunk, climate) = match record {
             Some(r) => (
                 r.chunk,
-                generator.continents().map(|a| a.climate_columns(pos)),
+                generator
+                    .continents()
+                    .map(|a| a.climate_columns(pos, batch)),
             ),
-            None => generator.generate_with_climate(pos),
+            None => generator.generate_with_climate(pos, batch),
         };
         if cancelled() {
             return Ok(None);
@@ -109,7 +112,7 @@ impl MeshInputs {
 }
 
 pub(super) enum Work {
-    Generate(Option<Arc<Overrides>>),
+    Generate(Option<Arc<Overrides>>, Option<Arc<GenerationBatch>>),
     Mesh(MeshInputs),
 }
 
@@ -184,11 +187,12 @@ impl Pool {
                                 return Ok(Output::Cancelled);
                             }
                             match task.work {
-                                Work::Generate(edits) => Loaded::load(
+                                Work::Generate(edits, batch) => Loaded::load(
                                     task.pos,
                                     &generator,
                                     reader.get(),
                                     edits.as_deref(),
+                                    batch.as_deref(),
                                     cancelled,
                                 )
                                 .map(|loaded| loaded.map_or(Output::Cancelled, Output::Loaded)),

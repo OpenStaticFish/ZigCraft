@@ -268,11 +268,12 @@ impl Generator {
     pub fn generate_with_climate(
         &self,
         pos: ChunkPos,
+        batch: Option<&continents::GenerationBatch>,
     ) -> (Chunk, Option<Box<continents::ClimateColumns>>) {
         let mut climate = self.continents().map(|_| Box::new([(0., 0.); CHUNK_AREA]));
         let chunk = self
             .ordered_replay()
-            .generate_inner(pos, climate.as_deref_mut());
+            .generate_inner(pos, climate.as_deref_mut(), batch);
         (chunk, climate)
     }
 
@@ -312,13 +313,14 @@ impl OrderedReplay<'_> {
     }
 
     pub fn generate(&mut self, pos: ChunkPos) -> Chunk {
-        self.generate_inner(pos, None)
+        self.generate_inner(pos, None, None)
     }
 
     fn generate_inner(
         &mut self,
         pos: ChunkPos,
         climate: Option<&mut continents::ClimateColumns>,
+        batch: Option<&continents::GenerationBatch>,
     ) -> Chunk {
         let g = self.generator;
         let mut chunk = Chunk::with_bounds(pos, g.id.bounds());
@@ -326,7 +328,7 @@ impl OrderedReplay<'_> {
             GeneratorId::Continents => g
                 .continents()
                 .unwrap()
-                .generate(&mut chunk, g.options, climate),
+                .generate(&mut chunk, g.options, climate, batch),
             GeneratorId::OverworldV2 => v2::generate(&mut chunk, g.seed, g.options),
             GeneratorId::Flat => flat(&mut chunk),
             GeneratorId::ShadowTest => shadow::generate(&mut chunk, g.options.shadow_variant),
