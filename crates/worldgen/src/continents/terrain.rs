@@ -3,7 +3,10 @@
 use super::{Atlas, Basin, Key, Region, Relief, Site, TILE, ecology, noise, smooth, underground};
 use crate::{GeneratorOptions, MapSample, MapWater};
 use std::sync::Arc;
-use zc_voxel::{Biome, BlockId as B, Chunk};
+use zc_voxel::{Biome, BlockId as B, CHUNK_AREA, Chunk, ChunkPos};
+
+/// Temperature and humidity, indexed like the chunk's surface biome.
+pub type ClimateColumns = [(f32, f32); CHUNK_AREA];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Feature {
@@ -38,14 +41,19 @@ pub struct Surface {
 }
 
 impl Surface {
+    fn climate(self) -> (f32, f32) {
+        (self.relief.temperature as f32, self.wetness as f32)
+    }
+
     pub fn map(self, water: bool) -> MapSample {
+        let (temperature, humidity) = self.climate();
         MapSample {
             terrain_height: self.height,
             biome: self.biome,
             water: if water { self.water } else { MapWater::None },
             sea_level: if water { self.level } else { -65 },
-            temperature: self.relief.temperature as f32,
-            humidity: self.wetness as f32,
+            temperature,
+            humidity,
             continentalness: (0.5 + self.relief.coast / 3500.).clamp(0., 1.) as f32,
             river_mask: f32::from(self.water == MapWater::Inland),
             ridge_mask: self.relief.ridge as f32,
@@ -263,7 +271,23 @@ impl Atlas {
         Sampler::new(self).sample(x.into(), z.into(), 0.)
     }
 
-    pub(crate) fn generate(&self, chunk: &mut Chunk, options: GeneratorOptions) {
+    /// Rebuild derived weather data for a disk hit on the loading worker.
+    /// Edits and cave openings do not change rainfall or temperature.
+    pub fn climate_columns(&self, pos: ChunkPos) -> Box<ClimateColumns> {
+        let mut sampler = Sampler::new(self).caves(false);
+        Box::new(std::array::from_fn(|i| {
+            let x = i64::from(pos.x) * 16 + (i % 16) as i64;
+            let z = i64::from(pos.z) * 16 + (i / 16) as i64;
+            sampler.sample(x, z, 0.).climate()
+        }))
+    }
+
+    pub(crate) fn generate(
+        &self,
+        chunk: &mut Chunk,
+        options: GeneratorOptions,
+        mut climate: Option<&mut ClimateColumns>,
+    ) {
         let origin = (i64::from(chunk.pos.x) * 16, i64::from(chunk.pos.z) * 16);
         let mut sampler = Sampler::new(self).caves(options.caves);
         let site = options
@@ -274,6 +298,9 @@ impl Atlas {
             let x = origin.0 + (i % 16) as i64;
             let z = origin.1 + (i / 16) as i64;
             let s = sampler.sample(x, z, 0.);
+            if let Some(columns) = climate.as_deref_mut() {
+                columns[i] = s.climate();
+            }
             chunk.biomes[i] = s.biome;
             chunk.heightmap[i] = s.height as i16;
             underground::fill(chunk, self.seed, (x, z), i, s, options);

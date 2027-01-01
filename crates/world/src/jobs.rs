@@ -17,6 +17,7 @@ use zc_worldgen::Generator;
 
 pub(super) struct Loaded {
     pub chunk: Arc<Chunk>,
+    pub climate: Option<Box<zc_worldgen::continents::ClimateColumns>>,
     pub surface: super::map::Surface,
     pub sun: Box<[lighting::SunColumn; CHUNK_AREA]>,
     pub persisted: bool,
@@ -37,9 +38,13 @@ impl Loaded {
         }
         let persisted = record.is_some();
         let migrate = record.as_ref().is_some_and(|r| !r.lighting_current);
-        let mut chunk = record
-            .map(|r| r.chunk)
-            .unwrap_or_else(|| generator.generate(pos));
+        let (mut chunk, climate) = match record {
+            Some(r) => (
+                r.chunk,
+                generator.continents().map(|a| a.climate_columns(pos)),
+            ),
+            None => generator.generate_with_climate(pos),
+        };
         if cancelled() {
             return Ok(None);
         }
@@ -52,6 +57,7 @@ impl Loaded {
         let surface = Arc::new(std::array::from_fn(|i| map_cell(&chunk, i)));
         Ok(Some(Self {
             chunk: Arc::new(chunk),
+            climate,
             surface,
             sun,
             persisted,

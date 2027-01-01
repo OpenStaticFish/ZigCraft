@@ -26,10 +26,17 @@ impl Terrain for ResidentTerrain<'_> {
         Ok(self.0.set_block(pos.x, pos.y, pos.z, block)?)
     }
     fn climate(&self, x: i32, z: i32) -> Option<Climate> {
-        let column = self.0.generator().sample_at(x, z);
+        let generator = self.0.generator();
+        let (temperature, humidity) = if generator.continents().is_some() {
+            self.0.resident_climate(x, z)?
+        } else {
+            // Legacy V3 blends terrain modifiers differently for the atlas.
+            let column = generator.column(x as f32, z as f32);
+            (column.temperature, column.humidity)
+        };
         Some(Climate {
-            temperature: column.temperature,
-            humidity: column.humidity,
+            temperature,
+            humidity,
         })
     }
 }
@@ -61,14 +68,19 @@ impl Play {
             game.player.teleport(Vec3::from_array(saved));
             world.load_square(game.center(), 1)?;
         } else {
-            let (x, z) = world
+            let recorded = world
                 .level()
                 .filter(|l| l.spawn_ready)
-                .map(|level| (level.spawn_x, level.spawn_z))
-                .or_else(|| world.generator().spawn())
-                .unwrap_or((8, 8));
+                .map(|level| (level.spawn_x, level.spawn_z));
+            let (x, z) = if world.generator().continents().is_some() {
+                recorded
+                    .or_else(|| world.generator().spawn())
+                    .context("Continents could not find a walkable starting island for this seed")?
+            } else {
+                recorded.unwrap_or((8, 8))
+            };
             world.load_square(ChunkPos::from_world(x, z), 1)?;
-            game.player.teleport(find_spawn(&world, x, z));
+            game.player.teleport(find_spawn(&world, x, z)?);
             if world.generator().continents().is_some() {
                 game.player.set_flying(false);
                 game.player.yaw = walk_direction(&world, game.player.position);
@@ -102,8 +114,8 @@ impl Play {
     }
 
     pub fn settle(&mut self) -> Result<()> {
-        self.refresh_climate();
         self.world.settle(self.game.center())?;
+        self.refresh_climate();
         Ok(())
     }
 
@@ -136,7 +148,7 @@ fn walk_direction(world: &World, feet: Vec3) -> f32 {
     -std::f32::consts::FRAC_PI_2
 }
 
-fn find_spawn(world: &World, x: i32, z: i32) -> Vec3 {
+fn find_spawn(world: &World, x: i32, z: i32) -> Result<Vec3> {
     // Prefer the recorded point and the nearest gently sloping patch. Use the
     // loaded surface so existing structures and edits cannot bury a player.
     let tall = world.generator().continents().is_some();
@@ -187,23 +199,121 @@ fn find_spawn(world: &World, x: i32, z: i32) -> Vec3 {
                         {
                             continue;
                         }
-                        return Vec3::new(cx as f32 + 0.5, (h + 1) as f32, cz as f32 + 0.5);
+                        return Ok(Vec3::new(cx as f32 + 0.5, (h + 1) as f32, cz as f32 + 0.5));
                     }
-                    return Vec3::new(cx as f32, (h + 16) as f32, cz as f32);
+                    return Ok(Vec3::new(cx as f32, (h + 16) as f32, cz as f32));
                 }
             }
         }
     }
+    anyhow::ensure!(
+        !tall,
+        "Continents found no dry, walkable spawn with headroom within 12 blocks of ({x}, {z})"
+    );
     let height = world.surface(x, z).map_or_else(
         || world.generator().column(x as f32, z as f32).height,
         |(_, y)| i32::from(y),
     );
-    Vec3::new(x as f32, (height.max(64) + 16) as f32, z as f32)
+    Ok(Vec3::new(x as f32, (height.max(64) + 16) as f32, z as f32))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn continents_retries_cold_weather_without_planning_during_ticks() {
+        let mut world = World::new(WorldConfig {
+            seed: 42,
+            generator: zc_voxel::GeneratorId::Continents,
+            workers: 1,
+            ..Default::default()
+        })
+        .unwrap();
+        let mut game = Session::new(
+            42,
+            Vec3::new(705.5, 87., -7.5),
+            Settings::default().weather(),
+        );
+        game.environment.profile.dynamic = true;
+        let original = game.environment.climate;
+        game.refresh_climate(&ResidentTerrain(&mut world));
+        assert_eq!(game.environment.climate, original);
+        assert_eq!(world.generator().cache_bytes(), 0);
+
+        world.load_square(game.center(), 0).unwrap();
+        let sample = world.generator().sample_at(705, -8);
+        world.generator().continents().unwrap().clear_plans();
+        assert_eq!(
+            game.advance(
+                &mut ResidentTerrain(&mut world),
+                zc_game::TICK,
+                Input::default()
+            )
+            .unwrap(),
+            1
+        );
+        assert_eq!(game.environment.climate.temperature, sample.temperature);
+        assert_eq!(game.environment.climate.humidity, sample.humidity);
+        assert_eq!(world.generator().cache_bytes(), 0);
+    }
+
+    #[test]
+    fn legacy_v3_weather_uses_blended_columns() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("level.dat"),
+            br#"{"generator_index":0,"seed":42}"#,
+        )
+        .unwrap();
+        let mut world = World::new(WorldConfig {
+            seed: 42,
+            save_dir: Some(dir.path().to_owned()),
+            workers: 1,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(
+            world.generator().overworld_revision(),
+            Some(zc_voxel::OverworldRevision::V3)
+        );
+        for x in (-1024..1024).step_by(7) {
+            let column = world.generator().column(x as f32, 19.);
+            let map = world.generator().sample_at(x, 19);
+            if map.temperature != column.temperature {
+                let climate = ResidentTerrain(&mut world).climate(x, 19).unwrap();
+                assert_eq!(climate.temperature, column.temperature);
+                assert_eq!(climate.humidity, column.humidity);
+                return;
+            }
+        }
+        panic!("fixture needs a column where V3 atlas temperature differs");
+    }
+
+    #[test]
+    fn continents_rejects_submerged_spawn_after_bounded_search() {
+        let mut world = World::new(WorldConfig {
+            seed: 42,
+            generator: zc_voxel::GeneratorId::Continents,
+            workers: 1,
+            ..Default::default()
+        })
+        .unwrap();
+        world.load_square(ChunkPos::from_world(705, -8), 1).unwrap();
+        world.set_block(705, 87, -8, BlockId::WATER).unwrap();
+        let feet = find_spawn(&world, 705, -8).unwrap();
+        let pos = BlockPos::from_point(feet);
+        assert_ne!((pos.x, pos.z), (705, -8));
+        assert!(world.block(pos.x, pos.y - 1, pos.z).def().is_solid);
+        for y in pos.y..=pos.y + 1 {
+            let b = world.block(pos.x, y, pos.z).def();
+            assert!(!b.is_solid && !b.is_fluid);
+        }
+        world
+            .load_square(ChunkPos::from_world(769, -936), 1)
+            .unwrap();
+        assert!(find_spawn(&world, 769, -936).is_err());
+    }
 
     #[test]
     fn continents_returns_to_saved_feet_in_either_vertical_extension() {
@@ -234,6 +344,11 @@ mod tests {
             drop(play);
             play = open();
             assert_eq!(play.game.player.position, feet);
+            let sample = play.world.generator().sample_at(x, z);
+            assert_eq!(
+                play.world.resident_climate(x, z),
+                Some((sample.temperature, sample.humidity))
+            );
             assert_eq!(play.world.block(x, y - 1, z), BlockId::GLASS);
             assert!(
                 play.world
@@ -253,9 +368,9 @@ mod tests {
         .unwrap();
         world.load_square(ChunkPos::new(0, 0), 1).unwrap();
         world.set_block(8, 69, 8, BlockId::TALL_GRASS).unwrap();
-        assert_eq!(find_spawn(&world, 8, 8), Vec3::new(8., 84., 8.));
+        assert_eq!(find_spawn(&world, 8, 8).unwrap(), Vec3::new(8., 84., 8.));
         world.set_block(8, 69, 8, BlockId::WATER).unwrap();
-        let spawn = find_spawn(&world, 8, 8);
+        let spawn = find_spawn(&world, 8, 8).unwrap();
         assert_ne!((spawn.x, spawn.z), (8., 8.));
     }
 }

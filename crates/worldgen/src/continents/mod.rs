@@ -8,7 +8,7 @@ pub use sites::{Landmark, Site};
 mod terrain;
 mod underground;
 pub(crate) use terrain::Sampler;
-pub use terrain::{Feature, Surface};
+pub use terrain::{ClimateColumns, Feature, Surface};
 pub mod survey;
 use drainage::Basin;
 pub use drainage::{Flow, Start};
@@ -109,6 +109,13 @@ impl Atlas {
             + entries.iter().map(|e| e.1.bytes()).sum::<usize>()
             + basins.capacity() * size_of::<(Key, Arc<Basin>)>()
             + basins.iter().map(|e| e.1.bytes()).sum::<usize>()
+    }
+
+    /// Release retained plans under memory pressure. Workers with a snapshot
+    /// can finish normally; the ranked start is independent of these caches.
+    pub fn clear_plans(&self) {
+        *self.regions.lock().unwrap() = Vec::new();
+        *self.basins.lock().unwrap() = Vec::new();
     }
 
     pub fn relief(&self, x: i32, z: i32) -> Relief {

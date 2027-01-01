@@ -137,6 +137,7 @@ struct Revision {
 
 struct Resident {
     chunk: Arc<Chunk>,
+    climate: Option<Box<zc_worldgen::continents::ClimateColumns>>,
     sun: Box<[lighting::SunColumn; CHUNK_AREA]>,
     surface: map::Surface,
     mesh: Option<Arc<Mesh>>,
@@ -156,6 +157,7 @@ impl Resident {
     fn new(loaded: Loaded, residency: u64) -> Self {
         Self {
             chunk: loaded.chunk,
+            climate: loaded.climate,
             sun: loaded.sun,
             surface: loaded.surface,
             mesh: None,
@@ -291,6 +293,13 @@ impl World {
 
     pub fn generator(&self) -> &Generator {
         &self.generator
+    }
+    /// Worker-produced Continents weather. A miss must never plan terrain
+    /// on the simulation thread, even when a map evicts the island's basin.
+    pub fn resident_climate(&self, x: i32, z: i32) -> Option<(f32, f32)> {
+        let pos = BlockPos::new(x, 0, z);
+        let climate = self.chunks.get(&pos.chunk())?.climate.as_ref()?;
+        Some(climate[pos.local()?.index()])
     }
     pub fn bounds(&self) -> zc_voxel::WorldBounds {
         self.generator.id().bounds()

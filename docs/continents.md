@@ -38,10 +38,20 @@ codec, first start and last player position. A returning player resumes at
 the recorded position. This does not persist the camera orientation or
 change player persistence in earlier generators.
 
+For a new start, the game checks the chosen island against generated
+blocks. It searches up to 12 blocks from the candidate for solid ground,
+dry feet and headroom. Creation reports an error if the atlas finds no
+walkable island or the local search fails.
+
 Y is signed in game and local in storage. Add 64 to obtain the row in a
 Continents column. The 24 consecutive 16³ sections span Y=−64…319, with
 −65 denoting an empty height and 320 a valid mesh face. Runtime blocks and
 packed light occupy 288 KiB per column; a populated wet mask takes 12 KiB.
+Each resident Continents chunk also holds 2 KiB of temperature and humidity
+samples. Workers collect them during generation or rebuild them when loading
+a save. Dynamic weather keeps the last sample while a chunk loads and
+retries on the next tick, so movement never needs to solve a watershed.
+
 On disk each section is empty, one uniform block/light pair or 4,096 pairs.
 The directory includes all 24 lengths. The checksum covers the layout,
 coordinates and payload. The loader checks profile, total size, sections
@@ -185,10 +195,10 @@ and above ground in the other.
 
 | Path | Generator | Frames | FPS avg / p1 | Frame ms p99 / max | GPU ms avg / p99 | Mean draws | Mean visible terrain vertices |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Traversal | Overworld | 29,256 | 1950 / 971 | 1.03 / 2.37 | 0.50 / 0.97 | 126 | 93,036 |
-| Traversal | Continents | 20,122 | 1341 / 853 | 1.17 / 1.93 | 0.73 / 0.92 | 70 | 300,980 |
-| Teleport and eviction | Overworld | 34,549 | 2303 / 1204 | 0.83 / 24.64 | 0.42 / 0.74 | 85 | 59,214 |
-| Teleport and eviction | Continents | 30,758 | 2051 / 905 | 1.10 / 16.73 | 0.47 / 1.05 | 51 | 83,230 |
+| Traversal | Overworld | 29,193 | 1946 / 1004 | 1.00 / 1.88 | 0.50 / 0.97 | 126 | 93,262 |
+| Traversal | Continents | 20,165 | 1344 / 1056 | 0.95 / 1.76 | 0.73 / 0.92 | 70 | 300,324 |
+| Teleport and eviction | Overworld | 34,916 | 2328 / 1253 | 0.80 / 22.11 | 0.42 / 0.74 | 84 | 58,979 |
+| Teleport and eviction | Continents | 30,851 | 2057 / 923 | 1.08 / 16.01 | 0.47 / 1.05 | 51 | 82,680 |
 
 Peak MiB from the benchmark completion log and GPU report. World is the
 streamer's CPU budget estimate, including mesh capacity and retained plans.
@@ -198,16 +208,17 @@ highest generation, mesh, light and upload counts during sampling.
 
 | Path | Generator | World | Mesh | GPU | Queue peaks |
 | --- | --- | ---: | ---: | ---: | --- |
-| Traversal | Overworld | 46.36 | 23.75 | 125.03 | 17 / 34 / 852 / 9 |
-| Traversal | Continents | 54.76 | 21.77 | 88.88 | 17 / 38 / 0 / 5 |
-| Teleport and eviction | Overworld | 43.55 | 21.17 | 123.53 | 91 / 37 / 0 / 2 |
-| Teleport and eviction | Continents | 56.64 | 23.74 | 121.28 | 91 / 40 / 0 / 1 |
+| Traversal | Overworld | 46.36 | 23.75 | 125.03 | 17 / 35 / 782 / 11 |
+| Traversal | Continents | 54.98 | 21.77 | 89.88 | 17 / 38 / 0 / 5 |
+| Teleport and eviction | Overworld | 43.55 | 21.17 | 123.53 | 91 / 38 / 0 / 2 |
+| Teleport and eviction | Continents | 56.86 | 23.74 | 121.28 | 91 / 38 / 0 / 1 |
 
 Continents retained up to 248,896 bytes of plans on both paths. Every
 frame submitted terrain and all queues finished empty. The taller world
-used more CPU memory, exposed more vertices and had slower p99 frames on
-both paths. These short samples do not measure long-session cache turnover
-or performance at Default distance.
+used more CPU memory, exposed more vertices and had lower average FPS on
+both paths. Its p99 frame time was slightly lower during traversal and
+higher during teleport and eviction. These short samples do not measure
+long-session cache turnover or performance at Default distance.
 
 ## Verification scope
 

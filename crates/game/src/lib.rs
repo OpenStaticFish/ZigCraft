@@ -203,10 +203,12 @@ impl Session {
             return;
         }
         let BlockPos { x, z, .. } = BlockPos::from_point(self.player.position);
-        if self.climate_column != Some((x, z)) {
-            if let Some(climate) = terrain.climate(x, z) {
-                self.environment.climate = climate;
-            }
+        // A streaming miss keeps the last known climate. Retry the same
+        // position on the next tick, including after a stationary teleport.
+        if self.climate_column != Some((x, z))
+            && let Some(climate) = terrain.climate(x, z)
+        {
+            self.environment.climate = climate;
             self.climate_column = Some((x, z));
         }
     }

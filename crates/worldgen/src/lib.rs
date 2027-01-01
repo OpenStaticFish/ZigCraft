@@ -254,6 +254,19 @@ impl Generator {
         self.ordered_replay().generate(pos)
     }
 
+    /// The streaming worker keeps weather samples with the resident column.
+    /// Collect them in the same pass as the surface and biome data.
+    pub fn generate_with_climate(
+        &self,
+        pos: ChunkPos,
+    ) -> (Chunk, Option<Box<continents::ClimateColumns>>) {
+        let mut climate = self.continents().map(|_| Box::new([(0., 0.); CHUNK_AREA]));
+        let chunk = self
+            .ordered_replay()
+            .generate_inner(pos, climate.as_deref_mut());
+        (chunk, climate)
+    }
+
     /// Recreate request-order-sensitive edges for recorded legacy traces.
     /// Normal workers should use [Self::generate] for scheduling independence.
     pub fn ordered_replay(&self) -> OrderedReplay<'_> {
@@ -290,10 +303,21 @@ impl OrderedReplay<'_> {
     }
 
     pub fn generate(&mut self, pos: ChunkPos) -> Chunk {
+        self.generate_inner(pos, None)
+    }
+
+    fn generate_inner(
+        &mut self,
+        pos: ChunkPos,
+        climate: Option<&mut continents::ClimateColumns>,
+    ) -> Chunk {
         let g = self.generator;
         let mut chunk = Chunk::with_bounds(pos, g.id.bounds());
         match g.id {
-            GeneratorId::Continents => g.continents().unwrap().generate(&mut chunk, g.options),
+            GeneratorId::Continents => g
+                .continents()
+                .unwrap()
+                .generate(&mut chunk, g.options, climate),
             GeneratorId::OverworldV2 => v2::generate(&mut chunk, g.seed, g.options),
             GeneratorId::Flat => flat(&mut chunk),
             GeneratorId::ShadowTest => shadow::generate(&mut chunk, g.options.shadow_variant),

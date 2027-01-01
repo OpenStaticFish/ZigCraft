@@ -13,7 +13,11 @@ use zc_world_store::SaveWorker;
 
 impl World {
     fn base_bytes(&self) -> usize {
-        self.bounds().volume() * 3 + 8192
+        let climate = self
+            .generator
+            .continents()
+            .map_or(0, |_| size_of::<zc_worldgen::continents::ClimateColumns>());
+        self.bounds().volume() * 3 + 8192 + climate
     }
 }
 
@@ -174,6 +178,9 @@ impl World {
     /// Fixed-size fixture loads must instead report a capacity error.
     pub fn relieve_memory_pressure(&mut self) -> Result<()> {
         self.shrink()?;
+        if let Some(atlas) = self.generator.continents() {
+            atlas.clear_plans();
+        }
         self.evict(usize::MAX);
         Ok(())
     }
