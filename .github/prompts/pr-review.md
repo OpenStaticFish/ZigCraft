@@ -125,7 +125,10 @@ Rate your confidence in this PR being ready to merge (0-100%).
 ### Verdict:
 **MERGE** | **MERGE WITH FIXES** | **DO NOT MERGE**
 
-One-sentence explanation of the verdict.
+Use **MERGE** when there are no unresolved critical or high priority
+findings. Describe medium and low findings as optional follow-ups. Do not
+request another push, a new review or a delay in merging for advisories.
+Explain the verdict in one sentence.
 
 ## Machine Readable Verdict
 

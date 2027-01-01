@@ -1,10 +1,10 @@
 name: opencode
 
 on:
-  # DCO covers opened, synchronize, reopened and ready_for_review. Use only
-  # GitHub's event metadata; never consume its checkout, caches or artifacts.
+  # DCO starts review. Build completion can restore a lost gate, never start
+  # inference. Consume only GitHub metadata from either untrusted workflow.
   workflow_run:
-    workflows: [DCO]
+    workflows: [DCO, Build]
     types: [completed]
   workflow_dispatch:
     inputs:
@@ -30,15 +30,20 @@ jobs:
       (github.event_name == 'workflow_dispatch' ||
        (github.event.workflow_run.event == 'pull_request' &&
         github.event.workflow_run.conclusion == 'success' &&
-        github.event.workflow_run.run_attempt == 1 &&
-        github.event.workflow_run.path == '.github/workflows/dco.yml' &&
+         ((github.event.workflow_run.run_attempt == 1 &&
+           github.event.workflow_run.path == '.github/workflows/dco.yml') ||
+          github.event.workflow_run.path == '.github/workflows/build.yml') &&
         github.event.workflow_run.head_repository.full_name == github.repository))
     outputs:
       eligible: ${{ steps.bind.outputs.eligible }}
       number: ${{ steps.bind.outputs.number }}
       candidate: ${{ steps.bind.outputs.candidate }}
+      tree: ${{ steps.bind.outputs.tree }}
+      reuse: ${{ steps.bind.outputs.reuse }}
+      finish_only: ${{ steps.bind.outputs.finish_only }}
     runs-on: ubuntu-24.04
     permissions:
+      actions: read
       contents: read
       pull-requests: read
       statuses: write
@@ -53,7 +58,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
 
   review:
-    if: needs.bind.outputs.eligible == 'true'
+    if: needs.bind.outputs.eligible == 'true' && needs.bind.outputs.reuse == 'false'
     cache-mode: none
     needs: bind
     permissions:
@@ -75,9 +80,15 @@ jobs:
   # stays pending through cleanup and the head-conditional auto-merge request.
   publish:
     needs: [bind, review]
+    if: >-
+      !cancelled() && needs.bind.result == 'success' && needs.bind.outputs.eligible == 'true' &&
+      ((needs.bind.outputs.reuse == 'true' && needs.review.result == 'skipped') ||
+       (needs.bind.outputs.reuse == 'false' && needs.review.result == 'success' &&
+        needs.review.outputs.review-result == 'success'))
     runs-on: ubuntu-24.04
     permissions:
       actions: read
+      checks: read
       contents: write
       pull-requests: write
       statuses: write
@@ -86,12 +97,20 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - run: bash scripts/opencode_review.sh publish
+      - if: needs.bind.outputs.finish_only != 'true'
+        run: bash scripts/opencode_review.sh publish
         env:
           GH_TOKEN: ${{ github.token }}
-          REVIEW_RESULT: ${{ needs.review.outputs.review-result }}
+          REVIEW_RESULT: ${{ needs.bind.outputs.reuse == 'true' && 'success' || needs.review.outputs.review-result }}
           BOUND_PR: ${{ needs.bind.outputs.number }}
           CANDIDATE: ${{ needs.bind.outputs.candidate }}
+          REVIEWED_TREE: ${{ needs.bind.outputs.tree }}
+      - name: Finish a queued squash when all required checks have passed
+        run: bash scripts/opencode_review.sh finish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BOUND_PR: ${{ needs.bind.outputs.number }}
+          REVIEWED_TREE: ${{ needs.bind.outputs.tree }}
 
   failed:
     if: failure() && needs.bind.outputs.eligible == 'true'

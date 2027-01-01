@@ -120,3 +120,15 @@ This repository delegates authority to agents to complete issue-fix requests suc
 2. Commit only the scoped changes with `git commit -s` and a conventional commit message. Push the topic branch and open a PR against `dev`, the repository's default branch, with a conventional title. Reference the issue with `Fixes #123` if the PR fully resolves it; otherwise, link the issue without a closing keyword. Summarize the changes and report which checks ran and their results.
 3. Follow CI and review feedback on the PR, including the OpenCode review gate when applicable. Address feedback, fix failures caused by the change, push updates, and recheck the latest revision. Once all required checks and approvals are satisfied and the standing authorization above still applies, squash and merge through the PR. Never bypass branch protection, required checks, or required reviews.
 4. Confirm that GitHub reports the PR as merged, then report the PR link and verification results. If permissions, an external approval, or another blocker prevents completion, report exactly what's pending and who needs to act.
+
+### Review and merge automation
+
+- Only unresolved critical or high findings block a completed AI review.
+  Leave medium and low findings for follow-up. Do not draft the PR, disable
+  auto-merge, push, or rerun CI solely for advisory comments or a prose
+  recommendation. Respect human change requests and all required checks.
+- Use the existing review for the same PR, head, base and merged tree.
+  A new temporary merge SHA alone does not require a new review. The Build
+  completion workflow repairs a missing gate. If recovery is needed, check
+  for an active run first, then follow [the recovery procedure](docs/ci-test-guardrails.md).
+  Never repeatedly dispatch reviews to obtain a different verdict.

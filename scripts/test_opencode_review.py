@@ -11,6 +11,8 @@ from opencode_verdict import decision, parse_verdict
 
 HEAD, BASE = "a" * 40, "b" * 40
 CANDIDATE = "d" * 40
+TREE = "c" * 40
+REPLACEMENT = "e" * 40
 REPO = "OpenStaticFish/Craftination"
 VERDICT = dict(reviewed_sha=HEAD, critical_issues=0, high_priority_issues=0,
                medium_priority_issues=5, overall_confidence_score=1,
@@ -45,6 +47,10 @@ case "$*" in
   *collaborators*) echo '{"permission":"write"}' ;;
   *'pulls?'*) jq -s . "$FIX/pr" ;;
   *pulls/7) cat "$FIX/pr" ;;
+  *check-runs*)
+    jq -n '{check_runs:[{name:"build",conclusion:"success",app:{id:15368}},
+      {name:"unit-test",conclusion:(env.UNIT // "success"),app:{id:15368}}]}' ;;
+  *pulls/7/merge*) echo '{"merged":true}' ;;
   *actions/workflows/dco.yml/runs*)
     jq '{workflow_runs:[{head_sha:.head.sha,head_repository:.head.repo,
       path:".github/workflows/dco.yml",conclusion:(env.DCO // "success")}]}' "$FIX/pr" ;;
@@ -59,16 +65,29 @@ case "$*" in
       exit 1
     fi
     echo "${MERGE_REF:-$CANDIDATE}" ;;
-  *git/commits/*) jq '{parents:[.base,.head]} | .parents[0].sha = (env.PARENT // .parents[0].sha)' "$FIX/pr" ;;
+  *git/commits/*) jq '{parents:[.base,.head],tree:{sha:(env.TREE // env.REVIEWED_TREE)}} |
+    .parents[0].sha = (env.PARENT // .parents[0].sha)' "$FIX/pr" ;;
+  *actions/runs/22/attempts/1)
+    jq -n '{path:(env.WORKFLOW // ".github/workflows/opencode-pr.yml"),
+      event:"workflow_run",head_branch:"dev",head_sha:env.GITHUB_SHA,
+      status:"completed",conclusion:(env.PRIOR_RESULT // "success")}' ;;
   *rules/branches/dev)
     jq -n '[{type:"required_status_checks",parameters:{required_status_checks:[
       {context:"unit-test"},{context:"build"},
       {context:(env.GATE // "ai-merge-gate"),integration_id:(env.APP | tonumber? // null)}
     ]}}]' ;;
   *'statuses?per_page=100')
-    jq -n '[{context:"ai-merge-gate", state:"pending",
+    if [[ $* == *"commits/$PR_HEAD/"* && -n ${RECEIPT:-} ]]; then
+      jq -n '[{context:"ai-merge-gate", state:(env.PRIOR_STATE // "pending"),
+        description:env.RECEIPT, creator:{id:41898282,login:(env.SOURCE // "github-actions[bot]")},
+        target_url:(env.URL // "https://github.com/OpenStaticFish/Craftination/actions/runs/22/attempts/1")}]'
+    elif [[ ${MISSING:-} && $* == *"commits/$MISSING/"* ]]; then
+      echo '[]'
+    else
+      jq -n '[{context:"ai-merge-gate", state:(env.GATE_STATE // "pending"),
       creator:{id:41898282,login:(env.SOURCE // "github-actions[bot]")},
-      target_url:"https://github.com/OpenStaticFish/Craftination/actions/runs/1/attempts/1"}]' ;;
+      target_url:(env.GATE_URL // "https://github.com/OpenStaticFish/Craftination/actions/runs/1/attempts/1")}]'
+    fi ;;
   *compare/*) echo 'diff --git a/a b/a' ;;
   *per_page*) echo '[]' ;;
   *issues/7/comments*) cp "${4#body=@}" "$FIX/comment" ;;
@@ -137,7 +156,7 @@ Live verification pending.
                         GITHUB_REPOSITORY=REPO, GITHUB_ACTOR="dev", GITHUB_TRIGGERING_ACTOR="dev",
                         GITHUB_SERVER_URL="https://github.com", GITHUB_RUN_ID="1", GITHUB_RUN_ATTEMPT="1",
                         GITHUB_REF="refs/heads/dev", GITHUB_SHA=BASE, BOUND_PR="7", CANDIDATE=CANDIDATE,
-                        GITHUB_OUTPUT=str(self.root / "output"))
+                        PR_HEAD=HEAD, REVIEWED_TREE=TREE, GITHUB_OUTPUT=str(self.root / "output"))
         run = subprocess.run(["bash", "scripts/opencode_review.sh", *args],
                              env={**defaults, **env}, capture_output=True, text=True)
         self.assertEqual(run.returncode == 0, ok, run.stderr)
@@ -230,21 +249,82 @@ Live verification pending.
             log = self.invoke("publish", ok=False, REVIEW_RESULT="success", RACE=race)
             self.assertNotIn("state=success", log)
 
-    def test_base_advances_while_ci_pending(self):
+    def test_replaced_merge_during_publication(self):
         pending = self.invoke("pending")
         self.assertIn(f"statuses/{HEAD} -f context=ai-merge-gate -f state=pending", pending)
         log = self.invoke("publish", REVIEW_RESULT="success")
         successes = [line for line in log.splitlines() if "state=success" in line]
         self.assertEqual(len(successes), 1)
         self.assertIn(f"statuses/{CANDIDATE} ", successes[0])
-        # A regenerated test merge has neither the old candidate's success
-        # nor a successful head status to fall back to.
-        new_merge = "e" * 40
-        self.assertNotIn(f"statuses/{new_merge}", log)
-        stale = self.invoke("publish", REVIEW_RESULT="success", MERGE_REF=new_merge, ok=False)
-        self.assertNotIn("graphql", stale)
-        wrong_parent = self.invoke("publish", REVIEW_RESULT="success", PARENT="f" * 40, ok=False)
-        self.assertNotIn("graphql", wrong_parent)
+        self.assertIn(f"description=Reviewed #7 {BASE} {TREE}", log)
+        log = self.invoke("publish", REVIEW_RESULT="success", MERGE_REF=REPLACEMENT)
+        self.assertIn(f"statuses/{REPLACEMENT} -f context=ai-merge-gate -f state=pending", log)
+        self.assertIn(f"statuses/{REPLACEMENT} -f context=ai-merge-gate -f state=success", log)
+        self.assertNotIn(f"statuses/{HEAD} -f context=ai-merge-gate -f state=success", log)
+        for change in (dict(PARENT="f" * 40), dict(TREE="f" * 40), dict(TREE="bad")):
+            stale = self.invoke("publish", REVIEW_RESULT="success", MERGE_REF=REPLACEMENT,
+                                ok=False, **change)
+            self.assertNotIn("graphql", stale)
+            self.assertNotIn("state=success", stale)
+
+    def test_build_recovers_only_missing_gate(self):
+        self.event["workflow_run"]["path"] = ".github/workflows/build.yml"
+        receipt = f"Reviewed #7 {BASE} {TREE}"
+        self.assertNotIn("statuses/", self.invoke("pending"))
+        self.assertNotIn("statuses/", self.invoke("pending", RECEIPT=receipt))
+        self.assertFalse((self.root / "output").exists())
+        log = self.invoke("pending", RECEIPT=receipt, MERGE_REF=REPLACEMENT, MISSING=REPLACEMENT)
+        self.assertIn(f"statuses/{REPLACEMENT} -f context=ai-merge-gate -f state=pending", log)
+        self.assertIn("reuse=true", (self.root / "output").read_text())
+        self.assertNotIn("compare/", self.invoke(ok=False))
+        self.assertIn("graphql", self.invoke("publish", CANDIDATE=REPLACEMENT,
+                                            MERGE_REF=REPLACEMENT, REVIEW_RESULT="success"))
+
+    def test_build_can_finish_without_resetting_green_gate(self):
+        self.event["workflow_run"]["path"] = ".github/workflows/build.yml"
+        self.pr["auto_merge"] = dict(merge_method="squash")
+        log = self.invoke("pending", RECEIPT=f"Reviewed #7 {BASE} {TREE}", GATE_STATE="success")
+        self.assertNotIn("statuses/", log)
+        self.assertIn("finish_only=true", (self.root / "output").read_text())
+        log = self.invoke("finish", GATE_STATE="success", RECEIPT=f"Reviewed #7 {BASE} {TREE}",
+                          GATE_URL="https://github.com/OpenStaticFish/Craftination/actions/runs/22/attempts/1")
+        self.assertEqual(log.count("pulls/7/merge"), 1)
+        self.assertIn(f"pulls/7/merge -f sha={HEAD} -f merge_method=squash", log)
+
+    def test_finish_respects_pending_checks_and_branch_protection(self):
+        for auto_merge in (None, dict(merge_method="rebase")):
+            self.pr["auto_merge"] = auto_merge
+            self.assertNotIn("pulls/7/merge", self.invoke("finish", GATE_STATE="success"))
+        self.pr["auto_merge"] = dict(merge_method="squash")
+        defaults = dict(GATE_STATE="success", RECEIPT=f"Reviewed #7 {BASE} {TREE}",
+                        GATE_URL="https://github.com/OpenStaticFish/Craftination/actions/runs/22/attempts/1")
+        for change in (dict(UNIT="failure"), dict(UNIT="pending"), dict(GATE_STATE="pending"),
+                       dict(GATE_STATE="failure"), dict(SOURCE="other"), dict(GATE_URL="newer"),
+                       dict(RECEIPT="Review required on current test merge")):
+            log = self.invoke("finish", **{**defaults, **change})
+            self.assertNotIn("pulls/7/merge", log)
+        for change in (dict(TREE="f" * 40), dict(PARENT="f" * 40), dict(APP=""),
+                       dict(DCO="failure"), dict(MESSAGE="unsigned")):
+            log = self.invoke("finish", ok=False, GATE_STATE="success", **change)
+            self.assertNotIn("pulls/7/merge", log)
+
+    def test_reuse_requires_trusted_exact_verdict(self):
+        receipt = f"Reviewed #7 {BASE} {TREE}"
+        for change in (dict(RECEIPT=receipt.replace("#7", "#8")), dict(TREE="f" * 40),
+                       dict(RECEIPT=receipt.replace(BASE, HEAD)), dict(PRIOR_RESULT="failure"),
+                       dict(SOURCE="other"), dict(WORKFLOW=".github/workflows/build.yml"),
+                       dict(URL="https://example.org/actions/runs/22/attempts/1"),
+                       dict(PRIOR_STATE="failure"), dict(PR_HEAD="f" * 40)):
+            self.invoke("pending", **{"RECEIPT": receipt, **change})
+            self.assertTrue((self.root / "output").read_text().endswith("reuse=false\n"))
+        for event in ("workflow_dispatch", "workflow_run"):
+            self.invoke("pending", RECEIPT=receipt, GITHUB_EVENT_NAME=event)
+            self.assertTrue((self.root / "output").read_text().endswith("reuse=true\n"))
+
+    def test_blockers_are_not_retried_as_advisories(self):
+        self.assertNotIn("statuses/", self.invoke("pending", RECEIPT=f"Blocked #7 {BASE} {TREE}",
+                                                PRIOR_STATE="failure", PRIOR_RESULT="failure"))
+        self.assertFalse((self.root / "output").exists())
 
 
 if __name__ == "__main__":

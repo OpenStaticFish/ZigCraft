@@ -203,11 +203,25 @@ stays pinned to stable. Look for the matching profile's log on failure.
   After successful inference, a separate job requests GitHub squash auto-merge
   for the reviewed head while `ai-merge-gate` is pending, then rechecks head
   and base before passing the gate **only on the test merge commit**. Its
-  parents must match the reviewed base and head. The head stays pending as
-  a fallback: if `dev` advances during CI, a new merge candidate needs a
-  fresh review (push an update or use recovery). GitHub enforces `build`, `unit-test`,
-  thread resolution and all other branch rules. For recovery, dispatch
-  `opencode-pr.yml` on `dev` with `pr_number` and the full current `head_sha`.
+  parents must match the reviewed base and head. GitHub enforces `build`,
+  `unit-test`, thread resolution and all other branch rules.
+- **Replacement test merges.** The pending head gate records the PR number,
+  base SHA and merged tree SHA. GitHub can regenerate the test merge with
+  identical parents and files. The publisher checks for this during review.
+  A successful `Build` completion also checks for a missing gate, without
+  invoking the model or rerunning tests. It checks the latest Actions status
+  on the exact head and the completed review workflow attempt on `dev`
+  before restoring the gate. PR comments are never proof of approval.
+  A changed head, base or tree needs fresh review. Blocking findings stay
+  blocked on the same revision. Advisory findings can be handled separately.
+- **Queued squash.** If GitHub leaves squash auto-merge enabled after
+  `build` and `unit-test` pass on the head and the review passes on the
+  test merge, the publisher can make one normal merge request with the
+  expected head SHA. It rechecks DCO, the active rules, PR and candidate.
+  A refusal leaves GitHub's protections in place and does not restart CI.
+- **Recovery.** Check for an active review or repair first. If the gate is
+  still missing, dispatch `opencode-pr.yml` on `dev` with `pr_number` and
+  the full current `head_sha`. This reuses an eligible completed verdict.
   For retries, rerun **all jobs** so both pending statuses belong to the
   same attempt. Rerunning only failed jobs cannot refresh the binding.
   If another auto-merge method is already selected, a maintainer must
