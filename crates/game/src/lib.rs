@@ -289,7 +289,9 @@ impl Session {
                 }
                 Command::ToggleCreative => self.toggle_creative(),
                 Command::ToggleFlight => self.player.set_flying(!self.player.flying),
-                Command::ToggleNoclip if self.player.flying => self.player.noclip ^= true,
+                Command::ToggleNoclip if self.player.flying && self.player.creative => {
+                    self.player.noclip ^= true
+                }
                 Command::ToggleClock => self.toggle_clock(),
                 _ => {}
             }

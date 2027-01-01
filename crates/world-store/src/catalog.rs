@@ -62,6 +62,7 @@ pub struct Level {
     pub spawn_ready: bool,
     pub player_position: Option<[f32; 3]>,
     pub player_flying: Option<bool>,
+    pub player_creative: Option<bool>,
     pub lighting_algorithm_version: u32,
     pub extra: BTreeMap<String, Value>,
 }
@@ -97,6 +98,8 @@ struct TallLevel {
     player_position: Option<[f32; 3]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     player_flying: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    player_creative: Option<bool>,
     level: Metadata,
 }
 
@@ -149,12 +152,13 @@ impl Level {
             spawn_ready: generator != GeneratorId::Continents,
             player_position: None,
             player_flying: None,
+            player_creative: None,
             lighting_algorithm_version: LIGHTING_VERSION,
             extra: BTreeMap::new(),
         }
     }
 
-    pub fn record_position(&mut self, position: [f32; 3], flying: bool) {
+    pub fn record_position(&mut self, position: [f32; 3], flying: bool, creative: bool) {
         if self.generator == GeneratorId::Continents
             && position
                 .iter()
@@ -167,6 +171,7 @@ impl Level {
             }
             self.player_position = Some(position);
             self.player_flying = Some(flying);
+            self.player_creative = Some(creative);
         }
     }
 
@@ -204,12 +209,16 @@ impl Level {
                 (
                     inner.level,
                     None,
-                    Some((inner.player_position, inner.player_flying)),
+                    Some((
+                        inner.player_position,
+                        inner.player_flying,
+                        inner.player_creative,
+                    )),
                 )
             }
         };
         let tall = player.is_some();
-        let (player_position, player_flying) = player.unwrap_or_default();
+        let (player_position, player_flying, player_creative) = player.unwrap_or_default();
         // The old menu wrote the index and optional ID. The save manager
         // wrote only the display name. Rust always supplies all three.
         let legacy = matches!(
@@ -272,6 +281,7 @@ impl Level {
             spawn_ready: !tall || meta.spawn_x.is_some(),
             player_position,
             player_flying,
+            player_creative,
             lighting_algorithm_version: meta.lighting_algorithm_version.unwrap_or_default(),
             extra: meta.extra,
         };
@@ -325,6 +335,7 @@ impl Level {
                     chunk_codec: crate::codec::TALL_VERSION,
                     player_position: self.player_position,
                     player_flying: self.player_flying,
+                    player_creative: self.player_creative,
                     level: meta,
                 },
             })?;

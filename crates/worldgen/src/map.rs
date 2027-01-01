@@ -100,8 +100,7 @@ fn tint(color: [u8; 3], ink: [u8; 3], amount: f32) -> [u8; 3] {
     std::array::from_fn(|i| crate::overworld::lerp(color[i] as f32, ink[i] as f32, amount) as u8)
 }
 
-fn style(view: MapView, pixels: &[Pixel], i: usize) -> [u8; 3] {
-    let w = view.width as usize;
+fn style(w: usize, scale: f32, pixels: &[Pixel], i: usize) -> [u8; 3] {
     let p = pixels[i];
     if i < w || i + w >= pixels.len() || i.is_multiple_of(w) || i % w == w - 1 {
         return p.color;
@@ -121,7 +120,7 @@ fn style(view: MapView, pixels: &[Pixel], i: usize) -> [u8; 3] {
     let summit = ((p.height - 148) as f32 / 54.).clamp(0., 1.);
     let land = tint(p.color, [202, 167, 112], 0.44 * rise);
     let land = tint(land, [236, 242, 244], 0.82 * summit);
-    let gradient = 1. / (view.scale * 1.4).max(1.);
+    let gradient = 1. / (scale * 1.4).max(1.);
     let dx = (right.height - left.height) as f32 * gradient;
     let dz = (down.height - up.height) as f32 * gradient;
     let light = (dx * 0.557 + 0.743 + dz * 0.371) / (dx * dx + dz * dz + 1.).sqrt();
@@ -129,7 +128,7 @@ fn style(view: MapView, pixels: &[Pixel], i: usize) -> [u8; 3] {
     if left.water || right.water || up.water || down.water {
         return multiply(color, 0.76);
     }
-    let step = match view.scale {
+    let step = match scale {
         v if v <= 0.5 => 4,
         v if v <= 1.5 => 8,
         v if v <= 4. => 16,
@@ -159,17 +158,71 @@ pub fn render(
     if !view.is_valid() || cancelled() {
         return None;
     }
-    let (step, r) = match pass {
+    let (step, reduction) = match pass {
         MapPass::Coarse => (view.coarse_step() as usize, 4),
         MapPass::Full => (1, view.reduction()),
     };
-    let w = view.width as usize;
-    let h = view.height as usize;
     // Keep pixel offsets and live-cell bounds precise even where adjacent
     // integer block coordinates round to the same generator coordinate.
     let scale = f64::from(view.scale);
-    let start_x = f64::from(view.center_x) - w as f64 * 0.5 * scale;
-    let start_z = f64::from(view.center_z) - h as f64 * 0.5 * scale;
+    let grid = Raster {
+        origin: [
+            f64::from(view.center_x) - f64::from(view.width) * 0.5 * scale,
+            f64::from(view.center_z) - f64::from(view.height) * 0.5 * scale,
+        ],
+        size: [view.width, view.height],
+        scale,
+        step,
+        reduction,
+    };
+    rasterize(generator, grid, overlay, cancelled)
+}
+
+/// Full-pass Continents export. Every integer in a valid block grid is
+/// exactly representable in f64, including the stride and pixel offsets.
+pub fn render_continents_grid(
+    generator: &Generator,
+    origin: [i32; 2],
+    size: [u32; 2],
+    stride: i32,
+) -> Option<Vec<u8>> {
+    generator.continents()?;
+    if stride <= 0
+        || size.into_iter().zip(origin).any(|(n, start)| {
+            !(1..=4096).contains(&n)
+                || i64::from(start) + i64::from(n - 1) * i64::from(stride) > i64::from(i32::MAX)
+        })
+    {
+        return None;
+    }
+    let grid = Raster {
+        origin: origin.map(f64::from),
+        size,
+        scale: f64::from(stride),
+        step: 1,
+        reduction: 0,
+    };
+    rasterize(generator, grid, |_, _| None, || false)
+}
+
+struct Raster {
+    origin: [f64; 2],
+    size: [u32; 2],
+    scale: f64,
+    step: usize,
+    reduction: u8,
+}
+
+fn rasterize(
+    generator: &Generator,
+    grid: Raster,
+    overlay: impl Fn(i32, i32) -> Option<LiveCell> + Sync,
+    cancelled: impl Fn() -> bool + Sync,
+) -> Option<Vec<u8>> {
+    let [w, h] = grid.size.map(|n| n as usize);
+    let [start_x, start_z] = grid.origin;
+    let (scale, step) = (grid.scale, grid.step);
+    let footprint = scale as f32 * step as f32;
     let (cols, rows) = (w.div_ceil(step), h.div_ceil(step));
     let mut pixels = vec![Pixel::default(); cols * rows];
     let render_rows = |first: usize, slice: &mut [Pixel]| {
@@ -183,7 +236,7 @@ pub fn render(
                     .sample(x.floor() as i64, z.floor() as i64, padding)
                     .map(generator.options().water)
             } else {
-                generator.map_sample(x as f32, z as f32, r)
+                generator.map_sample(x as f32, z as f32, grid.reduction)
             }
         };
         for (row, out) in slice.chunks_mut(cols).enumerate() {
@@ -197,7 +250,7 @@ pub fn render(
                 }
                 let x = start_x + ((col * step + step / 2).min(w - 1) as f64) * scale;
                 let (height, water, rgb) = if let Some((height, b)) =
-                    representative(x, z, view.scale * step as f32, &overlay)
+                    representative(x, z, footprint, &overlay)
                 {
                     // A resident surface stores the waterline, not the bed.
                     // Match depth tint across the residency boundary; the
@@ -258,12 +311,6 @@ pub fn render(
     for row in retry {
         render_rows(row, &mut pixels[row * cols..(row + band) * cols])?;
     }
-    let samples = MapView {
-        width: cols as u32,
-        height: rows as u32,
-        scale: view.scale * step as f32,
-        ..view
-    };
     let mut rgba = Vec::with_capacity(w * h * 4);
     for y in 0..h {
         if cancelled() {
@@ -274,7 +321,7 @@ pub fn render(
             continue;
         }
         for x in (0..w).step_by(step) {
-            let color = style(samples, &pixels, x / step + y / step * cols);
+            let color = style(cols, footprint, &pixels, x / step + y / step * cols);
             for _ in 0..step.min(w - x) {
                 rgba.extend_from_slice(&color);
                 rgba.push(255);

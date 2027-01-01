@@ -318,7 +318,7 @@ impl World {
             return Err(zc_world_store::Error::Busy.into());
         }
         let mut level = Level::new(&self.config.name, self.config.seed, self.config.generator);
-        level.record_position(feet, false);
+        level.record_position(feet, false, true);
         if level.player_position.is_none() {
             return Err(zc_world_store::Error::Metadata("invalid starting position").into());
         }
@@ -328,11 +328,11 @@ impl World {
         self.store = Some(store);
         Ok(())
     }
-    pub fn record_position(&mut self, position: [f32; 3], flying: bool) {
+    pub fn record_position(&mut self, position: [f32; 3], flying: bool, creative: bool) {
         if let Some(store) = &mut self.store
             && self.generator.id() == GeneratorId::Continents
         {
-            store.record_position(position, flying);
+            store.record_position(position, flying, creative);
             self.entered = true;
         }
     }

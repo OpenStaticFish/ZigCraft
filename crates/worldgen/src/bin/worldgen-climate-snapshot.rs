@@ -108,20 +108,15 @@ fn preview(args: &Args) -> Result<()> {
         );
     }
     if args.field == "game-map" {
-        use zc_worldgen::{
-            Generator, GeneratorId,
-            map::{self, MapPass, MapView},
-        };
+        use zc_worldgen::{Generator, GeneratorId, map};
         let generator = Generator::new(GeneratorId::Continents, args.seed);
-        let view = MapView {
-            center_x: args.origin_x as f32 + args.width as f32 * step as f32 * 0.5,
-            center_z: args.origin_z as f32 + args.depth as f32 * step as f32 * 0.5,
-            scale: step as f32,
-            width: args.width,
-            height: args.depth,
-        };
-        let pixels = map::render(&generator, view, MapPass::Full, |_, _| None, || false)
-            .context("invalid game map view")?;
+        let pixels = map::render_continents_grid(
+            &generator,
+            [args.origin_x, args.origin_z],
+            [args.width, args.depth],
+            step,
+        )
+        .context("invalid game map view (maximum 4096 pixels per axis)")?;
         let mut out = writer(args)?;
         writeln!(out, "P6\n{} {}\n255", args.width, args.depth)?;
         for pixel in pixels.as_chunks::<4>().0 {

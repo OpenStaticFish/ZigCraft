@@ -135,8 +135,8 @@ impl SaveWorker {
     pub fn level(&self) -> &Level {
         &self.level
     }
-    pub fn record_position(&mut self, position: [f32; 3], flying: bool) {
-        self.level.record_position(position, flying);
+    pub fn record_position(&mut self, position: [f32; 3], flying: bool, creative: bool) {
+        self.level.record_position(position, flying, creative);
     }
     pub fn reader(&self) -> Reader {
         Reader {

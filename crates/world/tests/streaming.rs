@@ -38,7 +38,7 @@ fn continents_signed_edits_survive_eviction_return_and_reversion() {
         for (x, y, z) in points {
             assert!(world.set_block(x, y, z, B::GLOWSTONE).unwrap());
         }
-        world.record_position([-1.5, -19., -1.5], false);
+        world.record_position([-1.5, -19., -1.5], false, true);
         world.load_square(ChunkPos::new(250, -60), 0).unwrap();
         assert!(world.chunk(home).is_none());
         world.load_square(home, 0).unwrap();
@@ -59,7 +59,7 @@ fn continents_signed_edits_survive_eviction_return_and_reversion() {
             assert_eq!(world.block(x, y, z), B::GLOWSTONE);
             assert!(world.set_block(x, y, z, b).unwrap());
         }
-        world.record_position([-1.5, 301., -1.5], true);
+        world.record_position([-1.5, 301., -1.5], true, true);
         world.prepare_close().unwrap();
     }
     let mut world = World::new(config).unwrap();

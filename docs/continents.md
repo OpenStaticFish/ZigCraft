@@ -34,7 +34,7 @@ Double-tap jump for creative flight. There are no controllable boats.
 `zigcraft:continents` is slot 4. The CLI also accepts `continents`. Generator
 revision 1 is independent of the `craftination_v3` metadata envelope and
 chunk codec 4. The envelope records the vertical interval, generator, seed,
-codec, first start, last player position and flight mode. A returning player
+codec, first start, last player position, creative mode and flight. A returning player
 resumes walking or flying at the recorded position. Saves with a position
 and no flight flag retain the previous flying default. Camera orientation
 is not saved. Earlier generators keep their existing persistence rules.
@@ -45,8 +45,11 @@ dry feet and headroom. Creation reports an error if the atlas finds no
 walkable island or the local search fails. Both menus wait for a valid
 start and a running save writer before adding a Continents world to the
 library. Walking through a hole below Y=−64 returns you to checked ground
-nearby or at the starting island. A save opened mid-fall below that limit
-uses the checked starting area. Flight is exempt.
+nearby. If there is no dry landing, you hover above the local surface.
+Double-tap jump over safe ground to end the rescue flight. It leaves
+creative mode unchanged, including across saves. A save opened
+mid-fall uses the same local check, even if you have built over the start.
+Players already flying keep their positions.
 
 Y is signed in game and local in storage. Add 64 to obtain the row in a
 Continents column. The 24 consecutive 16³ sections span Y=−64…319, with

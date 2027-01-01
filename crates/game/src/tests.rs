@@ -22,6 +22,32 @@ fn session() -> Session {
 }
 
 #[test]
+fn rescue_flight_ends_on_double_jump_without_unlocking_creative_controls() -> anyhow::Result<()> {
+    let mut game = session();
+    game.player.set_creative(false);
+    game.player.rescue_in_flight(Vec3::new(0.5, 70., 0.5));
+    let mut ground = Ground::default();
+    for (command, flying) in [
+        (Command::ToggleNoclip, true),
+        (Command::Jump, true),
+        (Command::Jump, false),
+        (Command::ToggleFlight, false),
+    ] {
+        game.advance(
+            &mut ground,
+            TICK,
+            Input {
+                commands: vec![command],
+                ..Default::default()
+            },
+        )?;
+        assert_eq!(game.player.flying, flying);
+        assert!(!game.player.creative && !game.player.noclip);
+    }
+    Ok(())
+}
+
+#[test]
 fn tall_ground_support_selection_water_and_placement() {
     struct Floor(i32);
     impl Terrain for Floor {

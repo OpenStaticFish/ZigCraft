@@ -107,8 +107,16 @@ impl Player {
         self.noclip &= self.flying;
         self.velocity = Vec3::ZERO;
     }
+    /// One rescue flight over a void or deep ocean. This grants no creative
+    /// controls; after landing, normal flight restrictions apply again.
+    pub fn rescue_in_flight(&mut self, feet: Vec3) {
+        self.teleport(feet);
+        self.last_jump = None;
+        self.noclip = false;
+        self.flying = true;
+    }
     pub(super) fn jump_pressed(&mut self, tick: u64) {
-        if self.creative {
+        if self.creative || self.flying {
             if self
                 .last_jump
                 .is_some_and(|last| tick.saturating_sub(last) < 18)

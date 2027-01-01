@@ -66,10 +66,17 @@ impl Play {
             world.load_square(game.center(), 1)?;
         } else if let Some(level) = world.level()
             && let Some(saved) = level.player_position
-            && !fell_below_world(&world, saved[1], level.player_flying.unwrap_or(true))
         {
-            game.player.teleport(Vec3::from_array(saved));
-            game.player.set_flying(level.player_flying.unwrap_or(true));
+            let feet = Vec3::from_array(saved);
+            game.player
+                .set_creative(level.player_creative.unwrap_or(true));
+            let flying = level.player_flying.unwrap_or(true);
+            if flying && !game.player.creative {
+                game.player.rescue_in_flight(feet);
+            } else {
+                game.player.teleport(feet);
+                game.player.set_flying(flying);
+            }
             world.load_square(game.center(), 1)?;
         } else {
             game.player.teleport(load_start(&mut world)?);
@@ -77,9 +84,14 @@ impl Play {
                 game.player.set_flying(false);
                 game.player.yaw = walk_direction(&world, game.player.position);
             }
-            world.record_position(game.player.position.to_array(), game.player.flying);
+            world.record_position(
+                game.player.position.to_array(),
+                game.player.flying,
+                game.player.creative,
+            );
         }
         let mut play = Self { world, game };
+        play.recover_fall();
         play.refresh_climate();
         Ok(play)
     }
@@ -94,19 +106,35 @@ impl Play {
         let ticks = self
             .game
             .advance(&mut ResidentTerrain(&mut self.world), seconds, input)?;
-        let feet = self.game.player.position;
-        if fell_below_world(&self.world, feet.y, self.game.player.flying) {
-            // Prefer checked ground in the already resident neighborhood. A
-            // shaft under deep water may require returning to the home island.
-            let pos = BlockPos::from_point(feet);
-            let safe =
-                find_spawn(&self.world, pos.x, pos.z).or_else(|_| load_start(&mut self.world))?;
-            self.game.player.teleport(safe);
-            self.game.target = None;
-            self.refresh_climate();
-        }
+        self.recover_fall();
         self.world.tick(self.game.center())?;
         Ok(ticks)
+    }
+
+    /// Only inspect resident blocks. Home may have been flooded or built
+    /// over, and a fall must never wait for a distant chunk or a save flush.
+    fn recover_fall(&mut self) {
+        let player = &mut self.game.player;
+        if player.flying
+            || player.position.y >= self.world.bounds().min_y() as f32
+            || self.world.generator().continents().is_none()
+        {
+            return;
+        }
+        let BlockPos { x, z, .. } = BlockPos::from_point(player.position);
+        if let Ok(safe) = find_spawn(&self.world, x, z) {
+            player.teleport(safe);
+        } else {
+            // The live surface includes edits and water. Above the highest
+            // cell there is room to hover even if no solid floor remains.
+            let top = self.world.surface(x, z).map_or_else(
+                || self.world.bounds().max_y_exclusive(),
+                |(_, y)| i32::from(y).max(64),
+            );
+            player.rescue_in_flight(Vec3::new(x as f32 + 0.5, (top + 3) as f32, z as f32 + 0.5));
+        }
+        self.game.target = None;
+        self.refresh_climate();
     }
 
     pub fn advance_without_player(&mut self, seconds: f64) -> Result<()> {
@@ -127,14 +155,11 @@ impl Play {
         self.world.record_position(
             self.game.player.position.to_array(),
             self.game.player.flying,
+            self.game.player.creative,
         );
         self.world.prepare_close()?;
         Ok(())
     }
-}
-
-fn fell_below_world(world: &World, feet_y: f32, flying: bool) -> bool {
-    !flying && world.generator().continents().is_some() && feet_y < world.bounds().min_y() as f32
 }
 
 fn load_start(world: &mut World) -> Result<Vec3> {
@@ -423,6 +448,58 @@ mod tests {
         assert_eq!(play.game.player.position, start);
         assert!(!play.game.player.flying);
         assert_eq!(play.world.block(705, bottom, -8), BlockId::AIR);
+        Ok(())
+    }
+
+    #[test]
+    fn continents_recovers_in_flight_when_home_is_blocked() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let config = WorldConfig {
+            seed: 42,
+            generator: zc_voxel::GeneratorId::Continents,
+            save_dir: Some(dir.path().to_owned()),
+            workers: 1,
+            render_distance: 1,
+            ..Default::default()
+        };
+        let open = || Play::open(config.clone(), &Settings::default(), [[0; 3]; 256], None);
+        let mut play = open()?;
+        for z in -20..=4 {
+            for x in 693..=717 {
+                play.world.set_block(x, 319, z, BlockId::GLASS)?;
+            }
+        }
+        assert!(find_spawn(&play.world, 705, -8).is_err());
+        let reef = ChunkPos::from_world(769, -936);
+        play.world.load_square(reef, 1)?;
+        assert!(find_spawn(&play.world, 769, -936).is_err());
+        let below = Vec3::new(769.5, -100., -935.5);
+        play.game.player.teleport(below);
+        play.game.player.set_creative(false);
+        play.advance(zc_game::TICK, Input::default())?;
+        assert_eq!(play.game.center(), reef);
+        assert!(play.world.chunk(ChunkPos::from_world(705, -8)).is_none());
+        assert!(play.game.player.flying);
+        assert!(!play.game.player.creative);
+        let hover = play.game.player.position;
+        assert!(hover.y > 65.);
+        assert_eq!(play.world.get(BlockPos::from_point(hover)), BlockId::AIR);
+
+        // A previous build could save a walk below the same offshore column.
+        play.game.player.set_flying(false);
+        play.game.player.teleport(below);
+        play.prepare_close()?;
+        drop(play);
+        let mut reopened = open()?;
+        assert_eq!(reopened.game.player.position, hover);
+        assert!(reopened.game.player.flying);
+        assert!(!reopened.game.player.creative);
+        reopened.prepare_close()?;
+        drop(reopened);
+        let resumed = open()?;
+        assert_eq!(resumed.game.player.position, hover);
+        assert!(resumed.game.player.flying);
+        assert!(!resumed.game.player.creative);
         Ok(())
     }
 
