@@ -47,7 +47,6 @@ if [[ ${1:-} == failed ]]; then
     state=$(gh api "$repo/commits/$CANDIDATE/status" | jq -r --arg run "$run" \
         '.statuses[] | select(.context == "ai-merge-gate" and .target_url == $run) | .state')
     if [[ $state == pending ]]; then
-        status ai-review failure 'Pinned diff review failed'
         status ai-merge-gate failure 'Pinned diff review could not be validated' "$CANDIDATE"
     fi
     exit 0
@@ -89,34 +88,38 @@ read_candidate() {
     [[ $tree =~ ^[a-f0-9]{40}$ ]]
 }
 
-# The latest head gate stays pending. Its description records the exact PR,
-# base and merged files. Only the trusted publisher writes this receipt.
-latest_gate() {
-    gh api "$repo/commits/$1/statuses?per_page=100" | jq -c '
-        first(.[] | select(.context == "ai-merge-gate")) // {}'
+latest_status() {
+    gh api "$repo/commits/$1/statuses?per_page=100" | jq -c --arg context "$2" '
+        first(.[] | select(.context == $context)) // {}'
 }
+latest_gate() { latest_status "$1" ai-merge-gate; }
+
+# Status writers share a bot identity. Use ai-review only to locate the
+# attempt; GitHub's immutable job and step metadata establish the verdict.
 previous_review() {
-    local gate url prefix attempt
-    gate=$(latest_gate "$head") || return 1
-    url=$(jq -r --arg key "#$number $base $tree" '
-        select(.creator.id == 41898282 and .creator.login == "github-actions[bot]") |
-        select((.state == "pending" and .description == "Reviewed " + $key) or
-               (.state == "failure" and .description == "Blocked " + $key)) |
-        .target_url' <<< "$gate") || return 1
+    local pointer result url prefix attempt
+    pointer=$(latest_status "$head" ai-review) || return 1
+    url=$(jq -er --arg key "PR #$number $base $tree" '
+        select(.creator.id == 41898282 and .creator.login == "github-actions[bot]" and
+               .description == $key and (.state == "success" or .state == "failure")) |
+        .target_url' <<< "$pointer") || return 0
+    result=$(jq -er .state <<< "$pointer") || return 1
     prefix="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/"
     attempt=${url#"$prefix"}
-    [[ $url == "$prefix"* && $attempt =~ ^[0-9]+/attempts/[0-9]+$ ]] || return 1
-    # Never accept a comment, a pending/failed publication or a different
-    # workflow as evidence of approval, even from the Actions bot.
-    gh api "$repo/actions/runs/$attempt" |
-        jq -er --arg base "$base" --arg state "$(jq -r .state <<< "$gate")" '
-            select(.path == ".github/workflows/opencode-pr.yml" and
-                   .head_branch == "dev" and .head_sha == $base and
-                   (.event == "workflow_run" or .event == "workflow_dispatch") and
-                   .status == "completed") |
-            if $state == "pending" and .conclusion == "success" then "approved"
-            elif $state == "failure" and .conclusion == "failure" then "blocked"
-            else empty end'
+    [[ $url == "$prefix"* && $attempt =~ ^[0-9]+/attempts/[0-9]+$ ]] || return 0
+    # A later publication or squash failure cannot invalidate the review job.
+    gh api "$repo/actions/runs/$attempt" > "$tmp/attempt" || return 1
+    jq -e --arg base "$base" '
+            .path == ".github/workflows/opencode-pr.yml" and
+            .head_branch == "dev" and .head_sha == $base and
+            (.event == "workflow_run" or .event == "workflow_dispatch") and
+            .status == "completed"' "$tmp/attempt" >/dev/null || return 0
+    gh api "$repo/actions/runs/$attempt/jobs?per_page=100" > "$tmp/jobs" || return 1
+    jq -e --arg job "Review verdict for PR #$number" --arg step "$result $head $tree" '
+            def passed: .status == "completed" and .conclusion == "success";
+            any(.jobs[]; .name == $job and passed and
+                any(.steps[]; .name == $step and passed))' "$tmp/jobs" >/dev/null || return 0
+    if [[ $result == success ]]; then echo approved; else echo blocked; fi
 }
 check_dco() {
     # Dispatch must meet the same DCO prerequisite as workflow_run. Also
@@ -212,19 +215,27 @@ if [[ ${1:-} == pending ]]; then
     done
     CANDIDATE=$current
     reuse=false
-    previous=$(previous_review || true)
+    previous=$(previous_review)
     case "$previous" in
         blocked) echo "Blocking findings remain on this revision"; exit 0 ;;
         approved)
             if [[ $repair_only == true ]]; then
                 gate=$(latest_gate "$current")
-                if [[ $gate != '{}' ]]; then
-                    # Never overwrite an existing gate on Build completion.
-                    jq -e '.state == "success"' <<< "$gate" >/dev/null || exit 0
+                if jq -e '.state == "success"' <<< "$gate" >/dev/null; then
                     jq -e '.auto_merge.merge_method == "squash"' "$tmp/pr" >/dev/null || exit 0
                     printf 'eligible=true\nnumber=%s\ntree=%s\nreuse=true\nfinish_only=true\ncandidate=%s\n' \
                         "$number" "$tree" "$current" >> "$GITHUB_OUTPUT"
                     exit 0
+                elif [[ $gate != '{}' ]]; then
+                    # Recover our own interrupted publication, never a veto.
+                    owner=$(latest_gate "$head" | jq -er 'select(.state == "pending" and
+                        .creator.id == 41898282) | .target_url // empty') || exit 0
+                    jq -e --arg owner "$owner" '
+                        .target_url == $owner and .creator.id == 41898282 and
+                        ((.state == "pending" and (.description == "Awaiting pinned diff review" or
+                          .description == "Rechecking identical test merge")) or
+                         (.state == "failure" and .description == "Pinned diff review could not be validated"))
+                    ' <<< "$gate" >/dev/null || exit 0
                 fi
             fi
             reuse=true
@@ -238,9 +249,7 @@ if [[ ${1:-} == pending ]]; then
         "$number" "$CANDIDATE" "$tree" "$reuse" >> "$GITHUB_OUTPUT"
     exit 0
 fi
-if [[ ${1:-} == publish ]]; then
-    [[ ${REVIEW_RESULT:-} == success ]]
-    check_dco
+publish_gate() {
     refresh_candidate
     if jq -e '.auto_merge == null' "$tmp/pr" >/dev/null; then
         id=$(jq -er .node_id "$tmp/pr")
@@ -261,6 +270,27 @@ if [[ ${1:-} == publish ]]; then
     refresh_candidate
     status ai-merge-gate pending "Reviewed #$number $base $tree"
     status ai-merge-gate success 'No critical or high priority issues' "$CANDIDATE"
+}
+if [[ ${1:-} == publish ]]; then
+    [[ ${REVIEW_RESULT:-} == success ]]
+    check_dco
+    publish_gate
+    # A ref replacement can race the success write itself. Repair once,
+    # without touching a newer publisher's statuses or an already merged PR.
+    if ! read_candidate; then
+        check_target finish
+        exit 1
+    fi
+    if [[ $current != "$CANDIDATE" ]]; then
+        check_target finish
+        check_base
+        [[ $tree == "$REVIEWED_TREE" && $(latest_gate "$current") == '{}' ]]
+        latest_gate "$head" | jq -e --arg run "$run" '
+            .state == "pending" and .target_url == $run and .creator.id == 41898282' >/dev/null
+        CANDIDATE=$current
+        status ai-merge-gate pending 'Rechecking identical test merge' "$CANDIDATE"
+        publish_gate
+    fi
     exit 0
 fi
 [[ $repair_only == false ]]
@@ -344,10 +374,8 @@ else
 fi
 check_target
 check_base
-status ai-review success 'Pinned diff review complete'
 if [[ $decision == failure ]]; then
     status ai-merge-gate failure "Blocked #$number $base $tree"
     status ai-merge-gate failure 'Critical or high priority issues remain' "$CANDIDATE"
-    exit 1
 fi
-echo 'review-result=success' >> "$GITHUB_OUTPUT"
+echo "review-result=$decision" >> "$GITHUB_OUTPUT"

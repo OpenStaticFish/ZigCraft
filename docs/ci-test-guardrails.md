@@ -205,13 +205,17 @@ stays pinned to stable. Look for the matching profile's log on failure.
   and base before passing the gate **only on the test merge commit**. Its
   parents must match the reviewed base and head. GitHub enforces `build`,
   `unit-test`, thread resolution and all other branch rules.
-- **Replacement test merges.** The pending head gate records the PR number,
-  base SHA and merged tree SHA. GitHub can regenerate the test merge with
-  identical parents and files. The publisher checks for this during review.
-  A successful `Build` completion also checks for a missing gate, without
-  invoking the model or rerunning tests. It checks the latest Actions status
-  on the exact head and the completed review workflow attempt on `dev`
-  before restoring the gate. PR comments are never proof of approval.
+- **Review reuse.** A dedicated verdict job records the PR number, head,
+  merged tree and decision in GitHub's job and step metadata. The `ai-review`
+  status locates the attempt. Reuse requires the trusted `dev` workflow on
+  the exact base and a successful verdict job and step for these inputs.
+  A status, comment or successful run alone cannot authorize a merge.
+  Gate repair and optional squash requests leave this record intact.
+- **Replacement test merges.** GitHub can regenerate the test merge with
+  identical parents and files. The publisher checks for this during review
+  and retries once if replacement races the final status write. A successful
+  `Build` completion can restore missing or interrupted publication without
+  invoking the model or rerunning tests.
   A changed head, base or tree needs fresh review. Blocking findings stay
   blocked on the same revision. Advisory findings can be handled separately.
 - **Queued squash.** If GitHub leaves squash auto-merge enabled after

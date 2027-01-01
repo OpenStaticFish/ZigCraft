@@ -76,15 +76,39 @@ jobs:
       bound-pr: ${{ needs.bind.outputs.number }}
       candidate: ${{ needs.bind.outputs.candidate }}
 
+  # GitHub's attempt-specific jobs API authenticates the job and step names.
+  # The status is only a pointer. Repairs never recreate this record.
+  verdict:
+    name: "Review verdict for PR #${{ needs.bind.outputs.number }}"
+    needs: [bind, review]
+    if: >-
+      needs.bind.outputs.reuse == 'false' && needs.review.result == 'success' &&
+      (needs.review.outputs.review-result == 'success' || needs.review.outputs.review-result == 'failure')
+    runs-on: ubuntu-24.04
+    permissions:
+      statuses: write
+    steps:
+      - name: "${{ needs.review.outputs.review-result }} ${{ github.event.workflow_run.head_sha || inputs.head_sha }} ${{ needs.bind.outputs.tree }}"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha || inputs.head_sha }}
+          PR_NUMBER: ${{ needs.bind.outputs.number }}
+          TREE: ${{ needs.bind.outputs.tree }}
+          RESULT: ${{ needs.review.outputs.review-result }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" --silent \
+            -f context=ai-review -f state="$RESULT" -f description="PR #$PR_NUMBER $GITHUB_SHA $TREE" \
+            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
+
   # Keep write access to contents away from inference. The required gate
   # stays pending through cleanup and the head-conditional auto-merge request.
   publish:
-    needs: [bind, review]
+    needs: [bind, review, verdict]
     if: >-
       !cancelled() && needs.bind.result == 'success' && needs.bind.outputs.eligible == 'true' &&
       ((needs.bind.outputs.reuse == 'true' && needs.review.result == 'skipped') ||
        (needs.bind.outputs.reuse == 'false' && needs.review.result == 'success' &&
-        needs.review.outputs.review-result == 'success'))
+        needs.review.outputs.review-result == 'success' && needs.verdict.result == 'success'))
     runs-on: ubuntu-24.04
     permissions:
       actions: read
@@ -114,7 +138,7 @@ jobs:
 
   failed:
     if: failure() && needs.bind.outputs.eligible == 'true'
-    needs: [bind, review, publish]
+    needs: [bind, review, verdict, publish]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
