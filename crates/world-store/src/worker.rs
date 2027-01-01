@@ -59,6 +59,12 @@ pub struct SaveAck {
     pub lighting_current: bool,
 }
 
+enum OpenMode {
+    OpenOrCreate,
+    Existing,
+    CreateNew,
+}
+
 pub struct SaveWorker {
     dir: PathBuf,
     level: Level,
@@ -73,11 +79,35 @@ pub struct SaveWorker {
 
 impl SaveWorker {
     pub fn open(dir: &Path, requested: Level) -> Result<Self> {
-        fs::create_dir_all(dir)?;
+        Self::open_inner(dir, requested, OpenMode::OpenOrCreate)
+    }
+
+    /// Leave a new destination untouched. If the save disappears between
+    /// this check and the locked read, fail instead of recreating it.
+    pub fn open_if_present(dir: &Path, requested: Level) -> Result<Option<Self>> {
+        if !dir.join("level.dat").try_exists()? {
+            return Ok(None);
+        }
+        Self::open_inner(dir, requested, OpenMode::Existing).map(Some)
+    }
+
+    /// A start validated in memory must not attach to a different session's
+    /// save, even if it appeared with the same seed during generation.
+    pub fn create_new(dir: &Path, requested: Level) -> Result<Self> {
+        Self::open_inner(dir, requested, OpenMode::CreateNew)
+    }
+
+    fn open_inner(dir: &Path, requested: Level, mode: OpenMode) -> Result<Self> {
+        if !matches!(mode, OpenMode::Existing) {
+            fs::create_dir_all(dir)?;
+        }
         let lock = atomic::writer_lock(dir)?;
         let regions = dir.join("regions");
         atomic::check_path(&regions)?;
         let (level, original) = match Level::load(dir) {
+            Ok(_) if matches!(mode, OpenMode::CreateNew) => {
+                return Err(io::Error::from(io::ErrorKind::AlreadyExists).into());
+            }
             Ok((level, original)) => {
                 if level.generator != requested.generator || level.seed != requested.seed {
                     return Err(Error::Identity);
@@ -86,7 +116,9 @@ impl SaveWorker {
                 original.needs_backup(dir)?;
                 (level, Some(original))
             }
-            Err(Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => {
+            Err(Error::Io(e))
+                if !matches!(mode, OpenMode::Existing) && e.kind() == io::ErrorKind::NotFound =>
+            {
                 // Refuse to relabel an orphaned region directory with a new
                 // seed. A selected empty directory can safely start a world.
                 if (regions.try_exists()? && fs::read_dir(&regions)?.next().is_some())

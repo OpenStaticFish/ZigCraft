@@ -58,6 +58,11 @@ pub enum Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+pub enum NewSave<'a> {
+    Library(&'a zc_world_store::Catalog),
+    Directory(PathBuf),
+}
+
 #[derive(Clone, Debug)]
 pub struct WorldConfig {
     pub generator: GeneratorId,
@@ -231,10 +236,7 @@ pub struct World {
 }
 
 impl World {
-    pub fn new(mut config: WorldConfig) -> Result<Self> {
-        static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
-        config.workers = config.workers.clamp(1, 32);
-        config.render_distance = config.render_distance.max(0);
+    pub fn new(config: WorldConfig) -> Result<Self> {
         let store = config
             .save_dir
             .as_ref()
@@ -242,6 +244,31 @@ impl World {
                 SaveWorker::open(dir, Level::new(&config.name, config.seed, config.generator))
             })
             .transpose()?;
+        Self::with_store(config, store)
+    }
+
+    /// Keep a new Continents directory unpublished until the caller validates
+    /// the walking start. Existing worlds must load under the writer lock.
+    pub fn for_play(mut config: WorldConfig) -> Result<(Self, Option<PathBuf>)> {
+        if config.generator == GeneratorId::Continents
+            && let Some(dir) = &config.save_dir
+        {
+            let level = Level::new(&config.name, config.seed, config.generator);
+            let store = SaveWorker::open_if_present(dir, level)?;
+            let destination = if store.is_none() {
+                config.save_dir.take()
+            } else {
+                None
+            };
+            return Ok((Self::with_store(config, store)?, destination));
+        }
+        Ok((Self::new(config)?, None))
+    }
+
+    fn with_store(mut config: WorldConfig, store: Option<SaveWorker>) -> Result<Self> {
+        static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
+        config.workers = config.workers.clamp(1, 32);
+        config.render_distance = config.render_distance.max(0);
         // Only the level loaded under the writer lock knows whether this is
         // a pre-revision save. Pool, map and direct queries share its generator.
         let generator = Arc::new(Generator::with_revision(
@@ -309,11 +336,7 @@ impl World {
     }
     /// Publish only a fresh, unedited world after checking the walking start.
     /// Keep the loaded spawn chunks and their workers for the first frame.
-    pub fn publish_start(
-        &mut self,
-        catalog: &zc_world_store::Catalog,
-        feet: [f32; 3],
-    ) -> Result<()> {
+    pub fn publish_start(&mut self, destination: NewSave<'_>, feet: [f32; 3]) -> Result<()> {
         if self.store.is_some() || self.edits.bytes() != 0 || self.pool.outstanding() != 0 {
             return Err(zc_world_store::Error::Busy.into());
         }
@@ -322,7 +345,13 @@ impl World {
         if level.player_position.is_none() {
             return Err(zc_world_store::Error::Metadata("invalid starting position").into());
         }
-        let (dir, store) = catalog.create_writer(level)?;
+        let (dir, store) = match destination {
+            NewSave::Library(catalog) => catalog.create_writer(level)?,
+            NewSave::Directory(dir) => {
+                let writer = SaveWorker::create_new(&dir, level)?;
+                (dir, writer)
+            }
+        };
         self.pool.reader.get_or_init(|| store.reader());
         self.config.save_dir = Some(dir);
         self.store = Some(store);

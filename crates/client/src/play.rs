@@ -49,7 +49,7 @@ impl Play {
         fixture: Option<&str>,
     ) -> Result<Self> {
         let seed = config.seed;
-        let mut world = World::new(config)?;
+        let (mut world, new_dir) = World::for_play(config)?;
         world.set_tiles(tiles);
         let mut game = Session::new(seed, Vec3::ZERO, settings.weather());
         if world.generator().continents().is_some() {
@@ -84,11 +84,12 @@ impl Play {
                 game.player.set_flying(false);
                 game.player.yaw = walk_direction(&world, game.player.position);
             }
-            world.record_position(
-                game.player.position.to_array(),
-                game.player.flying,
-                game.player.creative,
-            );
+            let feet = game.player.position.to_array();
+            if let Some(dir) = new_dir {
+                world.publish_start(zc_world::NewSave::Directory(dir), feet)?;
+            } else {
+                world.record_position(feet, game.player.flying, game.player.creative);
+            }
         }
         let mut play = Self { world, game };
         play.recover_fall();
@@ -363,6 +364,51 @@ mod tests {
             .load_square(ChunkPos::from_world(769, -936), 1)
             .unwrap();
         assert!(find_spawn(&world, 769, -936).is_err());
+    }
+
+    #[test]
+    fn continents_direct_launch_only_publishes_a_validated_start() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let dir = root.path().join("direct");
+        let config = WorldConfig {
+            seed: 42,
+            generator: zc_voxel::GeneratorId::Continents,
+            save_dir: Some(dir.clone()),
+            workers: 1,
+            ..Default::default()
+        };
+        let open = |config| Play::open(config, &Settings::default(), [[0; 3]; 256], None);
+        let limited = WorldConfig {
+            memory_budget_bytes: 1 << 20,
+            ..config.clone()
+        };
+        assert!(open(limited.clone()).is_err());
+        assert!(!dir.exists());
+
+        std::fs::create_dir(&dir)?;
+        assert!(open(limited.clone()).is_err());
+        assert!(std::fs::read_dir(&dir)?.next().is_none());
+        let mut play = open(config.clone())?;
+        let level = zc_world_store::Level::read(&dir)?;
+        assert!(level.spawn_ready);
+        assert_eq!(level.player_position, Some([705.5, 87., -7.5]));
+        assert_eq!(level.player_flying, Some(false));
+        assert_eq!(level.player_creative, Some(true));
+        play.prepare_close()?;
+        drop(play);
+        let path = dir.join("level.dat");
+        let original = std::fs::read(&path)?;
+        assert!(open(limited).is_err());
+        assert!(matches!(
+            zc_world_store::SaveWorker::create_new(&dir, level),
+            Err(zc_world_store::Error::Io(e)) if e.kind() == std::io::ErrorKind::AlreadyExists
+        ));
+        assert_eq!(std::fs::read(&path)?, original);
+        assert_eq!(
+            open(config)?.game.player.position,
+            Vec3::new(705.5, 87., -7.5)
+        );
+        Ok(())
     }
 
     #[test]

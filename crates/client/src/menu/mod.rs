@@ -78,8 +78,10 @@ impl OpenRequest {
     pub fn open(self, settings: &Settings, tiles: zc_meshing::Tiles) -> Result<crate::Play> {
         let mut play = crate::Play::open(self.config, settings, tiles, None)?;
         if let Some(catalog) = self.create_in {
-            play.world
-                .publish_start(&catalog, play.game.player.position.to_array())?;
+            play.world.publish_start(
+                zc_world::NewSave::Library(&catalog),
+                play.game.player.position.to_array(),
+            )?;
         }
         Ok(play)
     }

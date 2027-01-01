@@ -480,7 +480,7 @@ impl Catalog {
     /// Only this attempt owns the new directory. Keep it on success, after
     /// the writer has locked it, started its thread and published level.dat.
     pub fn create_writer(&self, level: Level) -> Result<(PathBuf, crate::SaveWorker)> {
-        self.create_writer_with(level, crate::SaveWorker::open)
+        self.create_writer_with(level, crate::SaveWorker::create_new)
     }
 
     fn create_writer_with(
