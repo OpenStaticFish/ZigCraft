@@ -5,6 +5,7 @@ on:
     branches: [dev]
   pull_request:
     branches: [dev]
+    types: [opened, synchronize, reopened, ready_for_review]
   schedule:
     - cron: "17 2 * * *"
   workflow_dispatch:
@@ -30,6 +31,25 @@ env:
   GIT_CONFIG_VALUE_0: main
 
 jobs:
+  staticfish:
+    name: StaticFish
+    if: >-
+      github.event_name == 'pull_request' &&
+      (vars.STATICFISH_REVIEW_ENABLED == 'true' ||
+       (vars.STATICFISH_PILOT == 'review' &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        github.head_ref == 'ci/staticfish-pilot'))
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+      statuses: read
+    uses: OpenStaticFish/staticfish-ai/.github/workflows/verify.yml@main
+    with:
+      profile: zigcraft
+      reuse-review: true
+      bot-id: 362172316
+
   changes:
     uses: ./.github/workflows/ci-changes.yml
     permissions:

@@ -8,6 +8,7 @@ on:
       - ".github/actions/**"
       - ".github/actionlint.yaml"
       - ".github/opencode/**"
+      - ".github/staticfish-ai.json"
       - "scripts/*.sh"
       - "scripts/*.py"
       - "scripts/*.jq"
@@ -26,6 +27,7 @@ on:
       - ".github/actions/**"
       - ".github/actionlint.yaml"
       - ".github/opencode/**"
+      - ".github/staticfish-ai.json"
       - "scripts/*.sh"
       - "scripts/*.py"
       - "scripts/*.jq"
@@ -80,9 +82,38 @@ jobs:
       - name: Check OpenCode provider config
         run: jq -e '.providers.zigcraft.models[.model | split("/")[1]] != null' .github/opencode/provider.json
 
+      - name: Check StaticFish review policy
+        run: |
+          jq -e '.review_gate == {"min_confidence":0,"block_at":"high"} and
+            .review_verdict_json == true and
+            (.review_required_workflows // []) == [] and
+            .prompts.review == ".github/prompts/staticfish-review.md"' .github/staticfish-ai.json
+          test -s .github/prompts/staticfish-review.md
+
+      - name: Check StaticFish credential isolation
+        run: |
+          ruby -ryaml <<'RUBY'
+          jobs = YAML.safe_load_file(".github/workflows/staticfish-review.yml").fetch("jobs")
+          probe = jobs.fetch("probe")
+          abort "Probe must run without caller secrets" if probe.key?("secrets")
+          abort "Expected OIDC diagnostic" unless probe.dig("with", "oidc-diagnostic") == true
+          review = jobs.fetch("review")
+          abort "Only the App key may be passed" unless review.fetch("secrets").keys == ["STATICFISH_APP_PRIVATE_KEY"]
+          inputs = review.fetch("with")
+          abort "Expected protected inference" unless inputs["environment"] == "staticfish" &&
+            inputs["craftination-review-proxy"] == true &&
+            inputs["tailscale"] == true && inputs["tailscale-tag"] == "tag:craftination-review-ci"
+          RUBY
+
       - name: Require isolated caches for untrusted input
         run: |
           ruby -ryaml <<'RUBY'
+          %w[staticfish-review staticfish-squash].each do |file|
+            YAML.safe_load_file(".github/workflows/#{file}.yml").fetch("jobs").each do |job, config|
+              next unless config.key?("uses")
+              abort "Missing cache isolation in #{file}/#{job}" unless config["cache-mode"] == "none"
+            end
+          end
           {"opencode" => "slash", "opencode-pr" => "review", "opencode-triage" => "triage"}.each do |file, job|
             data = YAML.safe_load_file(".github/workflows/#{file}.yml", aliases: true)
             abort "Missing cache isolation in #{file}" unless data.dig("jobs", job, "cache-mode") == "none"

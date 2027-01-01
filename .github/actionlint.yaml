@@ -2,8 +2,11 @@ self-hosted-runner:
   labels: [celesto-micro, celesto-small, celesto-memory]
 
 # GitHub supports cache-mode on reusable workflow callers. actionlint 1.7.12
-# still reports this key. Workflow Validation checks the three values directly.
+# still reports this key. Workflow Validation checks these values directly.
 paths:
   ".github/workflows/opencode{,-pr,-triage}.yml":
+    ignore:
+      - '^unexpected key "cache-mode" for "job" section\.'
+  ".github/workflows/staticfish-{review,squash}.yml":
     ignore:
       - '^unexpected key "cache-mode" for "job" section\.'

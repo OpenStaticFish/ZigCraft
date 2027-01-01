@@ -1,0 +1,77 @@
+name: StaticFish review
+on:
+  pull_request_target:
+    branches: [dev]
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+    inputs:
+      probe: { type: boolean, default: false, description: Check OIDC claims only }
+      pr_number: { type: number, default: 0, description: Required for review }
+      head_sha: { type: string, description: Exact head SHA required for review }
+
+permissions: {}
+jobs:
+  # Only the shared inference job can check the real job_workflow_ref.
+  # The probe gets no caller secrets and never joins the tailnet.
+  probe:
+    cache-mode: none
+    if: >-
+      vars.STATICFISH_REVIEW_ENABLED != 'true' &&
+      vars.STATICFISH_PILOT == 'probe' &&
+      github.repository == 'OpenStaticFish/Craftination' &&
+      github.ref == 'refs/heads/dev' &&
+      ((github.event_name == 'workflow_dispatch' && inputs.probe) ||
+       (github.event_name == 'pull_request_target' &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        github.head_ref == 'ci/staticfish-pilot'))
+    permissions:
+      actions: read
+      contents: read
+      issues: read
+      pull-requests: read
+      id-token: write
+    uses: OpenStaticFish/staticfish-ai/.github/workflows/run.yml@main
+    with:
+      task: review
+      environment: staticfish
+      oidc-diagnostic: true
+      oidc-repository-id: "1100057461"
+      oidc-owner-id: "255501654"
+      oidc-audience: staticfish-review-probe
+
+  review:
+    cache-mode: none
+    if: >-
+      inputs.probe != true &&
+      (github.event_name != 'workflow_dispatch' ||
+       (inputs.pr_number > 0 && inputs.head_sha != '')) &&
+      (vars.STATICFISH_REVIEW_ENABLED == 'true' ||
+       (vars.STATICFISH_PILOT == 'review' &&
+        (github.head_ref == 'ci/staticfish-pilot' ||
+         (github.event_name == 'workflow_dispatch' &&
+          format('{0}', inputs.pr_number) == vars.STATICFISH_PILOT_PR)))) &&
+      github.repository == 'OpenStaticFish/Craftination' &&
+      github.ref == 'refs/heads/dev' &&
+      (github.event_name == 'workflow_dispatch' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
+    permissions:
+      actions: read
+      contents: read
+      issues: read
+      pull-requests: read
+      id-token: write
+    uses: OpenStaticFish/staticfish-ai/.github/workflows/run.yml@main
+    secrets:
+      STATICFISH_APP_PRIVATE_KEY: ${{ secrets.STATICFISH_APP_PRIVATE_KEY }}
+    with:
+      task: review
+      profile: zigcraft
+      environment: staticfish
+      craftination-review-proxy: true
+      publish: true
+      reuse-review: true
+      bot-id: 362172316
+      pr-number: ${{ inputs.pr_number || 0 }}
+      head-sha: ${{ inputs.head_sha }}
+      tailscale: true
+      tailscale-tag: tag:craftination-review-ci
