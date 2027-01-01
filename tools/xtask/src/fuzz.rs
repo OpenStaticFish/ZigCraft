@@ -100,7 +100,19 @@ fn saves(rng: &mut Stream, n: usize) -> Result<usize> {
     }
     let offsets = [0, 4, header, len / 2, len - 1];
     for i in offsets {
-        bytes[i] = bytes[i].wrapping_add(1);
+        let old = bytes[i];
+        // Incrementing v3 now selects a real codec. Exercise both a
+        // mislabeled payload and a genuinely unsupported version.
+        if i == 4 {
+            bytes[i] = codec::TALL_VERSION;
+            ensure!(
+                matches!(codec::decode(&bytes, None), Err(SaveError::Checksum)),
+                "legacy data accepted as a tall column"
+            );
+            bytes[i] = u8::MAX;
+        } else {
+            bytes[i] = old.wrapping_add(1);
+        }
         let result = codec::decode(&bytes, None);
         let expected = match i {
             0 => matches!(result, Err(SaveError::Magic)),
@@ -108,7 +120,7 @@ fn saves(rng: &mut Stream, n: usize) -> Result<usize> {
             _ => matches!(result, Err(SaveError::Checksum)),
         };
         ensure!(expected, "wrong result for corruption at byte {i}");
-        bytes[i] = bytes[i].wrapping_sub(1);
+        bytes[i] = old;
     }
     let dir = tempfile::tempdir()?;
     let file = dir.path().join("invalid.mca");
@@ -162,7 +174,7 @@ fn saves(rng: &mut Stream, n: usize) -> Result<usize> {
             "wrong result for one-bit corruption at {i} in case {case}"
         );
     }
-    Ok(lengths.len() + offsets.len() + 5 + n)
+    Ok(lengths.len() + offsets.len() + 6 + n)
 }
 
 fn rays(rng: &mut Stream, n: usize) -> Result<usize> {

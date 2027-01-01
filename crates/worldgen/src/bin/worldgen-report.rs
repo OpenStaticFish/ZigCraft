@@ -190,6 +190,21 @@ fn route(seed: u64) -> io::Result<()> {
         start.x, origin.height, start.z, origin.biome
     );
     let mut nearest = BTreeMap::new();
+    let mut openings = Vec::new();
+    let mut summit = (origin.height, start.x, start.z);
+    for z in (-3072..=3072).step_by(128) {
+        for x in (-3072..=3072).step_by(128) {
+            if let Some(site) = atlas.site(start.x + x, start.z + z) {
+                let (x, z) = (site.center.0 as i32, site.center.1 as i32);
+                let distance = (x - start.x).pow(2) + (z - start.z).pow(2);
+                let candidate = (distance, x, site.floor, z, atlas.surface(x, z).level);
+                let old = nearest
+                    .entry(format!("{:?}", site.kind))
+                    .or_insert(candidate);
+                *old = (*old).min(candidate);
+            }
+        }
+    }
     for dz in (-3072..=3072).step_by(16) {
         for dx in (-3072..=3072).step_by(16) {
             let (x, z) = (start.x + dx, start.z + dz);
@@ -197,8 +212,10 @@ fn route(seed: u64) -> io::Result<()> {
             if s.relief.owner != origin.relief.owner && s.water != zc_worldgen::MapWater::Ocean {
                 continue;
             }
+            summit = summit.max((s.height, x, z));
             let what = match s.feature {
                 Feature::River
+                | Feature::CaveMouth
                 | Feature::Lake
                 | Feature::Reef
                 | Feature::Bluff
@@ -216,6 +233,10 @@ fn route(seed: u64) -> io::Result<()> {
                 _ => continue,
             };
             let candidate = (dx * dx + dz * dz, x, s.height, z, s.level);
+            if s.feature == Feature::CaveMouth {
+                openings.push(candidate);
+                continue;
+            }
             let old = nearest.entry(what).or_insert(candidate);
             *old = (*old).min(candidate);
         }
@@ -223,5 +244,79 @@ fn route(seed: u64) -> io::Result<()> {
     for (name, (_, x, y, z, level)) in nearest {
         println!("{seed} {name} {x} {y} {z} level={level}");
     }
+    let (y, x, z) = summit;
+    println!("{seed} Summit {x} {y} {z}");
+    let generator = Generator::new(GeneratorId::Continents, seed);
+    // A skylight or a shallow rock shelf can also expose the floor of a
+    // tube. Only recommend an approach that actually leads under the hill.
+    openings.sort_unstable();
+    for (_, x, y, z, _) in openings {
+        if let Some(yaw) = tunnel(&generator, x, y, z) {
+            println!("{seed} CaveMouth {x} {y} {z} yaw={yaw}");
+            break;
+        }
+    }
+    // Find a dry, naturally lit gallery with a clear line of sight. Keep
+    // the camera below zero and record its yaw for repeatable comparisons.
+    for dz in (-768..=768).step_by(64) {
+        for dx in (-768..=768).step_by(64) {
+            let pos = ChunkPos::from_world(start.x + dx, start.z + dz);
+            let c = generator.generate(pos);
+            for i in 16 * 256..64 * 256 {
+                use zc_voxel::BlockId as B;
+                if c.blocks[i] != B::GLOWSTONE {
+                    continue;
+                }
+                let (x, y, z) = ((i % 16) as i32, (i / 256) as i32, ((i / 16) % 16) as i32);
+                for (u, v, yaw) in [(1, 0, 180), (-1, 0, 0), (0, 1, -90), (0, -1, 90)] {
+                    if (0..=6).all(|n| {
+                        let (a, b) = (x + n * u, z + n * v);
+                        (0..16).contains(&a)
+                            && (0..16).contains(&b)
+                            && (1..=4).all(|h| {
+                                c.block(a as usize, (y - h) as usize, b as usize) == B::AIR
+                            })
+                    }) {
+                        println!(
+                            "{seed} Gallery {} {} {} yaw={yaw}",
+                            pos.x * 16 + x + 6 * u,
+                            y - 68,
+                            pos.z * 16 + z + 6 * v
+                        );
+                        return Ok(());
+                    }
+                }
+            }
+        }
+    }
     Ok(())
+}
+
+fn tunnel(g: &Generator, x: i32, y: i32, z: i32) -> Option<i32> {
+    use zc_voxel::BlockId as B;
+    let mut chunks = std::collections::HashMap::new();
+    'direction: for (dx, dz, yaw) in [(1, 0, 0), (-1, 0, 180), (0, 1, 90), (0, -1, -90)] {
+        if g.sample_at(x + 12 * dx, z + 12 * dz).terrain_height < y + 5 {
+            continue;
+        }
+        let mut floor = y;
+        for n in 0..=12 {
+            let (x, z) = (x + n * dx, z + n * dz);
+            let pos = ChunkPos::from_world(x, z);
+            let c = chunks.entry(pos).or_insert_with(|| g.generate(pos));
+            let (u, v) = (x.rem_euclid(16) as usize, z.rem_euclid(16) as usize);
+            let block = |h: i32| c.block(u, (h + 64) as usize, v);
+            let Some(h) = (floor - 1..=floor + 1).find(|&h| {
+                block(h).def().is_solid && block(h + 1) == B::AIR && block(h + 2) == B::AIR
+            }) else {
+                continue 'direction;
+            };
+            floor = h;
+            if n >= 8 && i32::from(c.heightmap[u + 16 * v]) < floor + 6 {
+                continue 'direction;
+            }
+        }
+        return Some(yaw);
+    }
+    None
 }

@@ -147,11 +147,16 @@ fn offscreen_with_timeout(app: &Path, root: &Path, validate: bool, timeout: &str
 fn saved_edit(app: &Path, output: &Path, validate: bool) -> Result<()> {
     let data = tempfile::tempdir()?;
     fs::create_dir_all(output)?;
-    for file in ["saved-edit", "reopen-edit"] {
+    for (world, file) in [
+        ("flat", "saved-edit"),
+        ("flat", "reopen-edit"),
+        ("continents", "saved-tall"),
+        ("continents", "reopen-tall"),
+    ] {
         run(offscreen(app, data.path(), validate)
             .args([
                 "--auto-world",
-                "flat",
+                world,
                 "--auto-preset",
                 "low",
                 "--width",
@@ -162,7 +167,7 @@ fn saved_edit(app: &Path, output: &Path, validate: bool) -> Result<()> {
                 "2",
                 "--save-dir",
             ])
-            .arg(data.path().join("world"))
+            .arg(data.path().join(world))
             .arg("--replay-output")
             .arg(output)
             .arg("--replay")
@@ -172,6 +177,9 @@ fn saved_edit(app: &Path, output: &Path, validate: bool) -> Result<()> {
         ("original", "broken", false),
         ("broken", "placed", false),
         ("placed", "reopened", true),
+        ("tall-empty", "tall-top", false),
+        ("tall-top", "tall-return", true),
+        ("tall-deep", "tall-deep-return", true),
     ] {
         let diff = images::compare(
             &output.join(format!("{a}.png")),

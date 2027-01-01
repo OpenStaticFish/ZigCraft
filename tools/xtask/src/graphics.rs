@@ -284,6 +284,8 @@ impl Args {
             ("basic-inspector", &["--auto-world", "flat"][..]),
             ("probe", &["--auto-world", "flat"][..]),
             ("menu-rmlui", &["--ui", "rmlui"][..]),
+            ("continents-menu", &[][..]),
+            ("continents-menu-rmlui", &["--ui", "rmlui"][..]),
             ("keyboard", &[][..]),
             ("keyboard-rmlui", &["--ui", "rmlui"][..]),
         ] {
@@ -339,6 +341,8 @@ impl Args {
             )?;
             let captures: &[&str] = if file == "hud" {
                 &["bright", "dark", "busy", "grid", "drop", "returned"]
+            } else if name.starts_with("continents-menu") {
+                &["terrain", "review", "world"]
             } else if name.starts_with("menu") {
                 &[
                     "home",

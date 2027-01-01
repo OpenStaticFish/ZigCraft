@@ -106,6 +106,9 @@ pub fn run(
     let mut runner = Runner::new(config);
     let mut boundary = Instant::now();
     let mut previous = boundary;
+    let mut peak_world_bytes = 0;
+    let mut peak_mesh_vertices = 0;
+    let mut peak_plan_bytes = 0;
 
     while !runner.is_complete() {
         let start = Instant::now();
@@ -114,6 +117,9 @@ pub fn run(
         advance_pose(play, scene, runner.pose(), dt)?;
         scene.sync(&mut host.renderer, &mut play.world, 16 << 20)?;
         let queues = play.world.stats();
+        peak_world_bytes = peak_world_bytes.max(queues.bytes);
+        peak_mesh_vertices = peak_mesh_vertices.max(queues.vertices);
+        peak_plan_bytes = peak_plan_bytes.max(play.world.generator().cache_bytes());
         ensure!(
             !queues.budget_limited,
             "benchmark needs distance {}, memory budget allows {}",
@@ -168,6 +174,7 @@ pub fn run(
     let result = runner.write_results(&w.output)?;
     tracing::info!(frames=result.frames, fps=result.fps.avg, p1=result.fps.p1,
         frame_p99_ms=result.frame_ms.p99,gpu_samples=result.gpu_ms.completed_samples,
+        peak_world_bytes, peak_mesh_vertices, peak_plan_bytes,
         path=%w.output.display(),"benchmark complete");
     Ok(())
 }

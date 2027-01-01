@@ -1,0 +1,9 @@
+{
+  "steps": [
+    {"expect_feet":[-0.5,321,-0.5],"angles":[0,-45],"input":{"commands":["toggle_clock"]},
+     "expect":[[[2,319,-1],"stone"],[[-1,191,-1],"glass"],[[-16,192,-16],"glass"],[[-1,319,-1],"glass"]],
+     "capture":"tall-return.png"},
+    {"feet":[-0.5,-16,-0.5],"angles":[0,-8],"ticks":0,"expect":[[[1,-15,-1],"glowstone"]],"capture":"tall-deep-return.png"},
+    {"edits":[[[1,-15,-1],"stone"],[[2,319,-1],"air"]],"expect":[[[1,-15,-1],"stone"],[[2,319,-1],"air"]]}
+  ]
+}
