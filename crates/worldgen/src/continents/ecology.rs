@@ -56,7 +56,8 @@ pub(super) fn stamp(
     neighbor_site: impl Fn(&mut Sampler<'_>, Key) -> Option<Site>,
 ) {
     let seed = sampler.atlas.seed;
-    let start = sampler.atlas.start();
+    // Farthest root from the chunk origin plus the start clearing.
+    let start = sampler.atlas.start_near((ox, oz), 18 + 10);
     let home = Site::cell((ox, oz));
     let clear = |x: i64, z: i64, r: u64| {
         start.is_some_and(|p| x.abs_diff(p.x.into()) <= r && z.abs_diff(p.z.into()) <= r)

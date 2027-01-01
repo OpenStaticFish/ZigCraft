@@ -34,10 +34,12 @@ Double-tap jump for creative flight. There are no controllable boats.
 `zigcraft:continents` is slot 4. The CLI also accepts `continents`. Generator
 revision 1 is independent of the `craftination_v3` metadata envelope and
 chunk codec 4. The envelope records the vertical interval, generator, seed,
-codec, first start, last player position, creative mode and flight. A returning player
-resumes walking or flying at the recorded position. Saves with a position
-and no flight flag retain the previous flying default. Camera orientation
-is not saved. Earlier generators keep their existing persistence rules.
+codec, first start, last player position and movement settings. A returning
+player resumes walking or flying at the recorded position. Noclip resumes
+only when the save explicitly records creative mode, flight and noclip
+together. Saves with a position and no flight flag retain the previous
+flying default. Camera orientation is not saved. Earlier generators keep
+their existing persistence rules.
 
 For a new start, the game checks the atlas candidates against generated
 blocks. It searches up to 12 blocks for solid ground, dry feet and
@@ -74,7 +76,9 @@ The sea mirror stays at Y=65; local water uses its own elevation.
 
 The atlas owns the geography, spill levels, runoff, interpolated upwind
 exposure and ranked starts. A worker evaluates only its chunk and the
-bounded planning halo. A cell can reserve one site; the first viable
+bounded planning halo. When reopening near the start search area, the game
+ranks starts before dispatching collision chunks. Distant sites and trees
+skip that search. A cell can reserve one site; the first viable
 proposal wins. The inset covers paths, supports and tree crowns. Tree
 anchors include a three-block halo. Full samples return the solid top
 before cover or structures. At one block per pixel or closer, the live map

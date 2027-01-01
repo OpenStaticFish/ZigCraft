@@ -7,6 +7,7 @@ use zc_game::{FallRecovery, Input, Session, Terrain, scenes};
 use zc_meshing::Tiles;
 use zc_voxel::{BlockId, BlockPos, ChunkPos};
 use zc_world::{World, WorldConfig};
+use zc_world_store::PlayerMode;
 
 pub struct Play {
     pub world: World,
@@ -66,6 +67,7 @@ impl Play {
         fixture: Option<&str>,
     ) -> Result<Self> {
         let seed = config.seed;
+        let decorations = config.options.decorations;
         let (mut world, new_dir) = World::for_play(config)?;
         world.set_tiles(tiles);
         let mut game = Session::new(seed, Vec3::ZERO, settings.weather());
@@ -85,6 +87,9 @@ impl Play {
             && let Some(saved) = level.player_position
         {
             let feet = Vec3::from_array(saved);
+            if decorations && let Some(atlas) = world.generator().continents() {
+                atlas.prepare_arrival(feet.x.floor() as i32, feet.z.floor() as i32);
+            }
             game.player
                 .set_creative(level.player_creative.unwrap_or(true));
             let flying = level.player_flying.unwrap_or(true);
@@ -93,6 +98,7 @@ impl Play {
             } else {
                 game.player.teleport(feet);
                 game.player.set_flying(flying);
+                game.player.noclip = level.player_noclip && game.player.flying;
             }
             world.load_square(game.center(), 1)?;
         } else {
@@ -105,7 +111,7 @@ impl Play {
             if let Some(dir) = new_dir {
                 world.publish_start(zc_world::NewSave::Directory(dir), feet)?;
             } else {
-                world.record_position(feet, game.player.flying, game.player.creative);
+                world.record_position(feet, PlayerMode::WALKING_START);
             }
         }
         let terrain = ResidentTerrain(&mut world);
@@ -143,10 +149,14 @@ impl Play {
 
     pub fn prepare_close(&mut self) -> Result<()> {
         self.world.cancel_map();
+        let player = &self.game.player;
         self.world.record_position(
-            self.game.player.position.to_array(),
-            self.game.player.flying,
-            self.game.player.creative,
+            player.position.to_array(),
+            PlayerMode {
+                flying: player.flying,
+                creative: player.creative,
+                noclip: player.noclip,
+            },
         );
         self.world.prepare_close()?;
         Ok(())
@@ -452,6 +462,52 @@ mod tests {
             open(config)?.game.player.position,
             Vec3::new(705.5, 87., -7.5)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn continents_noclip_can_resume_and_escape_solid_rock() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let config = WorldConfig {
+            seed: 42,
+            generator: zc_voxel::GeneratorId::Continents,
+            save_dir: Some(dir.path().to_owned()),
+            workers: 2,
+            render_distance: 2,
+            ..Default::default()
+        };
+        let open = || Play::open(config.clone(), &Settings::default(), [[0; 3]; 256], None);
+        let mut play = open()?;
+        let feet = Vec3::new(705.5, -20., -7.5);
+        for y in -21..=-16 {
+            play.world.set_block(705, y, -8, BlockId::STONE)?;
+        }
+        for y in -15..=-12 {
+            play.world.set_block(705, y, -8, BlockId::AIR)?;
+        }
+        play.game.player.teleport(feet);
+        play.game.player.set_flying(true);
+        play.game.player.noclip = true;
+        play.prepare_close()?;
+        drop(play);
+
+        let mut play = open()?;
+        assert_eq!(play.game.player.position, feet);
+        assert_eq!(play.world.block(705, -20, -8), BlockId::STONE);
+        assert_eq!(play.world.block(705, -19, -8), BlockId::STONE);
+        let mut input = Input::default();
+        input.controls.jump = true;
+        for _ in 0..32 {
+            play.advance(zc_game::TICK, input.clone())?;
+        }
+        assert!((-15.0..-14.0).contains(&play.game.player.position.y));
+        assert!(play.game.player.noclip);
+        play.game.player.set_flying(false);
+        play.prepare_close()?;
+        drop(play);
+        let walker = open()?;
+        assert!(!walker.game.player.flying);
+        assert!(!walker.game.player.noclip);
         Ok(())
     }
 

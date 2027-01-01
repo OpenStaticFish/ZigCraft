@@ -14,6 +14,8 @@ const BANK: f64 = 64.;
 const LAKE_RADIUS: f64 = 74.;
 const BIN_MARGIN: i64 = (BANK + LAKE_RADIUS) as i64;
 const NONE: usize = usize::MAX;
+const START_RINGS: i32 = 16;
+const START_STEP: i32 = 1536;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Start {
@@ -405,20 +407,32 @@ impl Atlas {
         self.start_candidates().next()
     }
 
+    /// Both the search probe and the candidate must belong to the same
+    /// island. Outside that span decoration cannot touch the reservation.
+    pub(super) fn start_near(&self, (x, z): Key, margin: i64) -> Option<Start> {
+        let limit = i64::from(START_RINGS * START_STEP) + geography::OWNER_SPAN + margin;
+        if x.abs() > limit || z.abs() > limit {
+            return None;
+        }
+        self.start()
+    }
+
     /// Keep the primary fixed for map markers and decoration reservations.
     /// Only the player may move to the alternate after inspecting the blocks.
     pub fn start_candidates(&self) -> impl Iterator<Item = Start> + use<> {
-        let starts = *self.starts.get_or_init(|| {
+        // Like regional plans, rank outside the publication lock. Concurrent
+        // cold callers may compute the same immutable result independently.
+        let starts = self.starts.get().copied().unwrap_or_else(|| {
             let target = if self.seed % 5 == 1 { 768 } else { 384 };
             let mut seen = Vec::new();
             let mut ranked: [Option<(f64, Start)>; 2] = [None; 2];
-            for ring in 0_i32..=16 {
+            for ring in 0..=START_RINGS {
                 for j in -ring..=ring {
                     for i in -ring..=ring {
                         if i.abs().max(j.abs()) != ring {
                             continue;
                         }
-                        let r = self.relief(i * 1536, j * 1536);
+                        let r = self.relief(i * START_STEP, j * START_STEP);
                         if r.coast <= 0. || seen.contains(&r.owner) {
                             continue;
                         }
@@ -461,7 +475,9 @@ impl Atlas {
                     break;
                 }
             }
-            ranked.map(|v| v.map(|(_, s)| s))
+            let starts = ranked.map(|v| v.map(|(_, s)| s));
+            let _ = self.starts.set(starts);
+            starts
         });
         starts.into_iter().flatten()
     }

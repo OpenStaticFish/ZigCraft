@@ -49,6 +49,21 @@ fn read_bytes(file: File) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct PlayerMode {
+    pub flying: bool,
+    pub creative: bool,
+    pub noclip: bool,
+}
+
+impl PlayerMode {
+    pub const WALKING_START: Self = Self {
+        flying: false,
+        creative: true,
+        noclip: false,
+    };
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Level {
     pub name: String,
@@ -63,6 +78,7 @@ pub struct Level {
     pub player_position: Option<[f32; 3]>,
     pub player_flying: Option<bool>,
     pub player_creative: Option<bool>,
+    pub player_noclip: bool,
     pub lighting_algorithm_version: u32,
     pub extra: BTreeMap<String, Value>,
 }
@@ -100,6 +116,8 @@ struct TallLevel {
     player_flying: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     player_creative: Option<bool>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    player_noclip: bool,
     level: Metadata,
 }
 
@@ -153,12 +171,13 @@ impl Level {
             player_position: None,
             player_flying: None,
             player_creative: None,
+            player_noclip: false,
             lighting_algorithm_version: LIGHTING_VERSION,
             extra: BTreeMap::new(),
         }
     }
 
-    pub fn record_position(&mut self, position: [f32; 3], flying: bool, creative: bool) {
+    pub fn record_position(&mut self, position: [f32; 3], mode: PlayerMode) {
         if self.generator == GeneratorId::Continents
             && position
                 .iter()
@@ -170,8 +189,9 @@ impl Level {
                 self.spawn_ready = true;
             }
             self.player_position = Some(position);
-            self.player_flying = Some(flying);
-            self.player_creative = Some(creative);
+            self.player_flying = Some(mode.flying);
+            self.player_creative = Some(mode.creative);
+            self.player_noclip = mode.creative && mode.flying && mode.noclip;
         }
     }
 
@@ -213,12 +233,17 @@ impl Level {
                         inner.player_position,
                         inner.player_flying,
                         inner.player_creative,
+                        inner.player_noclip
+                            && inner.player_position.is_some()
+                            && inner.player_creative == Some(true)
+                            && inner.player_flying == Some(true),
                     )),
                 )
             }
         };
         let tall = player.is_some();
-        let (player_position, player_flying, player_creative) = player.unwrap_or_default();
+        let (player_position, player_flying, player_creative, player_noclip) =
+            player.unwrap_or_default();
         // The old menu wrote the index and optional ID. The save manager
         // wrote only the display name. Rust always supplies all three.
         let legacy = matches!(
@@ -282,6 +307,7 @@ impl Level {
             player_position,
             player_flying,
             player_creative,
+            player_noclip,
             lighting_algorithm_version: meta.lighting_algorithm_version.unwrap_or_default(),
             extra: meta.extra,
         };
@@ -336,6 +362,7 @@ impl Level {
                     player_position: self.player_position,
                     player_flying: self.player_flying,
                     player_creative: self.player_creative,
+                    player_noclip: self.player_noclip,
                     level: meta,
                 },
             })?;

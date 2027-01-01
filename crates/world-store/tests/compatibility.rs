@@ -37,6 +37,43 @@ fn continents_requires_its_own_revision_bounds_and_codec_before_writing() {
 }
 
 #[test]
+fn continents_noclip_requires_explicit_creative_flight() {
+    use zc_world_store::PlayerMode;
+    let dir = tempdir().unwrap();
+    let mut level = Level::new("Inlet", 42, GeneratorId::Continents);
+    let feet = [705.5, -20., -7.5];
+    for (flying, creative) in [(false, true), (true, false), (true, true)] {
+        level.record_position(
+            feet,
+            PlayerMode {
+                flying,
+                creative,
+                noclip: true,
+            },
+        );
+        assert_eq!(level.player_noclip, flying && creative);
+    }
+    drop(SaveWorker::open(dir.path(), level).unwrap());
+    let path = dir.path().join("level.dat");
+    let good: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert!(Level::read(dir.path()).unwrap().player_noclip);
+    for field in ["player_creative", "player_flying", "player_noclip"] {
+        let mut edited = good.clone();
+        edited["craftination_v3"][field] = false.into();
+        fs::write(&path, serde_json::to_vec(&edited).unwrap()).unwrap();
+        assert!(!Level::read(dir.path()).unwrap().player_noclip);
+        edited["craftination_v3"]
+            .as_object_mut()
+            .unwrap()
+            .remove(field);
+        fs::write(&path, serde_json::to_vec(&edited).unwrap()).unwrap();
+        let old = Level::read(dir.path()).unwrap();
+        assert_eq!(old.player_position, Some(feet));
+        assert!(!old.player_noclip);
+    }
+}
+
+#[test]
 fn tall_dense_and_uniform_sections_survive_region_replacement() {
     use zc_voxel::{SECTION_VOLUME, WorldBounds};
     let dir = tempdir().unwrap();

@@ -1,6 +1,10 @@
 use super::{Key, Relief, TILE, id, mix, noise, smooth, unit};
 
 pub(super) const PITCH: i64 = 5888;
+const ANCHOR_HALO: i64 = 4;
+// Two tiles can share an anchor across both halos, plus one pitch for
+// floor division. Samples may lie at opposite ends of those tiles.
+pub(super) const OWNER_SPAN: i64 = (2 * ANCHOR_HALO + 1) * PITCH + 2 * TILE;
 // Displacement <= 1472 along either axis; ocean depth saturates before
 // 2048. Include the runner-up in the halo for the shared strait test.
 const HALO: f64 = 1472. + 2048.;
@@ -146,8 +150,10 @@ impl Region {
         let mut islands = Vec::new();
         // Max anchor reach: 5350*1.365 along the axis, <8600 across,
         // plus 2871 radius, 1525 jitter and HALO. Cull by exact segment AABB.
-        for j in oz.div_euclid(PITCH) - 4..=(oz + TILE).div_euclid(PITCH) + 4 {
-            for i in ox.div_euclid(PITCH) - 4..=(ox + TILE).div_euclid(PITCH) + 4 {
+        let anchors =
+            |o: i64| o.div_euclid(PITCH) - ANCHOR_HALO..=(o + TILE).div_euclid(PITCH) + ANCHOR_HALO;
+        for j in anchors(oz) {
+            for i in anchors(ox) {
                 if let Some(mut island) = Island::new(seed, (i, j)) {
                     island.segments.retain(|s| {
                         let pad = HALO + s.width + s.taper.max(0.);

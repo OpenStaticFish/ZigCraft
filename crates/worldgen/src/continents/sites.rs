@@ -28,6 +28,13 @@ pub struct Site {
 }
 
 impl Atlas {
+    /// Prepare the reservation once before dispatching the 3×3 collision
+    /// neighborhood of a saved player. Include neighboring canopy roots
+    /// and the rest of each root's site cell.
+    pub fn prepare_arrival(&self, x: i32, z: i32) {
+        self.start_near((x.into(), z.into()), 32 + 3 + CELL + 48);
+    }
+
     /// Report the accepted plan in the survey cell containing this point.
     pub fn site(&self, x: i32, z: i32) -> Option<Site> {
         Site::plan(&mut Sampler::new(self), (x.into(), z.into()))
@@ -45,7 +52,8 @@ impl Site {
         if roll % 7 < 2 {
             return None;
         }
-        let start = sampler.atlas.start();
+        // A proposal can be anywhere in this cell, with a 48-block buffer.
+        let start = sampler.atlas.start_near(point, CELL + 48);
         for attempt in 0..4 {
             let key = mix(roll ^ attempt);
             let x = cell.0 * CELL + 26 + (key % 76) as i64;

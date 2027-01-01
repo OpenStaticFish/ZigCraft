@@ -211,6 +211,39 @@ impl Atlas {
 mod tests {
     use super::*;
     #[test]
+    fn distant_decoration_finishes_while_start_ranking_is_busy() {
+        use std::{sync::mpsc, thread, time::Duration};
+        use zc_voxel::{Chunk, ChunkPos, WorldBounds};
+        let atlas = Atlas::new(42);
+        atlas.prepare_arrival(-100_000, 16);
+        assert!(atlas.starts.get().is_none());
+        // Hold publication until a second worker finishes a decorated chunk.
+        // The timeout releases the worker on regression instead of hanging CI.
+        thread::scope(|scope| {
+            let (tx, rx) = mpsc::channel();
+            let mut finished = None;
+            atlas.starts.get_or_init(|| {
+                let atlas = &atlas;
+                scope.spawn(move || {
+                    let pos = ChunkPos::from_world(-100_000, 16);
+                    let mut chunk = Chunk::with_bounds(pos, WorldBounds::Tall);
+                    atlas.generate(&mut chunk, Default::default(), None, None);
+                    let _ = tx.send(chunk);
+                });
+                finished = rx.recv_timeout(Duration::from_secs(5)).ok();
+                [None; 2]
+            });
+            let chunk = finished.expect("distant decoration waited for start ranking");
+            let mut reference = Chunk::with_bounds(chunk.pos, WorldBounds::Tall);
+            let warm = Atlas::new(42);
+            warm.prepare_arrival(705, -8);
+            assert!(warm.starts.get().unwrap()[0].is_some());
+            warm.generate(&mut reference, Default::default(), None, None);
+            assert_eq!(chunk, reference);
+        });
+    }
+
+    #[test]
     fn neighboring_plans_agree_at_signed_boundaries() {
         let atlas = Atlas::new(42);
         let mut shores = 0;

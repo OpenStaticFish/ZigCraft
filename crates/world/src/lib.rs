@@ -31,7 +31,7 @@ use zc_meshing::{Mesh, Tiles};
 use zc_voxel::{
     BlockId, BlockPos, CHUNK_AREA, Chunk, ChunkPos, GeneratorId, LocalPos, PackedLight,
 };
-use zc_world_store::{Level, SaveWorker};
+use zc_world_store::{Level, PlayerMode, SaveWorker};
 use zc_worldgen::{Generator, GeneratorOptions};
 
 #[derive(Debug, thiserror::Error)]
@@ -343,7 +343,7 @@ impl World {
             return Err(zc_world_store::Error::Busy.into());
         }
         let mut level = Level::new(&self.config.name, self.config.seed, self.config.generator);
-        level.record_position(feet, false, true);
+        level.record_position(feet, PlayerMode::WALKING_START);
         if level.player_position.is_none() {
             return Err(zc_world_store::Error::Metadata("invalid starting position").into());
         }
@@ -359,11 +359,11 @@ impl World {
         self.store = Some(store);
         Ok(())
     }
-    pub fn record_position(&mut self, position: [f32; 3], flying: bool, creative: bool) {
+    pub fn record_position(&mut self, position: [f32; 3], mode: PlayerMode) {
         if let Some(store) = &mut self.store
             && self.generator.id() == GeneratorId::Continents
         {
-            store.record_position(position, flying, creative);
+            store.record_position(position, mode);
             self.entered = true;
         }
     }

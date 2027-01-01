@@ -11,7 +11,7 @@ mod worker;
 use std::io;
 use zc_voxel::ChunkPos;
 
-pub use catalog::{Catalog, Entry, LIGHTING_VERSION, Level};
+pub use catalog::{Catalog, Entry, LIGHTING_VERSION, Level, PlayerMode};
 pub use worker::{Reader, SaveAck, SaveJob, SaveWorker};
 
 #[derive(Debug, thiserror::Error)]

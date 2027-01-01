@@ -1,4 +1,4 @@
-use crate::{Error, LIGHTING_VERSION, Level, Result, atomic, catalog, codec, region};
+use crate::{Error, LIGHTING_VERSION, Level, PlayerMode, Result, atomic, catalog, codec, region};
 use crossbeam_channel::{Receiver, Sender, TryRecvError, bounded};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -167,8 +167,8 @@ impl SaveWorker {
     pub fn level(&self) -> &Level {
         &self.level
     }
-    pub fn record_position(&mut self, position: [f32; 3], flying: bool, creative: bool) {
-        self.level.record_position(position, flying, creative);
+    pub fn record_position(&mut self, position: [f32; 3], mode: PlayerMode) {
+        self.level.record_position(position, mode);
     }
     pub fn reader(&self) -> Reader {
         Reader {
