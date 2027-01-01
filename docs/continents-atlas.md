@@ -1,8 +1,8 @@
 # Continents: geography preview
 
-This is the atlas checkpoint of #1084. It has no save ID yet. The maps sample
-the Rust planner directly, independently of the camera and loaded chunks.
-The voxel surface, river beds, vegetation and structures are still to come.
+These maps sample the regional planner independently of the camera and
+loaded chunks. See [Continents in game](continents.md) for the full voxel
+surface, river beds, vegetation, sites, save contract and release measurements.
 
 ![Seed 42, 32,768 blocks across, centred at zero](continents-atlas.webp)
 
@@ -22,7 +22,8 @@ cargo xtask worldgen climate --generator continents --format ppm --seed 42 \
 ```
 
 Change `--field` to `ownership`, `depth`, `ridges`, `temperature`, `climate`
-or `drainage` for individual layers. The climate map shows the background
+or `drainage` for individual layers. Use `game-map` for the playable map
+pass with its normal shading and channel widths. The climate map shows the background
 moisture and temperature. Drainage additionally considers upwind relief
 and ocean fetch. River lines are widened by half a pixel for legibility.
 
@@ -57,11 +58,12 @@ distance to the nearest sampled land in the window.
 
 ![Seed 42 starter island, rivers and raised lakes](continents-spawn.webp)
 
-Red marks the candidate at (705, −8), on a sampled 16.44 million square
+Red marks the start at (705, −8), on a sampled 16.44 million square
 block island. The separate start survey found candidates on all 32 seeds.
 Estimated connected areas ranged from 5.66 to 40.85 million square blocks.
-The shore estimate counts eight-neighbor 64-block steps. Candidates still
-need final ground, headroom, access and resource checks in the playable world.
+The shore estimate counts eight-neighbor 64-block steps. The planner checks
+the final surface around each candidate. The client checks the resident
+ground and headroom before placing a new player.
 
 Each island group owns a finite priority flood on jittered 64-block nodes.
 Every intersecting 4,096-block cache tile uses that same solution. A marine
