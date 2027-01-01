@@ -49,6 +49,21 @@ fn read_bytes(file: File) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct PlayerMode {
+    pub flying: bool,
+    pub creative: bool,
+    pub noclip: bool,
+}
+
+impl PlayerMode {
+    pub const WALKING_START: Self = Self {
+        flying: false,
+        creative: true,
+        noclip: false,
+    };
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Level {
     pub name: String,
@@ -59,6 +74,11 @@ pub struct Level {
     pub last_played: i64,
     pub spawn_x: i32,
     pub spawn_z: i32,
+    pub spawn_ready: bool,
+    pub player_position: Option<[f32; 3]>,
+    pub player_flying: Option<bool>,
+    pub player_creative: Option<bool>,
+    pub player_noclip: bool,
     pub lighting_algorithm_version: u32,
     pub extra: BTreeMap<String, Value>,
 }
@@ -78,6 +98,29 @@ struct VersionedLevel {
     level: Metadata,
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct TallEnvelope {
+    craftination_v3: TallLevel,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct TallLevel {
+    generator_revision: u32,
+    min_y: i32,
+    max_y_exclusive: i32,
+    chunk_codec: u8,
+    player_position: Option<[f32; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    player_flying: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    player_creative: Option<bool>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    player_noclip: bool,
+    level: Metadata,
+}
+
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum Document {
@@ -85,6 +128,7 @@ enum Document {
     // field belongs to extensions, even if it resembles the new envelope.
     Original(Metadata),
     Versioned(Envelope),
+    Tall(TallEnvelope),
 }
 
 #[derive(Deserialize, Serialize)]
@@ -123,8 +167,31 @@ impl Level {
             last_played: now,
             spawn_x: 8,
             spawn_z: 8,
+            spawn_ready: generator != GeneratorId::Continents,
+            player_position: None,
+            player_flying: None,
+            player_creative: None,
+            player_noclip: false,
             lighting_algorithm_version: LIGHTING_VERSION,
             extra: BTreeMap::new(),
+        }
+    }
+
+    pub fn record_position(&mut self, position: [f32; 3], mode: PlayerMode) {
+        if self.generator == GeneratorId::Continents
+            && position
+                .iter()
+                .all(|v| v.is_finite() && v.abs() <= 2_147_480_000.)
+        {
+            if !self.spawn_ready {
+                self.spawn_x = position[0].floor() as i32;
+                self.spawn_z = position[2].floor() as i32;
+                self.spawn_ready = true;
+            }
+            self.player_position = Some(position);
+            self.player_flying = Some(mode.flying);
+            self.player_creative = Some(mode.creative);
+            self.player_noclip = mode.creative && mode.flying && mode.noclip;
         }
     }
 
@@ -136,13 +203,47 @@ impl Level {
         let file = atomic::open_file(&dir.join("level.dat"))?
             .ok_or(io::Error::from(io::ErrorKind::NotFound))?;
         let bytes = read_bytes(file)?;
-        let (meta, revision) = match serde_json::from_slice(&bytes)? {
-            Document::Original(meta) => (meta, None),
+        let (meta, revision, player) = match serde_json::from_slice(&bytes)? {
+            Document::Original(meta) => (meta, None, None),
             Document::Versioned(envelope) => {
                 let inner = envelope.craftination_v2;
-                (inner.level, Some(inner.overworld_revision))
+                (inner.level, Some(inner.overworld_revision), None)
+            }
+            Document::Tall(envelope) => {
+                let inner = envelope.craftination_v3;
+                let id = GeneratorId::Continents;
+                if inner.generator_revision != id.version()
+                    || inner.chunk_codec != crate::codec::TALL_VERSION
+                    || inner.min_y != id.bounds().min_y()
+                    || inner.max_y_exclusive != id.bounds().max_y_exclusive()
+                    || inner.level.spawn_x.is_some() != inner.level.spawn_z.is_some()
+                {
+                    return Err(Error::Metadata("unsupported Continents revision or layout"));
+                }
+                if inner
+                    .player_position
+                    .is_some_and(|p| p.iter().any(|v| !v.is_finite() || v.abs() > 2_147_480_000.))
+                {
+                    return Err(Error::Metadata("invalid player position"));
+                }
+                (
+                    inner.level,
+                    None,
+                    Some((
+                        inner.player_position,
+                        inner.player_flying,
+                        inner.player_creative,
+                        inner.player_noclip
+                            && inner.player_position.is_some()
+                            && inner.player_creative == Some(true)
+                            && inner.player_flying == Some(true),
+                    )),
+                )
             }
         };
+        let tall = player.is_some();
+        let (player_position, player_flying, player_creative, player_noclip) =
+            player.unwrap_or_default();
         // The old menu wrote the index and optional ID. The save manager
         // wrote only the display name. Rust always supplies all three.
         let legacy = matches!(
@@ -173,6 +274,9 @@ impl Level {
         if generators.iter().any(|&id| id != generator) {
             return Err(Error::Metadata("conflicting generator fields"));
         }
+        if tall != (generator == GeneratorId::Continents) {
+            return Err(Error::Layout);
+        }
         let overworld_revision = match (generator, revision) {
             (GeneratorId::Overworld, None) => OverworldRevision::V3,
             (GeneratorId::Overworld, Some(4)) => OverworldRevision::V4,
@@ -199,6 +303,11 @@ impl Level {
             created_timestamp: meta.created_timestamp.unwrap_or(last_played),
             spawn_x: meta.spawn_x.unwrap_or(8),
             spawn_z: meta.spawn_z.unwrap_or(8),
+            spawn_ready: !tall || meta.spawn_x.is_some(),
+            player_position,
+            player_flying,
+            player_creative,
+            player_noclip,
             lighting_algorithm_version: meta.lighting_algorithm_version.unwrap_or_default(),
             extra: meta.extra,
         };
@@ -236,6 +345,31 @@ impl Level {
             .any(|key| fields.contains_key(key) || (versioned && key == "overworld_revision"))
         {
             return Err(Error::Metadata("extension shadows a standard field"));
+        }
+        if self.generator == GeneratorId::Continents {
+            if !self.spawn_ready {
+                meta.spawn_x = None;
+                meta.spawn_z = None;
+            }
+            meta.extra.clone_from(&self.extra);
+            let bounds = self.generator.bounds();
+            let bytes = serde_json::to_vec(&TallEnvelope {
+                craftination_v3: TallLevel {
+                    generator_revision: self.generator.version(),
+                    min_y: bounds.min_y(),
+                    max_y_exclusive: bounds.max_y_exclusive(),
+                    chunk_codec: crate::codec::TALL_VERSION,
+                    player_position: self.player_position,
+                    player_flying: self.player_flying,
+                    player_creative: self.player_creative,
+                    player_noclip: self.player_noclip,
+                    level: meta,
+                },
+            })?;
+            if bytes.len() as u64 > MAX_BYTES {
+                return Err(Error::Metadata("larger than 4096 bytes"));
+            }
+            return Ok(bytes);
         }
         if versioned {
             meta.extra.clone_from(&self.extra);
@@ -367,8 +501,31 @@ impl Catalog {
     }
 
     pub fn create(&self, name: &str, seed: u64, generator: GeneratorId) -> Result<Entry> {
+        self.create_level(Level::new(name, seed, generator))
+    }
+
+    /// Only this attempt owns the new directory. Keep it on success, after
+    /// the writer has locked it, started its thread and published level.dat.
+    pub fn create_writer(&self, level: Level) -> Result<(PathBuf, crate::SaveWorker)> {
+        self.create_writer_with(level, crate::SaveWorker::create_new)
+    }
+
+    fn create_writer_with(
+        &self,
+        level: Level,
+        open: impl FnOnce(&Path, Level) -> Result<crate::SaveWorker>,
+    ) -> Result<(PathBuf, crate::SaveWorker)> {
         fs::create_dir_all(&self.root)?;
-        let level = Level::new(name, seed, generator);
+        let dir = tempfile::Builder::new()
+            .prefix(&format!("world_{}_", level.created_timestamp))
+            .tempdir_in(&self.root)?;
+        atomic::sync_dir(&self.root)?;
+        let writer = open(dir.path(), level)?;
+        Ok((dir.keep(), writer))
+    }
+
+    pub fn create_level(&self, level: Level) -> Result<Entry> {
+        fs::create_dir_all(&self.root)?;
         // Directory identity is unrelated to user input. Two creations in one
         // millisecond must still have separate save directories.
         for index in 0.. {
@@ -413,5 +570,27 @@ impl Catalog {
         let _checked = self.checked_world(dir)?;
         fs::remove_dir_all(dir)?;
         atomic::sync_dir(&self.root)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_writer_handoff_removes_only_its_own_new_entry() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let catalog = Catalog::new(root.path());
+        let keep = catalog.create("Inlet", 42, GeneratorId::Continents)?;
+        let result = catalog.create_writer_with(keep.level.clone(), |dir, level| {
+            let _writer = crate::SaveWorker::open(dir, level)?;
+            assert!(dir.join("level.dat").is_file());
+            Err(Error::Worker)
+        });
+        assert!(matches!(result, Err(Error::Worker)));
+        assert_eq!(fs::read_dir(root.path())?.count(), 1);
+        assert_eq!(catalog.scan()?.len(), 1);
+        assert_eq!(Level::read(&keep.dir)?, keep.level);
+        Ok(())
     }
 }

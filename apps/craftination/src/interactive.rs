@@ -11,7 +11,7 @@ use zc_client::{
     Paths, Play, Presets, Scene, Settings,
     bindings::Bindings,
     interface::{Interface, Presentation},
-    menu::{Action, Menu, Screen, Transition},
+    menu::{Action, Menu, OpenRequest, Screen, Transition},
 };
 use zc_platform::audio::{Category, Cue};
 use zc_renderer::Stats;
@@ -129,11 +129,11 @@ impl Session<'_> {
         }
     }
 
-    fn change_world(&mut self, config: WorldConfig, preview: bool) -> Result<()> {
+    fn change_world(&mut self, request: OpenRequest, preview: bool) -> Result<()> {
         self.play
             .prepare_close()
             .context("Could not save. Your world is still open. Check disk space and retry")?;
-        let mut next = Play::open(config, &self.host.settings, self.host.materials.tiles, None)?;
+        let mut next = request.open(&self.host.settings, self.host.materials.tiles)?;
         if preview {
             preview_camera(&mut next);
         }
@@ -204,22 +204,15 @@ impl Session<'_> {
             Transition::Forward => Cue::Confirm,
             Transition::Back => Cue::Back,
             Transition::Title => {
-                self.change_world(preview_config(self.args, &self.host.settings), true)
+                self.change_world(preview_config(self.args, &self.host.settings).into(), true)
                     .context("Could not return to the menu")?;
                 Cue::Back
             }
-            Transition::Open(entry) => {
-                let config = WorldConfig {
-                    seed: entry.level.seed,
-                    name: entry.level.name,
-                    generator: entry.level.generator,
-                    save_dir: Some(entry.dir),
-                    render_distance: self.host.settings.render_distance,
-                    memory_budget_bytes: self.args.world_budget_bytes()?,
-                    workers: self.args.worker_count(),
-                    ..WorldConfig::default()
-                };
-                self.change_world(config, false)
+            Transition::Open(mut request) => {
+                request.config.render_distance = self.host.settings.render_distance;
+                request.config.memory_budget_bytes = self.args.world_budget_bytes()?;
+                request.config.workers = self.args.worker_count();
+                self.change_world(request, false)
                     .context("Could not open world")?;
                 Cue::Confirm
             }

@@ -3,6 +3,24 @@ use zc_voxel::{Biome, BlockId as B, Chunk, ChunkPos, PackedLight};
 
 const TILES: Tiles = [[5, 6, 7]; 256];
 
+#[test]
+fn tall_sections_keep_signed_geometry_and_hide_internal_faces() {
+    let mut c = Chunk::with_bounds(ChunkPos::new(-1, 0), zc_voxel::WorldBounds::Tall);
+    c.blocks.fill(B::STONE);
+    let mesh = Mesh::build(&c, Neighbors::default(), &TILES);
+    assert_eq!(mesh.solid.len(), (4 * 24 + 2) * 6);
+    for y in [-64., 320.] {
+        assert!(mesh.solid.iter().any(|v| v.pos[1] == y));
+    }
+    c.set_block(1, 383, 1, B::WATER);
+    c.set_block(1, 0, 1, B::STONE_STAIRS);
+    let partial = Mesh::rebuild(&c, Neighbors::default(), &TILES, Some(&mesh), 1 | (1 << 23));
+    let full = Mesh::build(&c, Neighbors::default(), &TILES);
+    assert_eq!(partial.solid, full.solid);
+    assert_eq!(partial.fluid, full.fluid);
+    assert_eq!(partial.fluid_bounds().unwrap().1[1], 320.);
+}
+
 fn make(block: B, y: usize) -> Mesh {
     let mut chunk = Chunk::new(ChunkPos::default());
     chunk.set_block(1, y, 1, block);

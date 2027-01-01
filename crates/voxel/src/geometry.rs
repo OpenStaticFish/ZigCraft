@@ -1,7 +1,7 @@
 //! Spatial queries use world-space coordinates and a read-only block callback.
 //! They work against resident worlds, snapshots and small test scenes alike.
 
-use crate::{BlockId, BlockPos, CHUNK_SIZE_Y, Face, RenderShape};
+use crate::{BlockId, BlockPos, Face, RenderShape, WorldBounds};
 use glam::Vec3;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -292,15 +292,24 @@ pub fn is_on_ground(bounds: Aabb, get: impl FnMut(BlockPos) -> BlockId) -> bool 
     collides_with_world(probe, get)
 }
 
-pub fn ground_level(x: f32, z: f32, mut get: impl FnMut(BlockPos) -> BlockId) -> i32 {
-    (0..CHUNK_SIZE_Y as i32)
+pub fn ground_level(x: f32, z: f32, get: impl FnMut(BlockPos) -> BlockId) -> i32 {
+    ground_level_in(WorldBounds::Legacy, x, z, get)
+}
+
+pub fn ground_level_in(
+    bounds: WorldBounds,
+    x: f32,
+    z: f32,
+    mut get: impl FnMut(BlockPos) -> BlockId,
+) -> i32 {
+    (bounds.min_y()..bounds.max_y_exclusive())
         .rev()
         .find(|&y| {
             get(BlockPos::new(x.floor() as i32, y, z.floor() as i32))
                 .def()
                 .is_solid
         })
-        .map_or(0, |y| y + 1)
+        .map_or(bounds.min_y(), |y| y + 1)
 }
 
 #[cfg(test)]

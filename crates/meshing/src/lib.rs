@@ -32,7 +32,8 @@ pub struct Mesh {
     pub solid: Vec<Vertex>,
     pub cutout: Vec<Vertex>,
     pub fluid: Vec<Vertex>,
-    ends: [[usize; 3]; 16],
+    ends: [[usize; 3]; 24],
+    bounds: zc_voxel::WorldBounds,
 }
 
 impl Mesh {
@@ -66,7 +67,7 @@ impl Mesh {
 
 impl Mesh {
     pub fn build(chunk: &Chunk, neighbors: Neighbors<'_>, tiles: &Tiles) -> Self {
-        Self::rebuild(chunk, neighbors, tiles, None, u16::MAX)
+        Self::rebuild(chunk, neighbors, tiles, None, u32::MAX)
     }
 
     /// Reuse the previous vertex ranges for untouched 16³ sections. The
@@ -76,7 +77,7 @@ impl Mesh {
         neighbors: Neighbors<'_>,
         tiles: &Tiles,
         previous: Option<&Self>,
-        dirty: u16,
+        dirty: u32,
     ) -> Self {
         Self::rebuild_cancellable(chunk, neighbors, tiles, previous, dirty, || false)
             .expect("unconditional mesh rebuild")
@@ -89,20 +90,24 @@ impl Mesh {
         neighbors: Neighbors<'_>,
         tiles: &Tiles,
         previous: Option<&Self>,
-        dirty: u16,
+        dirty: u32,
         mut cancelled: impl FnMut() -> bool,
     ) -> Option<Self> {
         let samples = neighborhood::Samples {
             center: chunk,
             neighbors,
         };
-        let mut mesh = Mesh::default();
+        let previous = previous.filter(|p| p.bounds == chunk.bounds());
+        let mut mesh = Mesh {
+            bounds: chunk.bounds(),
+            ..Mesh::default()
+        };
         if let Some(prev) = previous {
             mesh.solid.reserve_exact(prev.solid.len());
             mesh.cutout.reserve_exact(prev.cutout.len());
             mesh.fluid.reserve_exact(prev.fluid.len());
         }
-        for section in 0..16 {
+        for section in 0..chunk.bounds().sections() {
             if cancelled() {
                 return None;
             }
@@ -125,9 +130,10 @@ impl Mesh {
                     let opaque = cells
                         .iter()
                         .all(|block| block.def().is_full_cube_occluder());
-                    greedy::section(&mut mesh, &samples, tiles, section as i32 * 16, opaque);
+                    let y = chunk.bounds().min_y() + section as i32 * 16;
+                    greedy::section(&mut mesh, &samples, tiles, y, opaque);
                     if !opaque {
-                        shapes::section(&mut mesh, &samples, tiles, section as i32 * 16);
+                        shapes::section(&mut mesh, &samples, tiles, y);
                     }
                 }
             }

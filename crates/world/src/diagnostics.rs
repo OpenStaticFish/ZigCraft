@@ -63,7 +63,7 @@ pub struct ChunkState {
     pub cutout: usize,
     pub fluid: usize,
     pub has_mesh: bool,
-    pub dirty_sections: u16,
+    pub dirty_sections: u32,
     pub lighting_current: bool,
     pub meshing: bool,
     pub unsaved: bool,
@@ -79,7 +79,7 @@ pub struct ChunkReport {
     pub cutout: usize,
     pub fluid: usize,
     pub has_mesh: bool,
-    pub dirty_sections: u16,
+    pub dirty_sections: u32,
     pub lighting_current: bool,
     pub unsaved: bool,
 }
@@ -191,7 +191,7 @@ impl World {
     }
 
     pub fn debug_light(&self, block: BlockPos) -> Option<PackedLight> {
-        let i = block.local()?.index();
+        let i = block.local_in(self.bounds())?.index();
         Some(self.chunk(block.chunk())?.light[i])
     }
 

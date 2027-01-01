@@ -53,7 +53,9 @@ impl Volume {
         if xs.is_empty() || zs.is_empty() {
             return;
         }
-        let (gy, ys) = self.axis::<256>(self.origin.y, 0);
+        let base = chunk.bounds().min_y();
+        let (gy, mut ys) = self.axis::<384>(self.origin.y, base);
+        ys.end = ys.end.min(chunk.bounds().height());
         for y in ys {
             for z in zs.clone() {
                 let row = self.size * (gy[y] + self.size * gz[z]);
@@ -72,7 +74,7 @@ impl Volume {
                         out.lights.push(PointLight {
                             pos_radius: [
                                 (ox + x as i32) as f32 + 0.5,
-                                y as f32 + 0.5,
+                                (base + y as i32) as f32 + 0.5,
                                 (oz + z as i32) as f32 + 0.5,
                                 (6. * r.max(g).max(b)).max(1.),
                             ],

@@ -1,0 +1,34 @@
+{
+  "steps": [
+    { "time": 0.38, "input": { "commands": ["toggle_clock"] }, "capture": "start.png" },
+    {
+      "live": true,
+      "ticks": 60,
+      "input": { "controls": { "movement": [0, 1] } },
+      "capture": "walk.png"
+    },
+    { "input": { "commands": ["toggle_flight"] } },
+    {
+      "feet": [705.5, 95, -7.5],
+      "angles": [-90, -12],
+      "live": true,
+      "ticks": 90,
+      "input": { "controls": { "movement": [0, 1] } },
+      "capture": "journey.png",
+      "capture_ticks": true
+    },
+    { "feet": [705.5, 120, -7.5], "angles": [-90, -35], "ticks": 0, "capture": "clearing.png" },
+    { "feet": [449.5, 94, -184.5], "angles": [135, -32], "ticks": 0, "capture": "river.png" },
+    { "feet": [423.5, 104, -178.5], "angles": [90, -62], "ticks": 0, "capture": "ferry.png" },
+    { "feet": [705.5, 75, -504.5], "angles": [-90, -18], "ticks": 0, "capture": "lake.png" },
+    { "feet": [200.5, 181, 211.5], "angles": [-90, -21], "ticks": 0, "capture": "beacon.png" },
+    { "feet": [347.5, 91, 40.5], "angles": [5, 6], "ticks": 0, "capture": "mouth.png" },
+    { "feet": [200.5, -5, -772.5], "angles": [0, 12], "ticks": 0, "capture": "gallery.png" },
+    { "feet": [1859.5, 80, -20.5], "angles": [-120, -34], "ticks": 0, "capture": "harbor.png" },
+    { "feet": [459.5, 119, 288.5], "angles": [96, -21], "ticks": 0, "capture": "mine.png" },
+    { "feet": [273.5, 153, -7.5], "angles": [90, -22], "ticks": 0, "capture": "pass.png" },
+    { "feet": [769.5, 64, -935.5], "angles": [90, -8], "ticks": 0, "capture": "sea.png" },
+    { "feet": [806.5, 60, -947.5], "angles": [63, -23], "ticks": 0, "capture": "reef.png" },
+    { "feet": [785.5, 289, 1962.5], "angles": [-90, -22], "ticks": 0, "capture": "summit.png" }
+  ]
+}

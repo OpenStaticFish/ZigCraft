@@ -8,6 +8,7 @@ pub use overworld::region::{Focus, Mood, Region, Role};
 pub use overworld::report;
 use std::sync::Arc;
 pub mod climate;
+pub mod continents;
 pub mod map;
 mod v2;
 use zc_voxel::{Biome, BlockId, CHUNK_AREA, Chunk, ChunkPos};
@@ -75,6 +76,7 @@ pub struct Generator {
     seed: u64,
     options: GeneratorOptions,
     overworld: Option<Arc<Overworld>>,
+    continents: Option<Arc<continents::Atlas>>,
 }
 
 impl Generator {
@@ -96,6 +98,8 @@ impl Generator {
             id,
             seed,
             options,
+            continents: (id == GeneratorId::Continents)
+                .then(|| Arc::new(continents::Atlas::new(seed))),
             overworld: (id == GeneratorId::Overworld)
                 .then(|| Arc::new(Overworld::new(seed, options, revision))),
         }
@@ -103,6 +107,27 @@ impl Generator {
 
     pub fn id(&self) -> GeneratorId {
         self.id
+    }
+    pub fn continents(&self) -> Option<&continents::Atlas> {
+        self.continents.as_deref()
+    }
+    pub fn spawn(&self) -> Option<(i32, i32)> {
+        self.continents()?.start().map(|s| (s.x, s.z))
+    }
+    pub fn cache_bytes(&self) -> usize {
+        self.continents().map_or(0, continents::Atlas::cache_bytes)
+    }
+
+    pub fn sample_at(&self, x: i32, z: i32) -> MapSample {
+        self.continents().map_or_else(
+            || self.map_sample(x as f32, z as f32, 0),
+            |a| {
+                continents::Sampler::new(a)
+                    .caves(self.options.caves)
+                    .sample(x.into(), z.into(), 0.)
+                    .map(self.options.water)
+            },
+        )
     }
     pub fn overworld_revision(&self) -> Option<OverworldRevision> {
         self.overworld.as_ref().map(|terrain| terrain.revision)
@@ -114,34 +139,43 @@ impl Generator {
         self.options
     }
 
+    /// The frame HUD needs only a role. Avoid computing focus and mood,
+    /// which can require a full drainage plan on Continents.
+    pub fn region_role(&self, x: i32, z: i32) -> Role {
+        if let Some(terrain) = &self.overworld {
+            terrain.region(x, z).role
+        } else if self.id == GeneratorId::Flat {
+            Role::Transit
+        } else {
+            Role::Destination
+        }
+    }
+
     pub fn region(&self, x: i32, z: i32) -> Region {
         if let Some(terrain) = self.overworld.as_ref() {
             return terrain.region(x, z);
         }
         let mut region = Region {
             mood: Mood::Calm,
-            role: Role::Destination,
+            role: self.region_role(x, z),
             focus: Focus::None,
             center_x: x,
             center_z: z,
         };
-        if self.id == GeneratorId::Flat {
-            region.role = Role::Transit;
-        }
-        if self.id == GeneratorId::OverworldV2 {
-            let c = self.column(x as f32, z as f32);
+        if matches!(self.id, GeneratorId::OverworldV2 | GeneratorId::Continents) {
+            let c = self.sample_at(x, z);
             region.focus = if matches!(c.biome, Biome::River | Biome::FrozenRiver) {
                 Focus::Lake
-            } else if c.height > 124 {
+            } else if c.terrain_height > 124 {
                 Focus::Mountain
             } else {
                 Focus::None
             };
-            region.mood = if c.is_ocean {
+            region.mood = if c.water == MapWater::Ocean {
                 Mood::Sparse
             } else if c.humidity > 0.7 {
                 Mood::Lush
-            } else if c.height > 134 {
+            } else if c.terrain_height > 134 {
                 Mood::Wild
             } else {
                 Mood::Calm
@@ -156,6 +190,17 @@ impl Generator {
 
     pub fn column_reduced(&self, x: f32, z: f32, reduction: u8) -> Column {
         match self.id {
+            GeneratorId::Continents => {
+                let s = self.sample_at(x.floor() as i32, z.floor() as i32);
+                Column {
+                    height: s.terrain_height,
+                    biome: s.biome,
+                    is_ocean: s.water == MapWater::Ocean,
+                    temperature: s.temperature,
+                    humidity: s.humidity,
+                    continentalness: s.continentalness,
+                }
+            }
             GeneratorId::Flat | GeneratorId::ShadowTest => Column {
                 height: if self.id == GeneratorId::Flat { 64 } else { 63 },
                 biome: Biome::Plains,
@@ -179,6 +224,9 @@ impl Generator {
     }
 
     pub fn map_sample(&self, x: f32, z: f32, reduction: u8) -> MapSample {
+        if self.continents.is_some() {
+            return self.sample_at(x.floor() as i32, z.floor() as i32);
+        }
         if let Some(terrain) = self.overworld.as_ref() {
             return terrain.map(x, z, reduction.min(4));
         }
@@ -213,6 +261,20 @@ impl Generator {
     /// Runtime lighting is resolved separately, after surrounding chunks load.
     pub fn generate(&self, pos: ChunkPos) -> Chunk {
         self.ordered_replay().generate(pos)
+    }
+
+    /// The streaming worker keeps weather samples with the resident column.
+    /// Collect them in the same pass as the surface and biome data.
+    pub fn generate_with_climate(
+        &self,
+        pos: ChunkPos,
+        batch: Option<&continents::GenerationBatch>,
+    ) -> (Chunk, Option<Box<continents::ClimateColumns>>) {
+        let mut climate = self.continents().map(|_| Box::new([(0., 0.); CHUNK_AREA]));
+        let chunk = self
+            .ordered_replay()
+            .generate_inner(pos, climate.as_deref_mut(), batch);
+        (chunk, climate)
     }
 
     /// Recreate request-order-sensitive edges for recorded legacy traces.
@@ -251,9 +313,22 @@ impl OrderedReplay<'_> {
     }
 
     pub fn generate(&mut self, pos: ChunkPos) -> Chunk {
+        self.generate_inner(pos, None, None)
+    }
+
+    fn generate_inner(
+        &mut self,
+        pos: ChunkPos,
+        climate: Option<&mut continents::ClimateColumns>,
+        batch: Option<&continents::GenerationBatch>,
+    ) -> Chunk {
         let g = self.generator;
-        let mut chunk = Chunk::new(pos);
+        let mut chunk = Chunk::with_bounds(pos, g.id.bounds());
         match g.id {
+            GeneratorId::Continents => g
+                .continents()
+                .unwrap()
+                .generate(&mut chunk, g.options, climate, batch),
             GeneratorId::OverworldV2 => v2::generate(&mut chunk, g.seed, g.options),
             GeneratorId::Flat => flat(&mut chunk),
             GeneratorId::ShadowTest => shadow::generate(&mut chunk, g.options.shadow_variant),

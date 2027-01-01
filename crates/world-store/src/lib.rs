@@ -11,7 +11,7 @@ mod worker;
 use std::io;
 use zc_voxel::ChunkPos;
 
-pub use catalog::{Catalog, Entry, LIGHTING_VERSION, Level};
+pub use catalog::{Catalog, Entry, LIGHTING_VERSION, Level, PlayerMode};
 pub use worker::{Reader, SaveAck, SaveJob, SaveWorker};
 
 #[derive(Debug, thiserror::Error)]
@@ -38,6 +38,8 @@ pub enum Error {
     Flags(u8),
     #[error("invalid chunk payload size")]
     Length,
+    #[error("invalid or incompatible vertical layout")]
+    Layout,
     #[error("chunk checksum mismatch")]
     Checksum,
     #[error("chunk at {requested:?} belongs to {found:?}")]

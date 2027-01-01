@@ -40,6 +40,33 @@ fn await_image(world: &mut World, request: u64) -> MapImage {
 }
 
 #[test]
+fn legacy_empty_column_keeps_the_y_zero_map_tie() {
+    let mut world = flat();
+    // This pixel covers x=-9 and x=-8 at z=8. The old map clamps the
+    // first column's empty sentinel to zero, so it wins the tie with sand.
+    for x in [-9, -8] {
+        for y in (0..=64).rev() {
+            world.set_block(x, y, 8, BlockId::AIR).unwrap();
+        }
+    }
+    world.set_block(-8, 0, 8, BlockId::SAND).unwrap();
+    assert_eq!(world.surface(-9, 8), Some((BlockId::AIR, -1)));
+    assert_eq!(world.surface(-8, 8), Some((BlockId::SAND, 0)));
+    let request = world
+        .request_map(MapView {
+            center_x: -7.5,
+            center_z: 9.,
+            width: 1,
+            height: 1,
+            scale: 1.,
+        })
+        .unwrap();
+    let image = await_image(&mut world, request);
+    let air = BlockId::AIR.def().default_color.map(|v| (v * 255.) as u8);
+    assert_eq!(image.rgba[..3], air);
+}
+
+#[test]
 fn close_map_distinguishes_live_cells_beyond_single_precision() {
     let mut world = flat();
     for origin in [1_073_741_824, -1_073_741_824] {

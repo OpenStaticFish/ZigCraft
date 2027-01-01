@@ -1,17 +1,17 @@
 use std::sync::Arc;
-use zc_voxel::{BlockId, BlockPos, CHUNK_AREA, CHUNK_VOLUME, Chunk};
+use zc_voxel::{BlockId, BlockPos, CHUNK_AREA, Chunk, WorldBounds};
 
 /// Immutable occupancy shared by the worker result and the published scene.
 /// A dry chunk needs no allocation; wet chunks store one bit per voxel.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct WaterMask(Option<Arc<[u64; CHUNK_VOLUME / 64]>>);
+pub struct WaterMask(Option<Arc<[u64]>>, WorldBounds);
 
 impl WaterMask {
     pub fn from_chunk(chunk: &Chunk) -> Self {
         if !chunk.blocks.contains(&BlockId::WATER) {
             return Self::default();
         }
-        let mut bits = [0u64; CHUNK_VOLUME / 64];
+        let mut bits = vec![0u64; chunk.bounds().volume() / 64];
         let mut above = [false; CHUNK_AREA];
         // Scan downward so only plants connected to water above them count.
         for (index, &id) in chunk.blocks.iter().enumerate().rev() {
@@ -21,13 +21,13 @@ impl WaterMask {
                 bits[index / 64] |= 1 << (index % 64);
             }
         }
-        Self(Some(Arc::new(bits)))
+        Self(Some(bits.into()), chunk.bounds())
     }
 
     /// The caller selects the mask for the position's chunk.
     pub fn contains(&self, pos: BlockPos) -> bool {
         self.0.as_ref().is_some_and(|bits| {
-            pos.local().is_some_and(|local| {
+            pos.local_in(self.1).is_some_and(|local| {
                 let i = local.index();
                 bits[i / 64] & (1 << (i % 64)) != 0
             })

@@ -1,4 +1,4 @@
-use crate::{Error, LIGHTING_VERSION, Level, Result, atomic, catalog, codec, region};
+use crate::{Error, LIGHTING_VERSION, Level, PlayerMode, Result, atomic, catalog, codec, region};
 use crossbeam_channel::{Receiver, Sender, TryRecvError, bounded};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -15,12 +15,14 @@ const MAX_PENDING: usize = 16;
 #[derive(Clone)]
 pub struct Reader {
     root: Arc<PathBuf>,
+    bounds: Option<zc_voxel::WorldBounds>,
 }
 
 impl Reader {
     pub fn new(dir: impl Into<PathBuf>) -> Self {
         Self {
             root: Arc::new(dir.into()),
+            bounds: None,
         }
     }
 
@@ -28,6 +30,11 @@ impl Reader {
         atomic::check_path(&self.root)?;
         let dir = self.root.join("regions");
         let mut record = region::read(&dir.join(region::filename(pos)), pos)?;
+        if let Some(saved) = &record
+            && self.bounds.is_some_and(|b| b != saved.chunk.bounds())
+        {
+            return Err(Error::Layout);
+        }
         if let Some(saved) = &mut record
             && !saved.lighting_current
         {
@@ -52,6 +59,12 @@ pub struct SaveAck {
     pub lighting_current: bool,
 }
 
+enum OpenMode {
+    OpenOrCreate,
+    Existing,
+    CreateNew,
+}
+
 pub struct SaveWorker {
     dir: PathBuf,
     level: Level,
@@ -66,20 +79,46 @@ pub struct SaveWorker {
 
 impl SaveWorker {
     pub fn open(dir: &Path, requested: Level) -> Result<Self> {
-        fs::create_dir_all(dir)?;
+        Self::open_inner(dir, requested, OpenMode::OpenOrCreate)
+    }
+
+    /// Leave a new destination untouched. If the save disappears between
+    /// this check and the locked read, fail instead of recreating it.
+    pub fn open_if_present(dir: &Path, requested: Level) -> Result<Option<Self>> {
+        if !dir.join("level.dat").try_exists()? {
+            return Ok(None);
+        }
+        Self::open_inner(dir, requested, OpenMode::Existing).map(Some)
+    }
+
+    /// A start validated in memory must not attach to a different session's
+    /// save, even if it appeared with the same seed during generation.
+    pub fn create_new(dir: &Path, requested: Level) -> Result<Self> {
+        Self::open_inner(dir, requested, OpenMode::CreateNew)
+    }
+
+    fn open_inner(dir: &Path, requested: Level, mode: OpenMode) -> Result<Self> {
+        if !matches!(mode, OpenMode::Existing) {
+            fs::create_dir_all(dir)?;
+        }
         let lock = atomic::writer_lock(dir)?;
         let regions = dir.join("regions");
         atomic::check_path(&regions)?;
         let (level, original) = match Level::load(dir) {
+            Ok(_) if matches!(mode, OpenMode::CreateNew) => {
+                return Err(io::Error::from(io::ErrorKind::AlreadyExists).into());
+            }
             Ok((level, original)) => {
                 if level.generator != requested.generator || level.seed != requested.seed {
                     return Err(Error::Identity);
                 }
                 level.preflight()?;
                 original.needs_backup(dir)?;
-                (level, original)
+                (level, Some(original))
             }
-            Err(Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => {
+            Err(Error::Io(e))
+                if !matches!(mode, OpenMode::Existing) && e.kind() == io::ErrorKind::NotFound =>
+            {
                 // Refuse to relabel an orphaned region directory with a new
                 // seed. A selected empty directory can safely start a world.
                 if (regions.try_exists()? && fs::read_dir(&regions)?.next().is_some())
@@ -88,8 +127,7 @@ impl SaveWorker {
                     return Err(Error::Metadata("missing level.dat for existing save"));
                 }
                 requested.preflight()?;
-                let original = requested.create(dir)?;
-                (requested, original)
+                (requested, None)
             }
             Err(e) => return Err(e),
         };
@@ -101,6 +139,18 @@ impl SaveWorker {
         let thread = thread::Builder::new()
             .name("world-save".to_owned())
             .spawn(move || save_loop(&root, jobs, replies))?;
+        // Publish a new entry only after all writer setup has succeeded.
+        let original = match original {
+            Some(original) => original,
+            None => match level.create(dir) {
+                Ok(original) => original,
+                Err(error) => {
+                    drop(tx);
+                    let _ = thread.join();
+                    return Err(error);
+                }
+            },
+        };
         Ok(Self {
             dir: dir.to_owned(),
             level,
@@ -117,8 +167,14 @@ impl SaveWorker {
     pub fn level(&self) -> &Level {
         &self.level
     }
+    pub fn record_position(&mut self, position: [f32; 3], mode: PlayerMode) {
+        self.level.record_position(position, mode);
+    }
     pub fn reader(&self) -> Reader {
-        Reader::new(&self.dir)
+        Reader {
+            root: Arc::new(self.dir.clone()),
+            bounds: Some(self.level.generator.bounds()),
+        }
     }
     pub fn pending(&self) -> usize {
         self.pending
@@ -142,6 +198,9 @@ impl SaveWorker {
     /// Returns false under backpressure. The owning chunk remains dirty until
     /// the caller has submitted it and observed a successful acknowledgement.
     pub fn submit(&mut self, job: SaveJob) -> Result<bool> {
+        if job.chunk.bounds() != self.level.generator.bounds() {
+            return Err(Error::Layout);
+        }
         if self.pending == MAX_PENDING {
             return Ok(false);
         }

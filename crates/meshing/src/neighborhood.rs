@@ -42,11 +42,14 @@ impl Samples<'_> {
     }
 
     pub fn block(&self, [x, y, z]: [i32; 3]) -> BlockId {
-        if y as usize >= 256 {
-            return BlockId::AIR;
-        }
         self.column(x, z, false)
-            .map_or(BlockId::AIR, |(chunk, x, z)| chunk.block(x, y as usize, z))
+            .and_then(|(chunk, x, z)| {
+                chunk
+                    .bounds()
+                    .offset(y)
+                    .map(|local| chunk.block(x, usize::from(local), z))
+            })
+            .unwrap_or(BlockId::AIR)
     }
 
     /// The shape pass still draws the plant. The greedy pass sees the
@@ -70,15 +73,15 @@ impl Samples<'_> {
     }
 
     pub fn light(&self, [x, y, z]: [i32; 3]) -> PackedLight {
-        if y >= 256 {
+        if y >= self.center.bounds().max_y_exclusive() {
             return PackedLight::DAYLIGHT;
         }
-        if y < 0 {
+        if y < self.center.bounds().min_y() {
             return PackedLight::DARK;
         }
         self.column(x, z, false)
             .map_or(PackedLight::DARK, |(chunk, x, z)| {
-                chunk.light[Chunk::index(x, y as usize, z)]
+                chunk.light_at(x as i32, y, z as i32)
             })
     }
 

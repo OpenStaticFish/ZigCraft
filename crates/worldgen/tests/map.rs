@@ -93,7 +93,8 @@ fn normal_map_tracks_both_sides_of_the_shore_and_negative_seams() {
 fn reduced_map_and_column_fields() {
     let mut result = String::new();
     let mut repaired = 0;
-    for (i, id) in GeneratorId::ALL.into_iter().enumerate() {
+    // This hash is the original four generators' pre-Continents fixture.
+    for (i, id) in GeneratorId::ALL.into_iter().take(4).enumerate() {
         for seed in [42, 1337, 12345, 0, u64::MAX] {
             let generator = Generator::with_revision(id, seed, Default::default(), V3);
             for (x, z) in [
@@ -162,6 +163,40 @@ fn map_passes_preserve_live_edits_and_alpha() {
         assert_eq!(&pixels[..4], &[229, 198, 122, 255]);
         assert!(pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
     }
+}
+
+#[test]
+fn continents_live_pixels_preserve_cuts_and_empty_columns_beside_higher_ground() {
+    let generator = Generator::new(GeneratorId::Continents, 42);
+    let pixel = |scale, cell| {
+        let view = MapView {
+            center_x: -16. + scale * 0.5,
+            center_z: -32. + scale * 0.5,
+            scale,
+            width: 1,
+            height: 1,
+        };
+        render(
+            &generator,
+            view,
+            MapPass::Full,
+            |x, z| match (x, z) {
+                (-16, -32) => cell,
+                (-17, -32) | (-16, -33) => Some((120, BlockId::STONE)),
+                _ => None,
+            },
+            || false,
+        )
+        .unwrap()
+    };
+    let cut = Some((-2, BlockId::SAND));
+    for scale in [1., 0.5] {
+        assert_eq!(pixel(scale, cut), [229, 198, 122, 255]);
+        let air = BlockId::AIR.def().default_color.map(|v| (v * 255.) as u8);
+        assert_eq!(pixel(scale, Some((-65, BlockId::AIR)))[..3], air);
+        assert_ne!(pixel(scale, None)[..3], air);
+    }
+    assert_eq!(pixel(2., cut), [122, 124, 119, 255]);
 }
 
 #[test]
@@ -252,7 +287,7 @@ fn inland_water_keeps_its_tint_across_the_residency_boundary() {
 #[test]
 fn atlas_separates_shore_elevation_and_zoom_dependent_contours() {
     let generator = Generator::new(GeneratorId::Flat, 42);
-    let raster = |scale, surface: fn(i32) -> (u8, BlockId)| {
+    let raster = |scale, surface: fn(i32) -> (i16, BlockId)| {
         render(
             &generator,
             MapView { scale, ..view() },
@@ -287,10 +322,10 @@ fn atlas_separates_shore_elevation_and_zoom_dependent_contours() {
 
 #[test]
 fn atlas_pixels_cover_live_terrain_shading_and_water() {
-    fn overlay(x: i32, z: i32) -> Option<(u8, BlockId)> {
+    fn overlay(x: i32, z: i32) -> Option<(i16, BlockId)> {
         if (0..16).contains(&x) && (0..16).contains(&z) {
             let i = (x + z * 16) as u8;
-            Some((64 + i % 19, BlockId(i % 79)))
+            Some((64 + i16::from(i % 19), BlockId(i % 79)))
         } else {
             None
         }

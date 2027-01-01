@@ -27,6 +27,7 @@ struct Step {
     selection: Option<String>,
     dialog: Option<String>,
     seed: Option<u64>,
+    generator: Option<String>,
     world: Option<String>,
     held: Option<u8>,
     /// Zero-based slot, block ID and exact count.
@@ -230,6 +231,7 @@ impl Recording {
             seed,
             play.world.level().context("expected a saved world")?.seed
         );
+        check!(generator, play.world.generator().id().as_str());
         check!(
             world,
             play.world

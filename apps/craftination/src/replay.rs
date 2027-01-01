@@ -29,6 +29,9 @@ struct Step {
     /// Keep normal streaming budgets and temporal history between frames.
     live: bool,
     input: Input,
+    /// Prepare a synthetic edit fixture through the normal resident edit path.
+    edits: Vec<([i32; 3], String)>,
+    expect_feet: Option<Vec3>,
     expect: Vec<([i32; 3], String)>,
     changed_chunks: Vec<[i32; 2]>,
     expect_chunk: Option<[i32; 2]>,
@@ -109,6 +112,22 @@ pub fn run<B: Backend>(
         if let Some([yaw, pitch]) = step.angles {
             play.game.player.yaw = yaw.to_radians();
             play.game.player.pitch = pitch.to_radians();
+        }
+        if let Some(expected) = step.expect_feet {
+            ensure!(
+                play.game.player.position == expected,
+                "unexpected feet in step {index}: {:?}",
+                play.game.player.position
+            );
+        }
+        for ([x, y, z], name) in step.edits {
+            let b = BlockId::parse(&name).with_context(|| format!("unknown block '{name}'"))?;
+            ensure!(
+                play.world.bounds().contains(y)
+                    && play.world.chunk(ChunkPos::from_world(x, z)).is_some(),
+                "edit outside resident world in step {index}"
+            );
+            play.world.set_block(x, y, z, b)?;
         }
         let old: Vec<_> = step
             .changed_chunks

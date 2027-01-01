@@ -31,7 +31,7 @@ use zc_meshing::{Mesh, Tiles};
 use zc_voxel::{
     BlockId, BlockPos, CHUNK_AREA, Chunk, ChunkPos, GeneratorId, LocalPos, PackedLight,
 };
-use zc_world_store::{Level, SaveWorker};
+use zc_world_store::{Level, PlayerMode, SaveWorker};
 use zc_worldgen::{Generator, GeneratorOptions};
 
 #[derive(Debug, thiserror::Error)]
@@ -57,6 +57,11 @@ pub enum Error {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+pub enum NewSave<'a> {
+    Library(&'a zc_world_store::Catalog),
+    Directory(PathBuf),
+}
 
 #[derive(Clone, Debug)]
 pub struct WorldConfig {
@@ -137,13 +142,14 @@ struct Revision {
 
 struct Resident {
     chunk: Arc<Chunk>,
+    climate: Option<Box<zc_worldgen::continents::ClimateColumns>>,
     sun: Box<[lighting::SunColumn; CHUNK_AREA]>,
     surface: map::Surface,
     mesh: Option<Arc<Mesh>>,
     water: WaterMask,
     mesh_content: u64,
     mesh_revision: u64,
-    dirty: u16,
+    dirty: u32,
     revision: Revision,
     persisted: bool,
     save_revision: u64,
@@ -156,13 +162,14 @@ impl Resident {
     fn new(loaded: Loaded, residency: u64) -> Self {
         Self {
             chunk: loaded.chunk,
+            climate: loaded.climate,
             sun: loaded.sun,
             surface: loaded.surface,
             mesh: None,
             water: WaterMask::default(),
             mesh_content: 0,
             mesh_revision: 0,
-            dirty: u16::MAX,
+            dirty: u32::MAX,
             revision: Revision {
                 residency,
                 content: 0,
@@ -207,6 +214,7 @@ pub struct World {
     targets: Vec<ChunkPos>,
     wanted: HashSet<ChunkPos>,
     plan: Option<stream::Plan>,
+    generation_batch: Option<Arc<zc_worldgen::continents::GenerationBatch>>,
     diagnostic_region: Option<DiagnosticRegion>,
     pool: Pool,
     tasks: HashMap<ChunkPos, Ticket>,
@@ -229,10 +237,7 @@ pub struct World {
 }
 
 impl World {
-    pub fn new(mut config: WorldConfig) -> Result<Self> {
-        static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
-        config.workers = config.workers.clamp(1, 32);
-        config.render_distance = config.render_distance.max(0);
+    pub fn new(config: WorldConfig) -> Result<Self> {
         let store = config
             .save_dir
             .as_ref()
@@ -240,6 +245,31 @@ impl World {
                 SaveWorker::open(dir, Level::new(&config.name, config.seed, config.generator))
             })
             .transpose()?;
+        Self::with_store(config, store)
+    }
+
+    /// Keep a new Continents directory unpublished until the caller validates
+    /// the walking start. Existing worlds must load under the writer lock.
+    pub fn for_play(mut config: WorldConfig) -> Result<(Self, Option<PathBuf>)> {
+        if config.generator == GeneratorId::Continents
+            && let Some(dir) = &config.save_dir
+        {
+            let level = Level::new(&config.name, config.seed, config.generator);
+            let store = SaveWorker::open_if_present(dir, level)?;
+            let destination = if store.is_none() {
+                config.save_dir.take()
+            } else {
+                None
+            };
+            return Ok((Self::with_store(config, store)?, destination));
+        }
+        Ok((Self::new(config)?, None))
+    }
+
+    fn with_store(mut config: WorldConfig, store: Option<SaveWorker>) -> Result<Self> {
+        static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
+        config.workers = config.workers.clamp(1, 32);
+        config.render_distance = config.render_distance.max(0);
         // Only the level loaded under the writer lock knows whether this is
         // a pre-revision save. Pool, map and direct queries share its generator.
         let generator = Arc::new(Generator::with_revision(
@@ -269,6 +299,7 @@ impl World {
             targets: Vec::new(),
             wanted: HashSet::new(),
             plan: None,
+            generation_batch: None,
             diagnostic_region: DiagnosticRegion::from_env(),
             pool,
             tasks: HashMap::new(),
@@ -292,8 +323,49 @@ impl World {
     pub fn generator(&self) -> &Generator {
         &self.generator
     }
+    /// Worker-produced Continents weather. A miss must never plan terrain
+    /// on the simulation thread, even when a map evicts the island's basin.
+    pub fn resident_climate(&self, x: i32, z: i32) -> Option<(f32, f32)> {
+        let pos = BlockPos::new(x, 0, z);
+        let climate = self.chunks.get(&pos.chunk())?.climate.as_ref()?;
+        Some(climate[pos.local()?.index()])
+    }
+    pub fn bounds(&self) -> zc_voxel::WorldBounds {
+        self.generator.id().bounds()
+    }
     pub fn level(&self) -> Option<&Level> {
         self.store.as_ref().map(SaveWorker::level)
+    }
+    /// Publish only a fresh, unedited world after checking the walking start.
+    /// Keep the loaded spawn chunks and their workers for the first frame.
+    pub fn publish_start(&mut self, destination: NewSave<'_>, feet: [f32; 3]) -> Result<()> {
+        if self.store.is_some() || self.edits.bytes() != 0 || self.pool.outstanding() != 0 {
+            return Err(zc_world_store::Error::Busy.into());
+        }
+        let mut level = Level::new(&self.config.name, self.config.seed, self.config.generator);
+        level.record_position(feet, PlayerMode::WALKING_START);
+        if level.player_position.is_none() {
+            return Err(zc_world_store::Error::Metadata("invalid starting position").into());
+        }
+        let (dir, store) = match destination {
+            NewSave::Library(catalog) => catalog.create_writer(level)?,
+            NewSave::Directory(dir) => {
+                let writer = SaveWorker::create_new(&dir, level)?;
+                (dir, writer)
+            }
+        };
+        self.pool.reader.get_or_init(|| store.reader());
+        self.config.save_dir = Some(dir);
+        self.store = Some(store);
+        Ok(())
+    }
+    pub fn record_position(&mut self, position: [f32; 3], mode: PlayerMode) {
+        if let Some(store) = &mut self.store
+            && self.generator.id() == GeneratorId::Continents
+        {
+            store.record_position(position, mode);
+            self.entered = true;
+        }
     }
     pub fn render_distance(&self) -> i32 {
         self.config.render_distance
@@ -307,6 +379,9 @@ impl World {
     }
     pub fn set_paused(&mut self, paused: bool) {
         self.paused = paused;
+        if paused {
+            self.generation_batch = None;
+        }
     }
     pub fn is_paused(&self) -> bool {
         self.paused
@@ -323,7 +398,7 @@ impl World {
             ticket.cancelled.store(true, Ordering::Release);
         }
         for chunk in self.chunks.values_mut() {
-            chunk.dirty = u16::MAX;
+            chunk.dirty = u32::MAX;
         }
     }
 
@@ -350,15 +425,15 @@ impl World {
     pub fn resident_block(&self, pos: BlockPos) -> Option<BlockId> {
         let chunk = self.chunk(pos.chunk())?;
         Some(
-            pos.local()
+            pos.local_in(chunk.bounds())
                 .map_or(BlockId::AIR, |local| chunk.blocks[local.index()]),
         )
     }
 
     pub fn light(&self, x: i32, y: i32, z: i32) -> PackedLight {
         let pos = BlockPos::new(x, y, z);
-        let Some(local) = pos.local() else {
-            return if y >= 256 {
+        let Some(local) = pos.local_in(self.bounds()) else {
+            return if y >= self.bounds().max_y_exclusive() {
                 PackedLight::DAYLIGHT
             } else {
                 PackedLight::DARK
@@ -369,7 +444,7 @@ impl World {
     }
 
     /// None means that the caller should use the generator map. An empty
-    /// resident column is distinct, carrying air at height -1.
+    /// resident column is distinct, carrying air one below its minimum Y.
     pub fn surface(&self, x: i32, z: i32) -> Option<(BlockId, i16)> {
         let pos = BlockPos::new(x, 0, z);
         Some(self.chunks.get(&pos.chunk())?.surface[pos.local()?.index()])
@@ -387,7 +462,7 @@ impl World {
 
     pub fn set_block(&mut self, x: i32, y: i32, z: i32, block: BlockId) -> Result<bool> {
         let pos = BlockPos::new(x, y, z);
-        let Some(local) = pos.local() else {
+        let Some(local) = pos.local_in(self.bounds()) else {
             return Ok(false);
         };
         let key = pos.chunk();
@@ -428,7 +503,7 @@ impl World {
         let mut below = i;
         while below >= CHUNK_AREA && chunk.blocks[below - CHUNK_AREA].is_aquatic_plant() {
             below -= CHUNK_AREA;
-            mask |= section_mask((below / CHUNK_AREA) as u8);
+            mask |= section_mask((below / CHUNK_AREA) as u16);
         }
         self.invalidate(key, local, mask);
         if old.def().is_opaque() != block.def().is_opaque()
@@ -440,7 +515,8 @@ impl World {
         Ok(true)
     }
 
-    fn invalidate(&mut self, key: ChunkPos, local: LocalPos, mask: u16) {
+    fn invalidate(&mut self, key: ChunkPos, local: LocalPos, mask: u32) {
+        let mask = mask & ((1 << self.bounds().sections()) - 1);
         self.chunks.get_mut(&key).unwrap().dirty |= mask;
         for pos in edge_neighbors(key, local) {
             if let Some(neighbor) = self.chunks.get_mut(&pos) {
@@ -469,8 +545,8 @@ fn edge_neighbors(key: ChunkPos, local: LocalPos) -> impl Iterator<Item = ChunkP
     })
 }
 
-fn section_mask(y: u8) -> u16 {
-    let mut mask = 1u16 << (y / 16);
+fn section_mask(y: u16) -> u32 {
+    let mut mask = 1u32 << (y / 16);
     if y.is_multiple_of(16) {
         mask |= mask >> 1;
     }

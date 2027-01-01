@@ -7,6 +7,53 @@ pub const CHUNK_SIZE_Y: usize = 256;
 pub const CHUNK_AREA: usize = CHUNK_SIZE_X * CHUNK_SIZE_Z;
 pub const CHUNK_VOLUME: usize = CHUNK_AREA * CHUNK_SIZE_Y;
 pub const REGION_SIDE: i32 = 32;
+pub const SECTION_VOLUME: usize = CHUNK_AREA * 16;
+
+/// The two supported vertical profiles. All public world coordinates are
+/// signed. Dense buffers, section masks and lighting queues use local offsets.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WorldBounds {
+    #[default]
+    Legacy,
+    Tall,
+}
+
+impl WorldBounds {
+    pub const fn min_y(self) -> i32 {
+        match self {
+            Self::Legacy => 0,
+            Self::Tall => -64,
+        }
+    }
+    pub const fn max_y_exclusive(self) -> i32 {
+        match self {
+            Self::Legacy => 256,
+            Self::Tall => 320,
+        }
+    }
+    pub const fn empty_height(self) -> i16 {
+        (self.min_y() - 1) as i16
+    }
+    pub const fn height(self) -> usize {
+        (self.max_y_exclusive() - self.min_y()) as usize
+    }
+    pub const fn volume(self) -> usize {
+        self.height() * CHUNK_AREA
+    }
+    pub const fn sections(self) -> usize {
+        self.height() / 16
+    }
+    pub const fn contains(self, y: i32) -> bool {
+        y >= self.min_y() && y < self.max_y_exclusive()
+    }
+    pub fn offset(self, y: i32) -> Option<u16> {
+        self.contains(y).then(|| (y - self.min_y()) as u16)
+    }
+    pub fn section(self, y: i32) -> Option<(usize, usize)> {
+        let offset = usize::from(self.offset(y)?);
+        Some((offset / 16, offset % 16))
+    }
+}
 
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
@@ -36,9 +83,13 @@ impl BlockPos {
     }
 
     pub fn local(self) -> Option<LocalPos> {
+        self.local_in(WorldBounds::Legacy)
+    }
+
+    pub fn local_in(self, bounds: WorldBounds) -> Option<LocalPos> {
         Some(LocalPos {
             x: self.x.rem_euclid(CHUNK_SIZE_X as i32) as u8,
-            y: self.y.try_into().ok()?,
+            y: bounds.offset(self.y)?,
             z: self.z.rem_euclid(CHUNK_SIZE_Z as i32) as u8,
         })
     }
@@ -56,7 +107,7 @@ impl BlockPos {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct LocalPos {
     pub x: u8,
-    pub y: u8,
+    pub y: u16,
     pub z: u8,
 }
 

@@ -1,0 +1,16 @@
+{
+  "steps": [
+    { "time": 0.38, "input": { "commands": ["toggle_clock"] }, "capture": "start.png" },
+    {
+      "live": true,
+      "ticks": 60,
+      "input": { "controls": { "movement": [0, 1] } },
+      "capture": "walk.png"
+    },
+    { "input": { "commands": ["toggle_flight"] } },
+    { "feet": [-250.5, 126, -715.5], "angles": [-90, -35], "ticks": 0, "capture": "clearing.png" },
+    { "feet": [-218.5, 103, -848.5], "angles": [90, -82], "ticks": 0, "capture": "ferry.png" },
+    { "feet": [-602.5, 65, -507.5], "angles": [90, -8], "ticks": 0, "capture": "sea.png" },
+    { "feet": [-819.5, -17, -1477.5], "angles": [-90, 12], "ticks": 0, "capture": "gallery.png" }
+  ]
+}

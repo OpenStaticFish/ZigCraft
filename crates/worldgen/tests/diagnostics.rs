@@ -5,6 +5,74 @@ use zc_worldgen::{
 };
 
 #[test]
+fn continents_stride_is_an_exact_integer() {
+    let run = |step: &str| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_worldgen-climate-snapshot"))
+            .args([
+                "--generator",
+                "continents",
+                "--format",
+                "ppm",
+                "--width",
+                "2",
+                "--depth",
+                "1",
+                "--origin-x",
+                "2130706431",
+                "--step",
+                step,
+                "--output",
+                "-",
+            ])
+            .output()
+            .unwrap()
+    };
+    assert!(!run("1.00000001").status.success());
+    // The second pixel lands exactly on i32::MAX, then one past it.
+    assert!(run("16777216").status.success());
+    assert!(!run("16777217").status.success());
+}
+
+#[test]
+fn continents_game_map_preserves_adjacent_far_world_origins() {
+    let row = |x: &str| {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_worldgen-climate-snapshot"))
+            .args([
+                "--generator",
+                "continents",
+                "--format",
+                "ppm",
+                "--field",
+                "game-map",
+                "--width",
+                "64",
+                "--depth",
+                "1",
+                "--origin-x",
+                x,
+                "--origin-z",
+                "-16777216",
+                "--step",
+                "1",
+                "--output",
+                "-",
+            ])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        output
+            .stdout
+            .strip_prefix(b"P6\n64 1\n255\n")
+            .unwrap()
+            .to_vec()
+    };
+    let west = row("16777220");
+    let east = row("16777221");
+    assert_ne!(west, east);
+    assert_eq!(&west[3..], &east[..63 * 3]);
+}
+
+#[test]
 fn default_climate_json_is_byte_compatible() {
     let snapshot = ClimateGrid::default().capture_revision(V3).unwrap();
     assert_eq!(snapshot.samples.len(), 128 * 128);

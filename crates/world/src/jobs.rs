@@ -6,17 +6,18 @@ use super::{Error, Result, WaterMask, edits::Overrides, lighting};
 use crossbeam_channel::{Receiver, Sender, TryRecvError, bounded};
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::{
-    Arc,
+    Arc, OnceLock,
     atomic::{AtomicBool, Ordering},
 };
 use std::thread::{self, JoinHandle};
 use zc_meshing::{Mesh, Neighbors, Tiles};
 use zc_voxel::{BlockId, CHUNK_AREA, Chunk, ChunkPos};
 use zc_world_store::Reader;
-use zc_worldgen::Generator;
+use zc_worldgen::{Generator, continents::GenerationBatch};
 
 pub(super) struct Loaded {
     pub chunk: Arc<Chunk>,
+    pub climate: Option<Box<zc_worldgen::continents::ClimateColumns>>,
     pub surface: super::map::Surface,
     pub sun: Box<[lighting::SunColumn; CHUNK_AREA]>,
     pub persisted: bool,
@@ -29,6 +30,7 @@ impl Loaded {
         generator: &Generator,
         reader: Option<&Reader>,
         edits: Option<&Overrides>,
+        batch: Option<&GenerationBatch>,
         cancelled: impl Fn() -> bool,
     ) -> Result<Option<Self>> {
         let record = reader.map(|r| r.load(pos)).transpose()?.flatten();
@@ -37,9 +39,15 @@ impl Loaded {
         }
         let persisted = record.is_some();
         let migrate = record.as_ref().is_some_and(|r| !r.lighting_current);
-        let mut chunk = record
-            .map(|r| r.chunk)
-            .unwrap_or_else(|| generator.generate(pos));
+        let (mut chunk, climate) = match record {
+            Some(r) => (
+                r.chunk,
+                generator
+                    .continents()
+                    .map(|a| a.climate_columns(pos, batch)),
+            ),
+            None => generator.generate_with_climate(pos, batch),
+        };
         if cancelled() {
             return Ok(None);
         }
@@ -52,6 +60,7 @@ impl Loaded {
         let surface = Arc::new(std::array::from_fn(|i| map_cell(&chunk, i)));
         Ok(Some(Self {
             chunk: Arc::new(chunk),
+            climate,
             surface,
             sun,
             persisted,
@@ -63,7 +72,9 @@ impl Loaded {
 pub(super) fn map_cell(chunk: &Chunk, column: usize) -> (BlockId, i16) {
     chunk
         .map_surface(column % 16, column / 16)
-        .map_or((BlockId::AIR, -1), |(y, id)| (id, i16::from(y)))
+        .map_or((BlockId::AIR, chunk.bounds().empty_height()), |(y, id)| {
+            (id, y)
+        })
 }
 
 pub(super) const DIRECTIONS: [(i32, i32); 4] = [(0, -1), (0, 1), (1, 0), (-1, 0)];
@@ -74,7 +85,7 @@ pub(super) struct MeshInputs {
     pub previous: Option<Arc<Mesh>>,
     pub water: Option<WaterMask>,
     pub tiles: Arc<Tiles>,
-    pub dirty: u16,
+    pub dirty: u32,
 }
 
 impl MeshInputs {
@@ -101,7 +112,7 @@ impl MeshInputs {
 }
 
 pub(super) enum Work {
-    Generate(Option<Arc<Overrides>>),
+    Generate(Option<Arc<Overrides>>, Option<Arc<GenerationBatch>>),
     Mesh(MeshInputs),
 }
 
@@ -125,6 +136,9 @@ pub(super) struct Completed {
 }
 
 pub(super) struct Pool {
+    // Menu creation validates the spawn before publishing its save. Workers
+    // keep the same generator and gain a reader once that save exists.
+    pub reader: Arc<OnceLock<Reader>>,
     jobs: Option<Sender<Task>>,
     results: Receiver<Completed>,
     threads: Vec<JoinHandle<()>>,
@@ -139,6 +153,7 @@ impl Pool {
         let (jobs, work) = bounded::<Task>(capacity);
         let (complete, results) = bounded(capacity);
         let mut pool = Self {
+            reader: Arc::new(OnceLock::new()),
             jobs: Some(jobs),
             results,
             threads: Vec::new(),
@@ -146,11 +161,14 @@ impl Pool {
             outstanding: 0,
             capacity,
         };
+        if let Some(reader) = reader {
+            pool.reader.get_or_init(|| reader);
+        }
         for i in 0..count {
             let work = work.clone();
             let complete = complete.clone();
             let generator = generator.clone();
-            let reader = reader.clone();
+            let reader = pool.reader.clone();
             let stop = pool.stop.clone();
             let thread = thread::Builder::new()
                 .name(format!("world-{i}"))
@@ -169,11 +187,12 @@ impl Pool {
                                 return Ok(Output::Cancelled);
                             }
                             match task.work {
-                                Work::Generate(edits) => Loaded::load(
+                                Work::Generate(edits, batch) => Loaded::load(
                                     task.pos,
                                     &generator,
-                                    reader.as_ref(),
+                                    reader.get(),
                                     edits.as_deref(),
+                                    batch.as_deref(),
                                     cancelled,
                                 )
                                 .map(|loaded| loaded.map_or(Output::Cancelled, Output::Loaded)),

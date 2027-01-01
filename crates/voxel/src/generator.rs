@@ -24,15 +24,24 @@ pub enum GeneratorId {
     ShadowTest,
     #[serde(rename = "zigcraft:overworld-v2")]
     OverworldV2,
+    #[serde(rename = "zigcraft:continents")]
+    Continents,
 }
 
 impl GeneratorId {
+    pub const fn bounds(self) -> crate::WorldBounds {
+        match self {
+            Self::Continents => crate::WorldBounds::Tall,
+            _ => crate::WorldBounds::Legacy,
+        }
+    }
     /// Legacy menu indices are persisted. Only append new entries.
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::Overworld,
         Self::Flat,
         Self::ShadowTest,
         Self::OverworldV2,
+        Self::Continents,
     ];
 
     pub const fn index(self) -> usize {
@@ -48,6 +57,7 @@ impl GeneratorId {
             Self::Flat => "zigcraft:flat",
             Self::ShadowTest => "zigcraft:shadow-test",
             Self::OverworldV2 => "zigcraft:overworld-v2",
+            Self::Continents => "zigcraft:continents",
         }
     }
 
@@ -61,6 +71,7 @@ impl GeneratorId {
             Self::Flat => "Flat World",
             Self::ShadowTest => "Shadow Test Scene",
             Self::OverworldV2 => "Overworld V2",
+            Self::Continents => "Continents",
         }
     }
 
@@ -68,7 +79,7 @@ impl GeneratorId {
         match self {
             Self::Overworld => OverworldRevision::V5 as u32,
             Self::OverworldV2 => 3,
-            Self::Flat | Self::ShadowTest => 1,
+            Self::Flat | Self::ShadowTest | Self::Continents => 1,
         }
     }
 
@@ -78,6 +89,7 @@ impl GeneratorId {
             Self::Flat => &["flat"],
             Self::ShadowTest => &["test", "shadow-test", "lighting-test"],
             Self::OverworldV2 => &["overworld-v2", "v2", "v7"],
+            Self::Continents => &["continents"],
         }
     }
 
@@ -113,7 +125,9 @@ mod tests {
                 assert_eq!(GeneratorId::parse(&alias.to_uppercase()), Some(id));
             }
         }
-        assert_eq!(GeneratorId::from_index(4), None);
+        assert_eq!(GeneratorId::from_index(4), Some(GeneratorId::Continents));
+        assert_eq!(GeneratorId::from_index(5), None);
+        assert_eq!(GeneratorId::parse("normal"), Some(GeneratorId::Overworld));
         assert_eq!(GeneratorId::parse("zigcraft:overworld-v3"), None);
     }
 }

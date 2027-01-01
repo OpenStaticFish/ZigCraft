@@ -23,12 +23,26 @@ use zc_voxel::{BlockId, BlockPos, ChunkPos, RayHit};
 pub const TICK: f64 = 1. / 60.;
 const MAX_STEPS: u32 = 8;
 
+pub enum FallRecovery {
+    Ground(Vec3),
+    Hover(Vec3),
+}
+
 /// A replay, a miniature test level and a streaming world use the same rules.
 /// Absence is distinct from air at the streaming boundary.
 pub trait Terrain {
+    fn world_bounds(&self) -> zc_voxel::WorldBounds {
+        zc_voxel::WorldBounds::Legacy
+    }
     /// A single read distinguishes unavailable terrain from known air.
     fn block(&self, pos: BlockPos) -> Option<BlockId>;
     fn edit(&mut self, pos: BlockPos, block: BlockId) -> anyhow::Result<bool>;
+
+    /// Query only resident terrain. Worlds without a fall limit keep their
+    /// existing behavior.
+    fn fall_recovery(&self, _x: i32, _z: i32) -> Option<FallRecovery> {
+        None
+    }
 
     /// Column climate is independent of vertical position and resident
     /// chunks. A level without a climate model can use the session's input.
@@ -200,10 +214,12 @@ impl Session {
             return;
         }
         let BlockPos { x, z, .. } = BlockPos::from_point(self.player.position);
-        if self.climate_column != Some((x, z)) {
-            if let Some(climate) = terrain.climate(x, z) {
-                self.environment.climate = climate;
-            }
+        // A streaming miss keeps the last known climate. Retry the same
+        // position on the next tick, including after a stationary teleport.
+        if self.climate_column != Some((x, z))
+            && let Some(climate) = terrain.climate(x, z)
+        {
+            self.environment.climate = climate;
             self.climate_column = Some((x, z));
         }
     }
@@ -262,6 +278,7 @@ impl Session {
             self.accumulator = (self.accumulator - TICK).max(0.);
             if player_active {
                 self.tick_player(terrain)?;
+                self.recover_fall(terrain);
             }
             self.actors.step(terrain);
             self.refresh_climate(terrain);
@@ -270,6 +287,21 @@ impl Session {
             steps += 1;
         }
         Ok(steps)
+    }
+
+    /// Apply the same recovery on reopen and at each fixed tick, before the
+    /// next movement or climate sample can use the out-of-world position.
+    pub fn recover_fall(&mut self, terrain: &impl Terrain) {
+        if self.player.flying || self.player.position.y >= terrain.world_bounds().min_y() as f32 {
+            return;
+        }
+        let BlockPos { x, z, .. } = BlockPos::from_point(self.player.position);
+        match terrain.fall_recovery(x, z) {
+            Some(FallRecovery::Ground(feet)) => self.player.teleport(feet),
+            Some(FallRecovery::Hover(feet)) => self.player.rescue_in_flight(feet),
+            None => return,
+        }
+        self.target = None;
     }
 
     fn tick_player(&mut self, terrain: &mut impl Terrain) -> anyhow::Result<()> {
@@ -284,7 +316,9 @@ impl Session {
                 }
                 Command::ToggleCreative => self.toggle_creative(),
                 Command::ToggleFlight => self.player.set_flying(!self.player.flying),
-                Command::ToggleNoclip if self.player.flying => self.player.noclip ^= true,
+                Command::ToggleNoclip if self.player.flying && self.player.creative => {
+                    self.player.noclip ^= true
+                }
                 Command::ToggleClock => self.toggle_clock(),
                 _ => {}
             }

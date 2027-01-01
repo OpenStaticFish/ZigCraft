@@ -12,6 +12,7 @@ use zc_assets::Assets;
 use zc_platform::{ButtonId, InputEvent, InputFrame, PadButton};
 pub use zc_rmlui::{Action, Modal, Page, Row, WorldRow};
 use zc_voxel::GeneratorId;
+use zc_world::WorldConfig;
 use zc_world_store::{Catalog, Entry};
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
@@ -41,10 +42,49 @@ pub enum Transition {
     None,
     Forward,
     Back,
-    Open(Entry),
+    Open(OpenRequest),
     Title,
     Apply,
     Exit,
+}
+
+#[derive(Debug)]
+pub struct OpenRequest {
+    pub config: WorldConfig,
+    create_in: Option<Catalog>,
+}
+
+impl From<WorldConfig> for OpenRequest {
+    fn from(config: WorldConfig) -> Self {
+        Self {
+            config,
+            create_in: None,
+        }
+    }
+}
+
+impl OpenRequest {
+    fn existing(entry: Entry) -> Self {
+        WorldConfig {
+            seed: entry.level.seed,
+            generator: entry.level.generator,
+            name: entry.level.name,
+            save_dir: Some(entry.dir),
+            ..Default::default()
+        }
+        .into()
+    }
+
+    pub fn open(self, settings: &Settings, tiles: zc_meshing::Tiles) -> Result<crate::Play> {
+        let mut play = crate::Play::open(self.config, settings, tiles, None)?;
+        if let Some(catalog) = self.create_in {
+            play.world.publish_start(
+                zc_world::NewSave::Library(&catalog),
+                play.game.player.position.to_array(),
+            )?;
+        }
+        Ok(play)
+    }
 }
 
 pub struct Menu {
@@ -120,6 +160,7 @@ fn terrain(id: GeneratorId) -> Row {
         GeneratorId::Flat => "An open building surface with a level horizon",
         GeneratorId::ShadowTest => "A small scene for exploring light and shadow",
         GeneratorId::OverworldV2 => "Varied climate zones and expansive terrain",
+        GeneratorId::Continents => "Large islands, mountain lakes and deep oceans",
     };
     Row {
         title: id.name().into(),
@@ -444,7 +485,11 @@ impl Menu {
                 self.screen = S::Create;
             }
             (S::Library, A::Select(i)) if i < self.worlds.len() => self.selected = Some(i),
-            (S::Library, A::PlayWorld) => return Ok(Transition::Open(self.selection()?.clone())),
+            (S::Library, A::PlayWorld) => {
+                return Ok(Transition::Open(OpenRequest::existing(
+                    self.selection()?.clone(),
+                )));
+            }
             (S::Library, A::Rename) => {
                 self.modal = Some(Modal::Rename(self.selection()?.level.name.clone()))
             }
@@ -477,14 +522,26 @@ impl Menu {
                 if self.form.step < 2 && action == A::Continue {
                     self.form.step += 1;
                 } else {
-                    let entry = self.catalog.create(
-                        name,
-                        zc_worldgen::parse_seed(self.form.seed.trim()),
-                        self.form.generator,
-                    )?;
+                    let seed = zc_worldgen::parse_seed(self.form.seed.trim());
+                    let generator = self.form.generator;
+                    let request = if generator == GeneratorId::Continents {
+                        // Validate the generated blocks in memory before creating
+                        // a library entry. No cleanup can affect an existing save.
+                        OpenRequest {
+                            config: WorldConfig {
+                                name: name.to_owned(),
+                                seed,
+                                generator,
+                                ..Default::default()
+                            },
+                            create_in: Some(self.catalog.clone()),
+                        }
+                    } else {
+                        OpenRequest::existing(self.catalog.create(name, seed, generator)?)
+                    };
                     // A new world supersedes any older library selection.
                     self.selected = None;
-                    return Ok(Transition::Open(entry));
+                    return Ok(Transition::Open(request));
                 }
             }
             _ => {}
@@ -539,12 +596,13 @@ mod tests {
         let Transition::Open(entry) = m.act(Continue, &s)? else {
             panic!()
         };
-        assert_eq!(entry.level.seed, zc_worldgen::parse_seed("abc"));
-        assert_eq!(entry.level.generator, GeneratorId::OverworldV2);
-        assert_eq!(entry.level.name, "南島");
+        assert_eq!(entry.config.seed, zc_worldgen::parse_seed("abc"));
+        assert_eq!(entry.config.generator, GeneratorId::OverworldV2);
+        assert_eq!(entry.config.name, "南島");
+        let created = entry.config.save_dir.unwrap();
         let keep = m.catalog.create("Keep", 0, GeneratorId::Flat)?;
         m.library()?;
-        let index = m.worlds.iter().position(|w| w.dir == entry.dir).unwrap();
+        let index = m.worlds.iter().position(|w| w.dir == created).unwrap();
         for action in [
             Select(index),
             Rename,
@@ -556,13 +614,72 @@ mod tests {
         ] {
             m.act(action, &s)?;
         }
-        assert!(keep.dir.is_dir() && !entry.dir.exists());
+        assert!(keep.dir.is_dir() && !created.exists());
         m.act(ClearWorlds, &s)?;
         m.act(Cancel, &s)?;
         assert!(keep.dir.is_dir());
         m.act(ClearWorlds, &s)?;
         m.act(Confirm, &s)?;
         assert!(damaged.is_dir() && !keep.dir.is_dir());
+        Ok(())
+    }
+
+    #[test]
+    fn continents_publishes_only_after_spawn_load_and_keeps_failed_reopens() -> Result<()> {
+        use Action::*;
+        let dir = tempfile::tempdir()?;
+        let mut m = menu(dir.path());
+        let settings = crate::Settings::default();
+        let tiles = [[0; 3]; 256];
+        for action in [
+            Play,
+            NewWorld,
+            Seed("42".into()),
+            Continue,
+            Select(4),
+            Continue,
+        ] {
+            m.act(action, &settings)?;
+        }
+        let Transition::Open(mut request) = m.act(Continue, &settings)? else {
+            panic!()
+        };
+        // Fail while loading the blocks needed for spawn validation.
+        request.config.memory_budget_bytes = 1;
+        assert!(request.open(&settings, tiles).is_err());
+        assert!(m.catalog.scan()?.is_empty());
+        assert!(
+            !m.catalog.root().exists() || std::fs::read_dir(m.catalog.root())?.next().is_none()
+        );
+
+        let Transition::Open(request) = m.act(Continue, &settings)? else {
+            panic!()
+        };
+        let mut play = request.open(&settings, tiles)?;
+        let entries = m.catalog.scan()?;
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].level.player_position, Some([705.5, 87., -7.5]));
+        assert_eq!(entries[0].level.player_flying, Some(false));
+        play.world
+            .set_block(705, 88, -8, zc_voxel::BlockId::GLASS)?;
+        play.world.flush()?;
+        play.world
+            .load_square(zc_voxel::ChunkPos::new(-100, 100), 0)?;
+        play.world.load_square(play.game.center(), 0)?;
+        assert_eq!(play.world.block(705, 88, -8), zc_voxel::BlockId::GLASS);
+        play.prepare_close()?;
+        drop(play);
+
+        m.library()?;
+        let Transition::Open(mut request) = m.act(PlayWorld, &settings)? else {
+            panic!()
+        };
+        let path = entries[0].dir.join("level.dat");
+        let before = std::fs::read(&path)?;
+        request.config.memory_budget_bytes = 1;
+        assert!(request.open(&settings, tiles).is_err());
+        assert_eq!(std::fs::read(path)?, before);
+        assert_eq!(m.catalog.scan()?.len(), 1);
         Ok(())
     }
 
@@ -634,8 +751,8 @@ mod tests {
         let Transition::Open(entry) = m.act(QuickCreate, &s)? else {
             panic!()
         };
-        assert_eq!(entry.level.generator, GeneratorId::default());
-        assert_eq!(entry.level.seed.to_string(), m.form.seed);
+        assert_eq!(entry.config.generator, GeneratorId::default());
+        assert_eq!(entry.config.seed.to_string(), m.form.seed);
         m.library()?;
         m.act(Rename, &s)?;
         m.act(RenameText("   ".into()), &s)?;
@@ -646,7 +763,7 @@ mod tests {
         m.act(RenameText(long.clone()), &s)?;
         assert!(matches!(m.act(Confirm, &s)?, Transition::Forward));
         assert_eq!(m.selection()?.level.name, long);
-        assert_eq!(m.selection()?.dir, entry.dir);
+        assert_eq!(m.selection()?.dir, entry.config.save_dir.unwrap());
         Ok(())
     }
 

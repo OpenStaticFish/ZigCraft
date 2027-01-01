@@ -12,7 +12,7 @@ pub(crate) fn section(mesh: &mut Mesh, samples: &Samples<'_>, tiles: &Tiles, y0:
     for y in y0..y0 + 16 {
         for z in 0..16 {
             for x in 0..16 {
-                let block = samples.center.block(x as usize, y as usize, z as usize);
+                let block = samples.block([x, y, z]);
                 let def = block.def();
                 let shape = def.render_shape;
                 if shape == RenderShape::Cube {

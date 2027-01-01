@@ -22,6 +22,66 @@ fn session() -> Session {
 }
 
 #[test]
+fn rescue_flight_ends_on_double_jump_without_unlocking_creative_controls() -> anyhow::Result<()> {
+    let mut game = session();
+    game.player.set_creative(false);
+    game.player.rescue_in_flight(Vec3::new(0.5, 70., 0.5));
+    let mut ground = Ground::default();
+    for (command, flying) in [
+        (Command::ToggleNoclip, true),
+        (Command::Jump, true),
+        (Command::Jump, false),
+        (Command::ToggleFlight, false),
+    ] {
+        game.advance(
+            &mut ground,
+            TICK,
+            Input {
+                commands: vec![command],
+                ..Default::default()
+            },
+        )?;
+        assert_eq!(game.player.flying, flying);
+        assert!(!game.player.creative && !game.player.noclip);
+    }
+    Ok(())
+}
+
+#[test]
+fn tall_ground_support_selection_water_and_placement() {
+    struct Floor(i32);
+    impl Terrain for Floor {
+        fn world_bounds(&self) -> zc_voxel::WorldBounds {
+            zc_voxel::WorldBounds::Tall
+        }
+        fn block(&self, p: BlockPos) -> Option<BlockId> {
+            Some(if p.y == self.0 {
+                BlockId::STONE
+            } else if p.x == 2 && p.y == self.0 + 1 {
+                BlockId::WATER
+            } else {
+                BlockId::AIR
+            })
+        }
+        fn edit(&mut self, _: BlockPos, _: BlockId) -> anyhow::Result<bool> {
+            unreachable!()
+        }
+    }
+    for y in [-64, -49, -17, -1, 191, 255, 256, 318, 319] {
+        let floor = Floor(y);
+        let mut p = Player::new(Vec3::new(-0.5, y as f32 + 1., 16.5));
+        p.pitch = -std::f32::consts::FRAC_PI_2;
+        assert_eq!(p.target(&floor).unwrap().pos.y, y);
+        assert!(zc_voxel::is_on_ground(p.bounds(), |pos| floor
+            .block(pos)
+            .unwrap()));
+        assert_eq!(p.can_place(&floor, BlockPos::new(1, y + 1, 16)), y < 319);
+        p.teleport(Vec3::new(2.5, y as f32 + 1., 16.5));
+        assert_eq!(p.ankles_in_water(|pos| floor.block(pos)), Some(y < 319));
+    }
+}
+
+#[test]
 fn climate_follows_simulation_columns_even_when_a_frame_catches_up() -> anyhow::Result<()> {
     #[derive(Default)]
     struct Field(std::cell::RefCell<Vec<(i32, i32)>>);

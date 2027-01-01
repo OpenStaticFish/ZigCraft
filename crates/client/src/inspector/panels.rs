@@ -388,7 +388,7 @@ fn target(ui: &Ui, frame: &Inspection<'_>, details: bool) {
         frame.tiles,
         &frame.settings.texture_pack,
     ));
-    if let Some(local) = pos.local()
+    if let Some(local) = pos.local_in(play.world.bounds())
         && let Some(chunk) = play.world.chunk(pos.chunk())
     {
         ui.text(format!(
