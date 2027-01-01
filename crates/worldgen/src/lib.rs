@@ -8,6 +8,7 @@ pub use overworld::region::{Focus, Mood, Region, Role};
 pub use overworld::report;
 use std::sync::Arc;
 pub mod climate;
+pub mod continents;
 pub mod map;
 mod v2;
 use zc_voxel::{Biome, BlockId, CHUNK_AREA, Chunk, ChunkPos};

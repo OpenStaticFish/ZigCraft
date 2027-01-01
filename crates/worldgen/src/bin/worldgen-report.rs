@@ -7,6 +7,11 @@ use zc_worldgen::{Generator, GeneratorId, OverworldRevision};
 /// Survey terrain and compare the five region roles.
 #[derive(Parser)]
 struct Args {
+    #[arg(long, default_value="overworld",value_parser=["overworld","continents"])]
+    generator: String,
+    /// Report ranked Continents starts separately from the two fixed survey windows.
+    #[arg(long)]
+    starts: bool,
     /// Survey revision 3, as used by saves without revision metadata.
     #[arg(long)]
     legacy: bool,
@@ -16,7 +21,7 @@ struct Args {
     /// Split submerged terrain into ocean and inland water, excluding dry banks.
     #[arg(long)]
     water_coverage: bool,
-    /// Defaults to all five representative seeds. Repeat to survey more seeds.
+    /// Defaults to five Overworld seeds or 32 Continents seeds. Repeat to survey more seeds.
     #[arg(long)]
     seed: Vec<u64>,
     #[arg(long,default_value_t = -256,allow_negative_numbers = true)]
@@ -31,6 +36,28 @@ struct Args {
 
 fn main() -> io::Result<()> {
     let args = Args::parse();
+    if args.generator == "continents" {
+        if args.legacy
+            || args.time_chunks
+            || args.water_coverage
+            || args.width != 512
+            || args.depth != 512
+            || args.origin_x != -256
+            || args.origin_z != -256
+        {
+            return Err(io::Error::other(
+                "Continents surveys use fixed windows; only --starts and --seed apply",
+            ));
+        }
+        return zc_worldgen::continents::survey::report(
+            &args.seed,
+            args.starts,
+            &mut io::stdout().lock(),
+        );
+    }
+    if args.starts {
+        return Err(io::Error::other("--starts requires --generator continents"));
+    }
     let area = Area {
         origin_x: args.origin_x,
         origin_z: args.origin_z,
