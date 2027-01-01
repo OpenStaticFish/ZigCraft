@@ -411,11 +411,16 @@ impl Atlas {
     }
 
     pub fn start(&self) -> Option<Start> {
-        *self.start.get_or_init(|| {
+        self.start_candidates().next()
+    }
+
+    /// Keep the primary fixed for map markers and decoration reservations.
+    /// Only the player may move to the alternate after inspecting the blocks.
+    pub fn start_candidates(&self) -> impl Iterator<Item = Start> + use<> {
+        let starts = *self.starts.get_or_init(|| {
             let target = if self.seed % 5 == 1 { 768 } else { 384 };
             let mut seen = Vec::new();
-            let mut best = None;
-            let mut fallback = None;
+            let mut ranked: [Option<(f64, Start)>; 2] = [None; 2];
             for ring in 0_i32..=16 {
                 for j in -ring..=ring {
                     for i in -ring..=ring {
@@ -434,34 +439,40 @@ impl Atlas {
                             if b.flow(x.into(), z.into(), r.height, BANK).is_some() {
                                 continue;
                             }
-                            if fallback.is_none() && self.walkable(s) {
-                                fallback = Some(s);
-                            }
                             let slope = [(-12, 0), (12, 0), (0, -12), (0, 12)]
                                 .into_iter()
                                 .map(|(dx, dz)| {
                                     (self.relief(x + dx, z + dz).height - r.height).abs()
                                 })
                                 .fold(0., f64::max);
-                            if slope > 2. || r.height < 68. {
-                                continue;
-                            }
-                            let score = slope * 75.
-                                + s.coast_distance.abs_diff(target) as f64 * 0.16
-                                + ((x as f64).hypot(z as f64)) * 0.008
-                                + (r.rainfall - 0.56).abs() * 56.;
-                            if best.is_none_or(|(old, _)| score < old) && self.walkable(s) {
-                                best = Some((score, s));
+                            // Marginal terraces fill unused slots in traversal
+                            // order but never outrank a preferred start.
+                            let score = if slope > 2. || r.height < 68. {
+                                f64::INFINITY
+                            } else {
+                                slope * 75.
+                                    + s.coast_distance.abs_diff(target) as f64 * 0.16
+                                    + ((x as f64).hypot(z as f64)) * 0.008
+                                    + (r.rainfall - 0.56).abs() * 56.
+                            };
+                            if let Some(slot) = ranked
+                                .iter()
+                                .position(|v| v.is_none_or(|(old, _)| score < old))
+                                && self.walkable(s)
+                            {
+                                ranked[slot..].rotate_right(1);
+                                ranked[slot] = Some((score, s));
                             }
                         }
                     }
                 }
-                if best.is_some() {
+                if ranked[0].is_some_and(|(score, _)| score.is_finite()) {
                     break;
                 }
             }
-            best.map(|(_, s)| s).or(fallback)
-        })
+            ranked.map(|v| v.map(|(_, s)| s))
+        });
+        starts.into_iter().flatten()
     }
 
     fn walkable(&self, s: Start) -> bool {
@@ -558,6 +569,10 @@ mod tests {
             let atlas = Atlas::new(seed);
             let s = atlas.start().unwrap();
             eprintln!("{seed}: {s:?}, {} bytes", atlas.cache_bytes());
+            let alternate = atlas.start_candidates().nth(1).unwrap();
+            assert_ne!((s.x, s.z), (alternate.x, alternate.z));
+            assert!(atlas.walkable(alternate));
+            assert_eq!(Atlas::new(seed).start_candidates().nth(1), Some(alternate));
             assert!(s.area >= 2_000_000);
             assert!(atlas.flow(s.x, s.z).is_none());
             let b = atlas.basin(atlas.relief(s.x, s.z).owner);

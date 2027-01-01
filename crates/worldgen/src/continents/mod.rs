@@ -65,7 +65,7 @@ pub struct Atlas {
     seed: u64,
     regions: Mutex<Vec<(Key, Arc<Region>)>>,
     basins: Mutex<Vec<(Key, Arc<Basin>)>>,
-    start: OnceLock<Option<Start>>,
+    starts: OnceLock<[Option<Start>; 2]>,
 }
 
 impl Atlas {
@@ -74,7 +74,7 @@ impl Atlas {
             seed: mix(seed ^ mix(REVISION)),
             regions: Mutex::default(),
             basins: Mutex::default(),
-            start: OnceLock::new(),
+            starts: OnceLock::new(),
         }
     }
 

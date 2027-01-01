@@ -39,10 +39,10 @@ resumes walking or flying at the recorded position. Saves with a position
 and no flight flag retain the previous flying default. Camera orientation
 is not saved. Earlier generators keep their existing persistence rules.
 
-For a new start, the game checks the chosen island against generated
-blocks. It searches up to 12 blocks from the candidate for solid ground,
-dry feet and headroom. Creation reports an error if the atlas finds no
-walkable island or the local search fails. Both menus and direct launches
+For a new start, the game checks the atlas candidates against generated
+blocks. It searches up to 12 blocks for solid ground, dry feet and
+headroom, then tries one alternate if available. Creation reports an
+error if neither patch is safe. Both menus and direct launches
 with `--save-dir` wait for a valid start and a running save writer before
 publishing a new save. Walking through a hole below Y=−64 returns you to
 checked ground nearby. If there is no dry landing, you hover above the local surface.

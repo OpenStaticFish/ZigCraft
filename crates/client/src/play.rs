@@ -3,7 +3,7 @@ use crate::Settings;
 use anyhow::{Context, Result};
 use glam::Vec3;
 use zc_environment::weather::Climate;
-use zc_game::{Input, Session, Terrain, scenes};
+use zc_game::{FallRecovery, Input, Session, Terrain, scenes};
 use zc_meshing::Tiles;
 use zc_voxel::{BlockId, BlockPos, ChunkPos};
 use zc_world::{World, WorldConfig};
@@ -24,6 +24,23 @@ impl Terrain for ResidentTerrain<'_> {
     }
     fn edit(&mut self, pos: BlockPos, block: BlockId) -> Result<bool> {
         Ok(self.0.set_block(pos.x, pos.y, pos.z, block)?)
+    }
+    fn fall_recovery(&self, x: i32, z: i32) -> Option<FallRecovery> {
+        self.0.generator().continents()?;
+        if let Ok(safe) = find_spawn(self.0, x, z) {
+            return Some(FallRecovery::Ground(safe));
+        }
+        // Home can be distant or blocked. Hover above the local surface,
+        // including edits and water, without waiting for a chunk or a save.
+        let top = self.0.surface(x, z).map_or_else(
+            || self.0.bounds().max_y_exclusive(),
+            |(_, y)| i32::from(y).max(64),
+        );
+        Some(FallRecovery::Hover(Vec3::new(
+            x as f32 + 0.5,
+            (top + 3) as f32,
+            z as f32 + 0.5,
+        )))
     }
     fn climate(&self, x: i32, z: i32) -> Option<Climate> {
         let generator = self.0.generator();
@@ -91,10 +108,10 @@ impl Play {
                 world.record_position(feet, game.player.flying, game.player.creative);
             }
         }
-        let mut play = Self { world, game };
-        play.recover_fall();
-        play.refresh_climate();
-        Ok(play)
+        let terrain = ResidentTerrain(&mut world);
+        game.recover_fall(&terrain);
+        game.refresh_climate(&terrain);
+        Ok(Self { world, game })
     }
 
     /// Menus and scripted cameras can move or change profiles without
@@ -107,35 +124,8 @@ impl Play {
         let ticks = self
             .game
             .advance(&mut ResidentTerrain(&mut self.world), seconds, input)?;
-        self.recover_fall();
         self.world.tick(self.game.center())?;
         Ok(ticks)
-    }
-
-    /// Only inspect resident blocks. Home may have been flooded or built
-    /// over, and a fall must never wait for a distant chunk or a save flush.
-    fn recover_fall(&mut self) {
-        let player = &mut self.game.player;
-        if player.flying
-            || player.position.y >= self.world.bounds().min_y() as f32
-            || self.world.generator().continents().is_none()
-        {
-            return;
-        }
-        let BlockPos { x, z, .. } = BlockPos::from_point(player.position);
-        if let Ok(safe) = find_spawn(&self.world, x, z) {
-            player.teleport(safe);
-        } else {
-            // The live surface includes edits and water. Above the highest
-            // cell there is room to hover even if no solid floor remains.
-            let top = self.world.surface(x, z).map_or_else(
-                || self.world.bounds().max_y_exclusive(),
-                |(_, y)| i32::from(y).max(64),
-            );
-            player.rescue_in_flight(Vec3::new(x as f32 + 0.5, (top + 3) as f32, z as f32 + 0.5));
-        }
-        self.game.target = None;
-        self.refresh_climate();
     }
 
     pub fn advance_without_player(&mut self, seconds: f64) -> Result<()> {
@@ -168,15 +158,34 @@ fn load_start(world: &mut World) -> Result<Vec3> {
         .level()
         .filter(|l| l.spawn_ready)
         .map(|level| (level.spawn_x, level.spawn_z));
-    let (x, z) = if world.generator().continents().is_some() {
-        recorded
-            .or_else(|| world.generator().spawn())
-            .context("Continents could not find a walkable starting island for this seed")?
-    } else {
-        recorded.unwrap_or((8, 8))
-    };
+    if recorded.is_none()
+        && let Some(atlas) = world.generator().continents()
+    {
+        let candidates = atlas.start_candidates().map(|s| (s.x, s.z));
+        return load_candidates(world, candidates);
+    }
+    let (x, z) = recorded.unwrap_or((8, 8));
     world.load_square(ChunkPos::from_world(x, z), 1)?;
     find_spawn(world, x, z)
+}
+
+fn load_candidates(
+    world: &mut World,
+    candidates: impl Iterator<Item = (i32, i32)>,
+) -> Result<Vec3> {
+    let mut rejected = None;
+    for (x, z) in candidates {
+        // Only a rejected patch warrants another attempt. Storage and
+        // capacity failures must reach the caller immediately.
+        world.load_square(ChunkPos::from_world(x, z), 1)?;
+        match find_spawn(world, x, z) {
+            Ok(feet) => return Ok(feet),
+            Err(error) => rejected = Some(error),
+        }
+    }
+    Err(rejected.unwrap_or_else(|| {
+        anyhow::anyhow!("Continents could not find a walkable starting island for this seed")
+    }))
 }
 
 // A walkable terrace can still have a one-block step directly in front
@@ -367,6 +376,41 @@ mod tests {
     }
 
     #[test]
+    fn continents_tries_an_alternate_before_publishing() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let dir = root.path().join("alternate");
+        let (mut world, destination) = World::for_play(WorldConfig {
+            seed: 42,
+            generator: zc_voxel::GeneratorId::Continents,
+            save_dir: Some(dir.clone()),
+            workers: 1,
+            ..Default::default()
+        })?;
+        let alternate = world
+            .generator()
+            .continents()
+            .unwrap()
+            .start_candidates()
+            .nth(1)
+            .unwrap();
+        // Substitute the submerged reef for the primary. Use real terrain
+        // for both loads, without edits that would prevent publication.
+        let candidates = [(769, -936), (alternate.x, alternate.z)];
+        let feet = load_candidates(&mut world, candidates.into_iter())?;
+        let landing = BlockPos::from_point(feet);
+        assert!(landing.x.abs_diff(alternate.x) <= 12 && landing.z.abs_diff(alternate.z) <= 12);
+        assert!(!dir.exists());
+        world.publish_start(
+            zc_world::NewSave::Directory(destination.unwrap()),
+            feet.to_array(),
+        )?;
+        let level = zc_world_store::Level::read(&dir)?;
+        assert_eq!((level.spawn_x, level.spawn_z), (landing.x, landing.z));
+        assert_eq!(level.player_position, Some(feet.to_array()));
+        Ok(())
+    }
+
+    #[test]
     fn continents_direct_launch_only_publishes_a_validated_start() -> Result<()> {
         let root = tempfile::tempdir()?;
         let dir = root.path().join("direct");
@@ -454,6 +498,43 @@ mod tests {
                     .unwrap()
             );
         }
+    }
+
+    #[test]
+    fn continents_fall_recovery_is_independent_of_frame_grouping() -> Result<()> {
+        let fall = |batch: u32| -> Result<_> {
+            let mut play = Play::open(
+                WorldConfig {
+                    seed: 42,
+                    generator: zc_voxel::GeneratorId::Continents,
+                    workers: 1,
+                    render_distance: 2,
+                    ..Default::default()
+                },
+                &Settings::default(),
+                [[0; 3]; 256],
+                None,
+            )?;
+            for y in -64..=-61 {
+                play.world.set_block(705, y, -8, BlockId::AIR)?;
+            }
+            let player = &mut play.game.player;
+            player.teleport(Vec3::new(705.5, -63.99, -7.5));
+            player.velocity.y = -5.;
+            let mut input = Input::default();
+            input.controls.movement.y = 1.;
+            for _ in 0..8 / batch {
+                assert_eq!(
+                    play.advance(zc_game::TICK * f64::from(batch), input.clone())?,
+                    batch
+                );
+            }
+            let player = play.game.player;
+            assert!(player.position.y > 0.);
+            Ok((player.position, player.velocity, player.flying))
+        };
+        assert_eq!(fall(1)?, fall(8)?);
+        Ok(())
     }
 
     #[test]
