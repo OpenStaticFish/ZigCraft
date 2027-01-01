@@ -1,10 +1,33 @@
 {
   "steps": [
-    {"feet":[-0.5,-16,-0.5],"angles":[0,-8],"input":{"commands":["toggle_clock","toggle_flight"]},
-     "edits":[[[-1,-16,-1],"air"],[[-1,-15,-1],"air"],[[-1,-14,-1],"air"],[[0,-16,-1],"air"],[[0,-15,-1],"air"],[[0,-14,-1],"air"],[[1,-15,-1],"glowstone"]],
-     "expect":[[[1,-15,-1],"glowstone"]],"capture":"tall-deep.png"},
-    {"feet":[-0.5,321,-0.5],"angles":[0,-45],"ticks":0,"capture":"tall-empty.png"},
-    {"edits":[[[2,319,-1],"stone"],[[2,318,-1],"glowstone"],[[-1,191,-1],"glass"],[[-16,192,-16],"glass"],[[-1,319,-1],"glass"]],
-     "ticks":0,"expect":[[[2,319,-1],"stone"]],"capture":"tall-top.png"}
+    {
+      "feet": [-0.5, -16, -0.5],
+      "angles": [0, -8],
+      "input": { "commands": ["toggle_clock", "toggle_flight"] },
+      "edits": [
+        [[-1, -16, -1], "air"],
+        [[-1, -15, -1], "air"],
+        [[-1, -14, -1], "air"],
+        [[0, -16, -1], "air"],
+        [[0, -15, -1], "air"],
+        [[0, -14, -1], "air"],
+        [[1, -15, -1], "glowstone"]
+      ],
+      "expect": [[[1, -15, -1], "glowstone"]],
+      "capture": "tall-deep.png"
+    },
+    { "feet": [-0.5, 321, -0.5], "angles": [0, -45], "ticks": 0, "capture": "tall-empty.png" },
+    {
+      "edits": [
+        [[2, 319, -1], "stone"],
+        [[2, 318, -1], "glowstone"],
+        [[-1, 191, -1], "glass"],
+        [[-16, 192, -16], "glass"],
+        [[-1, 319, -1], "glass"]
+      ],
+      "ticks": 0,
+      "expect": [[[2, 319, -1], "stone"]],
+      "capture": "tall-top.png"
+    }
   ]
 }

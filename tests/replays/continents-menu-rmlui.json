@@ -1,11 +1,17 @@
 [
-  {"screen":"home","wait":2,"click":[211,310]},
-  {"screen":"library","wait":2,"click":[1120,634]},
-  {"screen":"create","stage":0,"wait":2,"click":[355,402]},
-  {"text":"42"},
-  {"key":13},
-  {"stage":1,"wait":2,"click":[406,465]},
-  {"stage":1,"capture":"terrain","click":[975,634]},
-  {"stage":2,"wait":2,"capture":"review","click":[975,634]},
-  {"screen":"playing","wait":5,"seed":42,"generator":"zigcraft:continents","capture":"world"}
+  { "screen": "home", "wait": 2, "click": [211, 310] },
+  { "screen": "library", "wait": 2, "click": [1120, 634] },
+  { "screen": "create", "stage": 0, "wait": 2, "click": [355, 402] },
+  { "text": "42" },
+  { "key": 13 },
+  { "stage": 1, "wait": 2, "click": [406, 465] },
+  { "stage": 1, "capture": "terrain", "click": [975, 634] },
+  { "stage": 2, "wait": 2, "capture": "review", "click": [975, 634] },
+  {
+    "screen": "playing",
+    "wait": 5,
+    "seed": 42,
+    "generator": "zigcraft:continents",
+    "capture": "world"
+  }
 ]
