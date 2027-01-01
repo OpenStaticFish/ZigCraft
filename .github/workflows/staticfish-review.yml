@@ -35,8 +35,8 @@ jobs:
       task: review
       environment: staticfish
       oidc-diagnostic: true
-      oidc-repository-id: '1100057461'
-      oidc-owner-id: '255501654'
+      oidc-repository-id: "1100057461"
+      oidc-owner-id: "255501654"
       oidc-audience: staticfish-review-probe
 
   review:
@@ -62,13 +62,12 @@ jobs:
       id-token: write
     uses: OpenStaticFish/staticfish-ai/.github/workflows/run.yml@main
     secrets:
-      PROXY_BASE_URL: ${{ secrets.STATICFISH_PROXY_URL }}
-      CLI_PROXY_API_KEY: ${{ secrets.CLI_PROXY_API_KEY }}
       STATICFISH_APP_PRIVATE_KEY: ${{ secrets.STATICFISH_APP_PRIVATE_KEY }}
     with:
       task: review
       profile: zigcraft
       environment: staticfish
+      craftination-review-proxy: true
       publish: true
       reuse-review: true
       bot-id: 362172316
