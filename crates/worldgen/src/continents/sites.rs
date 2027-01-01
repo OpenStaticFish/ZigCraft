@@ -35,8 +35,12 @@ impl Atlas {
 }
 
 impl Site {
-    pub(super) fn plan(sampler: &mut Sampler<'_>, (x, z): Key) -> Option<Self> {
-        let cell = (x.div_euclid(CELL), z.div_euclid(CELL));
+    pub(super) fn cell((x, z): Key) -> Key {
+        (x.div_euclid(CELL), z.div_euclid(CELL))
+    }
+
+    pub(super) fn plan(sampler: &mut Sampler<'_>, point: Key) -> Option<Self> {
+        let cell = Self::cell(point);
         let roll = id(sampler.atlas.seed ^ 500, cell);
         if roll % 7 < 2 {
             return None;
@@ -340,4 +344,39 @@ impl Site {
             }
         }
     }
+}
+
+#[test]
+fn ferry_excludes_the_trunk_and_the_crown_in_the_next_cell() {
+    use super::ecology;
+    use zc_voxel::{ChunkPos, WorldBounds};
+    let atlas = Atlas::new(42);
+    // A real tree rooted two blocks east of the x=-1920 cell boundary.
+    // Place a maximum-length west landing at the minimum site inset.
+    let ferry = Site {
+        kind: Landmark::Ferry,
+        center: (-1920 + 26, -92),
+        floor: 68,
+        direction: (1, 0),
+        key: 0,
+        banks: [-16, 6],
+    };
+    let stamp = |x, reserved| {
+        let pos = ChunkPos::from_world(x, -92);
+        let origin = (i64::from(pos.x) * 16, i64::from(pos.z) * 16);
+        let mut chunk = Chunk::with_bounds(pos, WorldBounds::Tall);
+        let site_at = |p| (reserved && Site::cell(p) == Site::cell(ferry.center)).then_some(ferry);
+        ecology::stamp(
+            &mut chunk,
+            origin,
+            &mut Sampler::new(&atlas),
+            site_at(origin),
+            |_, p| site_at(p),
+        );
+        chunk
+    };
+    assert_ne!(stamp(-1918, false).block(2, 69 + 64, 4), B::AIR);
+    assert!(stamp(-1921, false).block(15, 75 + 64, 4).is_leaves());
+    assert_eq!(stamp(-1921, true).block(15, 75 + 64, 4), B::AIR);
+    assert_eq!(stamp(-1918, true).block(2, 69 + 64, 4), B::AIR);
 }

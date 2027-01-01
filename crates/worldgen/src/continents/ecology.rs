@@ -1,4 +1,4 @@
-use super::{Feature, Key, Sampler, Surface, id, mix, noise, unit};
+use super::{Feature, Key, Sampler, Site, Surface, id, mix, noise, unit};
 use crate::MapWater;
 use zc_voxel::{Biome, BlockId as B, CHUNK_AREA, Chunk};
 
@@ -52,10 +52,12 @@ pub(super) fn stamp(
     chunk: &mut Chunk,
     (ox, oz): Key,
     sampler: &mut Sampler<'_>,
-    site: Option<super::Site>,
+    site: Option<Site>,
+    neighbor_site: impl Fn(&mut Sampler<'_>, Key) -> Option<Site>,
 ) {
     let seed = sampler.atlas.seed;
     let start = sampler.atlas.start();
+    let home = Site::cell((ox, oz));
     let clear = |x: i64, z: i64, r: u64| {
         start.is_some_and(|p| x.abs_diff(p.x.into()) <= r && z.abs_diff(p.z.into()) <= r)
     };
@@ -73,7 +75,10 @@ pub(super) fn stamp(
             let key = id(seed ^ 410, (i, j));
             let x = i * 6 + 1 + (key % 4) as i64;
             let z = j * 6 + 1 + (mix(key) % 4) as i64;
-            if clear(x, z, 10) || site.is_some_and(|p| p.reserves((x, z), 3)) {
+            if !(ox - 3..=ox + 18).contains(&x)
+                || !(oz - 3..=oz + 18).contains(&z)
+                || clear(x, z, 10)
+            {
                 continue;
             }
             let s = sampler.sample(x, z, 0.);
@@ -89,6 +94,16 @@ pub(super) fn stamp(
                 _ => continue,
             };
             if unit(mix(key ^ 1)) > chance {
+                continue;
+            }
+            // Buffered reservations stay inside their own 128-block cell,
+            // but a crown can cross it. Every chunk must ask the root's cell.
+            let reservation = if Site::cell((x, z)) == home {
+                site
+            } else {
+                neighbor_site(sampler, (x, z))
+            };
+            if reservation.is_some_and(|p| p.reserves((x, z), 3)) {
                 continue;
             }
             if matches!(s.biome, Biome::Forest | Biome::BirchForest | Biome::Taiga)

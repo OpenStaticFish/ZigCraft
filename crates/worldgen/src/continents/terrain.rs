@@ -339,7 +339,7 @@ impl Atlas {
             }
         }
         if options.decorations {
-            ecology::stamp(chunk, origin, &mut sampler, site);
+            ecology::stamp(chunk, origin, &mut sampler, site, Site::plan);
         }
     }
 }

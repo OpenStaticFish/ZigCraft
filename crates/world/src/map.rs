@@ -92,12 +92,15 @@ impl MapWorker {
         let thread = thread::Builder::new()
             .name("world-map".into())
             .spawn(move || {
+                let legacy = generator.id().bounds() == zc_voxel::WorldBounds::Legacy;
                 while let Ok(Request { key, overlay }) = jobs.recv() {
                     let cancelled = || current.load(Ordering::Acquire) != key.id;
                     let lookup = |x: i32, z: i32| {
                         let pos = BlockPos::new(x, 0, z);
                         let (id, height) = overlay.get(&pos.chunk())?[pos.local()?.index()];
-                        Some((height, id))
+                        // Legacy pixels treated an empty column as Y=0. Tall
+                        // maps use signed heights, including the −65 sentinel.
+                        Some((if legacy { height.max(0) } else { height }, id))
                     };
                     for pass in [MapPass::Coarse, MapPass::Full] {
                         if pass == MapPass::Coarse && key.view.coarse_step() == 1 {
