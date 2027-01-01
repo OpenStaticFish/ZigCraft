@@ -1,7 +1,12 @@
 //! Continents revision one. Coordinates stay integral up to the sampling boundary;
 //! all geometric operations use double precision, including in the far world.
 mod drainage;
+mod ecology;
 mod geography;
+mod terrain;
+mod underground;
+pub(crate) use terrain::Sampler;
+pub use terrain::{Feature, Surface};
 pub mod survey;
 use drainage::Basin;
 pub use drainage::{Flow, Start};

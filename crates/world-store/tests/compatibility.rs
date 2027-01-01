@@ -11,6 +11,32 @@ const LAST: ChunkPos = ChunkPos::new(-1, 63);
 const ZIG_FILE: &[u8] = include_bytes!("fixtures/r.-1.1.mca");
 
 #[test]
+fn continents_requires_its_own_revision_bounds_and_codec_before_writing() {
+    let dir = tempdir().unwrap();
+    let level = Level::new("Inlet", 42, GeneratorId::Continents);
+    drop(SaveWorker::open(dir.path(), level.clone()).unwrap());
+    let path = dir.path().join("level.dat");
+    let good: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(good["craftination_v3"]["generator_revision"], 1);
+    assert_eq!(good["craftination_v3"]["level"]["generator_index"], 4);
+    for (k, v) in [
+        ("min_y", 0),
+        ("max_y_exclusive", 256),
+        ("chunk_codec", 3),
+        ("generator_revision", 2),
+    ] {
+        let mut bad = good.clone();
+        bad["craftination_v3"][k] = v.into();
+        let bytes = serde_json::to_vec(&bad).unwrap();
+        fs::write(&path, &bytes).unwrap();
+        assert!(SaveWorker::open(dir.path(), level.clone()).is_err());
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+    fs::write(&path, br#"{"seed":42,"generator_index":4}"#).unwrap();
+    assert!(Level::read(dir.path()).is_err());
+}
+
+#[test]
 fn tall_dense_and_uniform_sections_survive_region_replacement() {
     use zc_voxel::{SECTION_VOLUME, WorldBounds};
     let dir = tempdir().unwrap();

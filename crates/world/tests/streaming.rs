@@ -9,6 +9,69 @@ const CENTER: ChunkPos = ChunkPos::new(0, 0);
 const EAST: ChunkPos = ChunkPos::new(1, 0);
 
 #[test]
+fn continents_signed_edits_survive_eviction_return_and_reversion() {
+    let dir = tempdir().unwrap();
+    let config = WorldConfig {
+        generator: GeneratorId::Continents,
+        seed: 42,
+        workers: 2,
+        render_distance: 2,
+        save_dir: Some(dir.path().to_owned()),
+        ..Default::default()
+    };
+    let home = ChunkPos::new(-1, -1);
+    let points = [
+        (-1, 191, -1),
+        (-16, 192, -16),
+        (-1, 319, -1),
+        (-16, -1, -16),
+        (-1, -64, -1),
+        (-16, 256, -16),
+    ];
+    let original;
+    {
+        let mut world = World::new(config.clone()).unwrap();
+        world.settle(home).unwrap();
+        assert_eq!(world.active_render_distance(), 2);
+        assert!(world.stats().bytes >= 13 * 288 * 1024);
+        original = points.map(|(x, y, z)| world.block(x, y, z));
+        for (x, y, z) in points {
+            assert!(world.set_block(x, y, z, B::GLOWSTONE).unwrap());
+        }
+        world.record_position([-1.5, -19., -1.5]);
+        world.load_square(ChunkPos::new(250, -60), 0).unwrap();
+        assert!(world.chunk(home).is_none());
+        world.load_square(home, 0).unwrap();
+        assert_eq!(
+            points.map(|(x, y, z)| world.block(x, y, z)),
+            [B::GLOWSTONE; 6]
+        );
+        world.prepare_close().unwrap();
+    }
+    {
+        let mut world = World::new(config.clone()).unwrap();
+        assert_eq!(
+            world.level().unwrap().player_position,
+            Some([-1.5, -19., -1.5])
+        );
+        world.load_square(home, 1).unwrap();
+        for ((x, y, z), b) in points.into_iter().zip(original) {
+            assert_eq!(world.block(x, y, z), B::GLOWSTONE);
+            assert!(world.set_block(x, y, z, b).unwrap());
+        }
+        world.record_position([-1.5, 301., -1.5]);
+        world.prepare_close().unwrap();
+    }
+    let mut world = World::new(config).unwrap();
+    assert_eq!(
+        world.level().unwrap().player_position,
+        Some([-1.5, 301., -1.5])
+    );
+    world.load_square(home, 0).unwrap();
+    assert_eq!(points.map(|(x, y, z)| world.block(x, y, z)), original);
+}
+
+#[test]
 fn overworld_reopens_edits_and_extends_the_saved_revision() {
     let west = ChunkPos::new(-1, 0);
     for revision in [

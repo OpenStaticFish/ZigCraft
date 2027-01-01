@@ -18,6 +18,12 @@ struct Args {
     /// Time full chunk generation near spawn separately from the column survey.
     #[arg(long)]
     time_chunks: bool,
+    /// Compare both generators at their respective starts, without lighting.
+    #[arg(long)]
+    compare: bool,
+    /// Nearest exploration targets on a fixed grid around the ranked start.
+    #[arg(long)]
+    route: bool,
     /// Split submerged terrain into ocean and inland water, excluding dry banks.
     #[arg(long)]
     water_coverage: bool,
@@ -36,6 +42,24 @@ struct Args {
 
 fn main() -> io::Result<()> {
     let args = Args::parse();
+    if args.compare || args.route {
+        let seeds = if args.seed.is_empty() {
+            &REPRESENTATIVE_SEEDS[..]
+        } else {
+            &args.seed
+        };
+        for &seed in seeds {
+            if args.compare {
+                for id in [GeneratorId::Overworld, GeneratorId::Continents] {
+                    measure(seed, id);
+                }
+            }
+            if args.route {
+                route(seed)?;
+            }
+        }
+        return Ok(());
+    }
     if args.generator == "continents" {
         if args.legacy
             || args.time_chunks
@@ -111,4 +135,93 @@ fn main() -> io::Result<()> {
         }
     }
     out.flush()
+}
+
+fn measure(seed: u64, id: GeneratorId) {
+    use std::time::Instant;
+    use zc_worldgen::map::{self, MapPass, MapView};
+    let start = Instant::now();
+    let generator = Generator::new(id, seed);
+    let (x, z) = generator.spawn().unwrap_or((8, 8));
+    let center = ChunkPos::from_world(x, z);
+    std::hint::black_box(generator.generate(center));
+    let cold = start.elapsed();
+    let mut samples = Vec::new();
+    for dz in -8..8 {
+        for dx in -8..8 {
+            let now = Instant::now();
+            std::hint::black_box(generator.generate(ChunkPos::new(center.x + dx, center.z + dz)));
+            samples.push(now.elapsed().as_micros());
+        }
+    }
+    samples.sort_unstable();
+    let view = MapView {
+        center_x: x as f32,
+        center_z: z as f32,
+        scale: 2.,
+        width: 512,
+        height: 512,
+    };
+    let before = Instant::now();
+    std::hint::black_box(
+        map::render(&generator, view, MapPass::Full, |_, _| None, || false).unwrap(),
+    );
+    println!(
+        "{seed} {id} cold_us={} p50_us={} p95_us={} map_us={} cache_bytes={}",
+        cold.as_micros(),
+        samples[127],
+        samples[243],
+        before.elapsed().as_micros(),
+        generator.cache_bytes()
+    );
+}
+
+fn route(seed: u64) -> io::Result<()> {
+    use std::collections::BTreeMap;
+    use zc_voxel::Biome;
+    use zc_worldgen::continents::{Atlas, Feature};
+    let atlas = Atlas::new(seed);
+    let start = atlas
+        .start()
+        .ok_or_else(|| io::Error::other("no ranked start"))?;
+    let origin = atlas.surface(start.x, start.z);
+    println!(
+        "{seed} Start {} {} {} {:?}",
+        start.x, origin.height, start.z, origin.biome
+    );
+    let mut nearest = BTreeMap::new();
+    for dz in (-3072..=3072).step_by(16) {
+        for dx in (-3072..=3072).step_by(16) {
+            let (x, z) = (start.x + dx, start.z + dz);
+            let s = atlas.surface(x, z);
+            if s.relief.owner != origin.relief.owner && s.water != zc_worldgen::MapWater::Ocean {
+                continue;
+            }
+            let what = match s.feature {
+                Feature::River
+                | Feature::Lake
+                | Feature::Reef
+                | Feature::Bluff
+                | Feature::Pass
+                | Feature::Beach
+                | Feature::Ridge
+                | Feature::Estuary => format!("{:?}", s.feature),
+                _ if matches!(
+                    s.biome,
+                    Biome::Forest | Biome::BirchForest | Biome::Taiga | Biome::Jungle
+                ) =>
+                {
+                    "Forest".into()
+                }
+                _ => continue,
+            };
+            let candidate = (dx * dx + dz * dz, x, s.height, z, s.level);
+            let old = nearest.entry(what).or_insert(candidate);
+            *old = (*old).min(candidate);
+        }
+    }
+    for (name, (_, x, y, z, level)) in nearest {
+        println!("{seed} {name} {x} {y} {z} level={level}");
+    }
+    Ok(())
 }

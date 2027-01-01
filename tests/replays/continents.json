@@ -1,0 +1,11 @@
+{
+  "steps": [
+    {"ticks":0,"time":0.38,"capture":"start.png"},
+    {"feet":[705.5,120,-7.5],"angles":[-90,-35],"ticks":0,"capture":"clearing.png"},
+    {"feet":[449.5,94,-184.5],"angles":[135,-32],"ticks":0,"capture":"river.png"},
+    {"feet":[705.5,69.5,-504.5],"angles":[90,-8],"ticks":0,"capture":"lake.png"},
+    {"feet":[273.5,153,-7.5],"angles":[90,-22],"ticks":0,"capture":"pass.png"},
+    {"feet":[769.5,64,-935.5],"angles":[90,-8],"ticks":0,"capture":"sea.png"},
+    {"feet":[769.5,61,-935.5],"angles":[90,-22],"ticks":0,"capture":"reef.png"}
+  ]
+}

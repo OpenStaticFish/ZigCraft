@@ -134,7 +134,7 @@ impl World {
         let available = self
             .config
             .memory_budget_bytes
-            .saturating_sub(self.edits.bytes());
+            .saturating_sub(self.edits.bytes() + self.generator.cache_bytes());
         let capacity = available / self.base_bytes().saturating_add(average);
         fit_disk(self.config.render_distance, capacity)
     }
@@ -673,7 +673,10 @@ impl World {
     }
 
     fn resident_bytes(&self) -> usize {
-        self.chunks.len() * self.base_bytes() + self.mesh_bytes + self.edits.bytes()
+        self.chunks.len() * self.base_bytes()
+            + self.mesh_bytes
+            + self.edits.bytes()
+            + self.generator.cache_bytes()
     }
 
     fn generating(&self) -> usize {

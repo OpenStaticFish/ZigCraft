@@ -173,6 +173,17 @@ pub fn render(
     let (cols, rows) = (w.div_ceil(step), h.div_ceil(step));
     let mut pixels = vec![Pixel::default(); cols * rows];
     let render_rows = |first: usize, slice: &mut [Pixel]| {
+        let mut sampler = generator.continents().map(crate::continents::Sampler::new);
+        let mut sample = |x: f64, z: f64| {
+            if let Some(sampler) = sampler.as_mut() {
+                let padding = ((scale * step as f64 - 1.) * 0.55).clamp(0., 128.);
+                sampler
+                    .sample(x.floor() as i64, z.floor() as i64, padding)
+                    .map(generator.options().water)
+            } else {
+                generator.map_sample(x as f32, z as f32, r)
+            }
+        };
         for (row, out) in slice.chunks_mut(cols).enumerate() {
             if cancelled() {
                 return None;
@@ -188,7 +199,7 @@ pub fn render(
                     // snapshot still decides whether water is present.
                     let water = b == B::WATER;
                     let color = if water {
-                        let sample = generator.map_sample(x as f32, z as f32, r);
+                        let sample = sample(x, z);
                         if sample.water != MapWater::None && sample.sea_level == i32::from(height) {
                             sample_color(sample)
                         } else {
@@ -199,7 +210,7 @@ pub fn render(
                     };
                     (i32::from(height), water, color)
                 } else {
-                    let s = generator.map_sample(x as f32, z as f32, r);
+                    let s = sample(x, z);
                     (s.terrain_height, s.water != MapWater::None, sample_color(s))
                 };
                 *p = Pixel {

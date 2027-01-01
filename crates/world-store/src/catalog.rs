@@ -59,6 +59,8 @@ pub struct Level {
     pub last_played: i64,
     pub spawn_x: i32,
     pub spawn_z: i32,
+    pub spawn_ready: bool,
+    pub player_position: Option<[f32; 3]>,
     pub lighting_algorithm_version: u32,
     pub extra: BTreeMap<String, Value>,
 }
@@ -78,6 +80,23 @@ struct VersionedLevel {
     level: Metadata,
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct TallEnvelope {
+    craftination_v3: TallLevel,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct TallLevel {
+    generator_revision: u32,
+    min_y: i32,
+    max_y_exclusive: i32,
+    chunk_codec: u8,
+    player_position: Option<[f32; 3]>,
+    level: Metadata,
+}
+
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum Document {
@@ -85,6 +104,7 @@ enum Document {
     // field belongs to extensions, even if it resembles the new envelope.
     Original(Metadata),
     Versioned(Envelope),
+    Tall(TallEnvelope),
 }
 
 #[derive(Deserialize, Serialize)]
@@ -123,6 +143,8 @@ impl Level {
             last_played: now,
             spawn_x: 8,
             spawn_z: 8,
+            spawn_ready: generator != GeneratorId::Continents,
+            player_position: None,
             lighting_algorithm_version: LIGHTING_VERSION,
             extra: BTreeMap::new(),
         }
@@ -136,11 +158,30 @@ impl Level {
         let file = atomic::open_file(&dir.join("level.dat"))?
             .ok_or(io::Error::from(io::ErrorKind::NotFound))?;
         let bytes = read_bytes(file)?;
-        let (meta, revision) = match serde_json::from_slice(&bytes)? {
-            Document::Original(meta) => (meta, None),
+        let (meta, revision, tall, player_position) = match serde_json::from_slice(&bytes)? {
+            Document::Original(meta) => (meta, None, false, None),
             Document::Versioned(envelope) => {
                 let inner = envelope.craftination_v2;
-                (inner.level, Some(inner.overworld_revision))
+                (inner.level, Some(inner.overworld_revision), false, None)
+            }
+            Document::Tall(envelope) => {
+                let inner = envelope.craftination_v3;
+                let id = GeneratorId::Continents;
+                if inner.generator_revision != id.version()
+                    || inner.chunk_codec != crate::codec::TALL_VERSION
+                    || inner.min_y != id.bounds().min_y()
+                    || inner.max_y_exclusive != id.bounds().max_y_exclusive()
+                    || inner.level.spawn_x.is_some() != inner.level.spawn_z.is_some()
+                {
+                    return Err(Error::Metadata("unsupported Continents revision or layout"));
+                }
+                if inner
+                    .player_position
+                    .is_some_and(|p| p.iter().any(|v| !v.is_finite() || v.abs() > 2_147_480_000.))
+                {
+                    return Err(Error::Metadata("invalid player position"));
+                }
+                (inner.level, None, true, inner.player_position)
             }
         };
         // The old menu wrote the index and optional ID. The save manager
@@ -173,6 +214,9 @@ impl Level {
         if generators.iter().any(|&id| id != generator) {
             return Err(Error::Metadata("conflicting generator fields"));
         }
+        if tall != (generator == GeneratorId::Continents) {
+            return Err(Error::Layout);
+        }
         let overworld_revision = match (generator, revision) {
             (GeneratorId::Overworld, None) => OverworldRevision::V3,
             (GeneratorId::Overworld, Some(4)) => OverworldRevision::V4,
@@ -199,6 +243,8 @@ impl Level {
             created_timestamp: meta.created_timestamp.unwrap_or(last_played),
             spawn_x: meta.spawn_x.unwrap_or(8),
             spawn_z: meta.spawn_z.unwrap_or(8),
+            spawn_ready: !tall || meta.spawn_x.is_some(),
+            player_position,
             lighting_algorithm_version: meta.lighting_algorithm_version.unwrap_or_default(),
             extra: meta.extra,
         };
@@ -236,6 +282,28 @@ impl Level {
             .any(|key| fields.contains_key(key) || (versioned && key == "overworld_revision"))
         {
             return Err(Error::Metadata("extension shadows a standard field"));
+        }
+        if self.generator == GeneratorId::Continents {
+            if !self.spawn_ready {
+                meta.spawn_x = None;
+                meta.spawn_z = None;
+            }
+            meta.extra.clone_from(&self.extra);
+            let bounds = self.generator.bounds();
+            let bytes = serde_json::to_vec(&TallEnvelope {
+                craftination_v3: TallLevel {
+                    generator_revision: self.generator.version(),
+                    min_y: bounds.min_y(),
+                    max_y_exclusive: bounds.max_y_exclusive(),
+                    chunk_codec: crate::codec::TALL_VERSION,
+                    player_position: self.player_position,
+                    level: meta,
+                },
+            })?;
+            if bytes.len() as u64 > MAX_BYTES {
+                return Err(Error::Metadata("larger than 4096 bytes"));
+            }
+            return Ok(bytes);
         }
         if versioned {
             meta.extra.clone_from(&self.extra);

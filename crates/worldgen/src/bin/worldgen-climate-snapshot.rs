@@ -37,7 +37,8 @@ struct Args {
     format: Format,
     /// One of temperature, humidity, continentalness, erosion, ruggedness,
     /// river_mask, ridge_mask, cave_region, elevation or height. Continents:
-    /// terrain, ownership, depth, climate, temperature, ridges, drainage or spawn.
+    /// terrain, ownership, depth, climate, temperature, ridges, drainage,
+    /// spawn or game-map (the playable full map pass).
     #[arg(long, default_value = "temperature")]
     field: String,
     /// Use "-" to write to stdout.
@@ -96,7 +97,6 @@ fn writer(args: &Args) -> Result<BufWriter<Box<dyn Write>>> {
 
 fn preview(args: &Args) -> Result<()> {
     use zc_worldgen::continents::{Atlas, survey::Layer};
-    let layer = Layer::from_str(&args.field, false).map_err(anyhow::Error::msg)?;
     let atlas = Atlas::new(args.seed);
     let step: i32 = args.step.parse().context("use a positive integer step")?;
     anyhow::ensure!(step > 0, "use a positive integer step");
@@ -107,6 +107,29 @@ fn preview(args: &Args) -> Result<()> {
             "preview outside world or image bounds"
         );
     }
+    if args.field == "game-map" {
+        use zc_worldgen::{
+            Generator, GeneratorId,
+            map::{self, MapPass, MapView},
+        };
+        let generator = Generator::new(GeneratorId::Continents, args.seed);
+        let view = MapView {
+            center_x: args.origin_x as f32 + args.width as f32 * step as f32 * 0.5,
+            center_z: args.origin_z as f32 + args.depth as f32 * step as f32 * 0.5,
+            scale: step as f32,
+            width: args.width,
+            height: args.depth,
+        };
+        let pixels = map::render(&generator, view, MapPass::Full, |_, _| None, || false)
+            .context("invalid game map view")?;
+        let mut out = writer(args)?;
+        writeln!(out, "P6\n{} {}\n255", args.width, args.depth)?;
+        for pixel in pixels.as_chunks::<4>().0 {
+            out.write_all(&pixel[..3])?;
+        }
+        return Ok(out.flush()?);
+    }
+    let layer = Layer::from_str(&args.field, false).map_err(anyhow::Error::msg)?;
     let mut out = writer(args)?;
     writeln!(out, "P6\n{} {}\n255", args.width, args.depth)?;
     let coord = |o: i32, i: u32| (i64::from(o) + i64::from(i) * i64::from(step)) as i32;

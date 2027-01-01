@@ -179,8 +179,10 @@ fn encode_tall(chunk: &Chunk, current: bool) -> Vec<u8> {
     }
     for (slot, (blocks, light)) in chunk
         .blocks
-        .chunks_exact(SECTION_VOLUME)
-        .zip(chunk.light.chunks_exact(SECTION_VOLUME))
+        .as_chunks::<SECTION_VOLUME>()
+        .0
+        .iter()
+        .zip(chunk.light.as_chunks::<SECTION_VOLUME>().0)
         .enumerate()
     {
         let start = out.len();

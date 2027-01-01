@@ -93,7 +93,8 @@ fn normal_map_tracks_both_sides_of_the_shore_and_negative_seams() {
 fn reduced_map_and_column_fields() {
     let mut result = String::new();
     let mut repaired = 0;
-    for (i, id) in GeneratorId::ALL.into_iter().enumerate() {
+    // This hash is the original four generators' pre-Continents fixture.
+    for (i, id) in GeneratorId::ALL.into_iter().take(4).enumerate() {
         for seed in [42, 1337, 12345, 0, u64::MAX] {
             let generator = Generator::with_revision(id, seed, Default::default(), V3);
             for (x, z) in [

@@ -298,6 +298,18 @@ impl World {
     pub fn level(&self) -> Option<&Level> {
         self.store.as_ref().map(SaveWorker::level)
     }
+    pub fn record_position(&mut self, position: [f32; 3]) {
+        if let Some(store) = &mut self.store
+            && self.generator.id() == GeneratorId::Continents
+        {
+            let spawn = self
+                .generator
+                .spawn()
+                .unwrap_or((position[0].floor() as i32, position[2].floor() as i32));
+            store.record_position(spawn, position);
+            self.entered = true;
+        }
+    }
     pub fn render_distance(&self) -> i32 {
         self.config.render_distance
     }

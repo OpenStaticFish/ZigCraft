@@ -26,7 +26,7 @@ impl Terrain for ResidentTerrain<'_> {
         Ok(self.0.set_block(pos.x, pos.y, pos.z, block)?)
     }
     fn climate(&self, x: i32, z: i32) -> Option<Climate> {
-        let column = self.0.generator().column(x as f32, z as f32);
+        let column = self.0.generator().sample_at(x, z);
         Some(Climate {
             temperature: column.temperature,
             humidity: column.humidity,
@@ -45,6 +45,11 @@ impl Play {
         let mut world = World::new(config)?;
         world.set_tiles(tiles);
         let mut game = Session::new(seed, Vec3::ZERO, settings.weather());
+        if world.generator().continents().is_some() {
+            // The legacy camera starts sixteen blocks above ground. Here the
+            // player starts on foot, so keep the horizon in view.
+            game.player.pitch = -6_f32.to_radians();
+        }
         if let Some(name) = fixture {
             let (camera, time) =
                 scenes::scene(name).with_context(|| format!("unknown scene '{name}'"))?;
@@ -52,12 +57,19 @@ impl Play {
             game.environment.clock.set(time);
             game.environment.clock.frozen = true;
             world.load_square(game.center(), 1)?;
+        } else if let Some(saved) = world.level().and_then(|l| l.player_position) {
+            game.player.teleport(Vec3::from_array(saved));
+            world.load_square(game.center(), 1)?;
         } else {
             let (x, z) = world
                 .level()
-                .map_or((8, 8), |level| (level.spawn_x, level.spawn_z));
+                .filter(|l| l.spawn_ready)
+                .map(|level| (level.spawn_x, level.spawn_z))
+                .or_else(|| world.generator().spawn())
+                .unwrap_or((8, 8));
             world.load_square(ChunkPos::from_world(x, z), 1)?;
             game.player.teleport(find_spawn(&world, x, z));
+            world.record_position(game.player.position.to_array());
         }
         let mut play = Self { world, game };
         play.refresh_climate();
@@ -93,6 +105,8 @@ impl Play {
 
     pub fn prepare_close(&mut self) -> Result<()> {
         self.world.cancel_map();
+        self.world
+            .record_position(self.game.player.position.to_array());
         self.world.prepare_close()?;
         Ok(())
     }
@@ -101,10 +115,12 @@ impl Play {
 fn find_spawn(world: &World, x: i32, z: i32) -> Vec3 {
     // Prefer the recorded point and the nearest gently sloping patch. Use the
     // loaded surface so existing structures and edits cannot bury a player.
-    let check_ground = world
-        .generator()
-        .overworld_revision()
-        .is_some_and(|revision| revision != zc_voxel::OverworldRevision::V3);
+    let tall = world.generator().continents().is_some();
+    let check_ground = tall
+        || world
+            .generator()
+            .overworld_revision()
+            .is_some_and(|revision| revision != zc_voxel::OverworldRevision::V3);
     let surface = |x: i32, z: i32| {
         let (mut block, height) = world.surface(x, z)?;
         let mut y = i32::from(height);
@@ -138,6 +154,17 @@ fn find_spawn(world: &World, x: i32, z: i32) -> Vec3 {
                     })
                 });
                 if stable {
+                    if tall {
+                        if h + 2 >= world.bounds().max_y_exclusive()
+                            || (1..=2).any(|dy| {
+                                let def = world.block(cx, h + dy, cz).def();
+                                def.is_solid || def.is_fluid
+                            })
+                        {
+                            continue;
+                        }
+                        return Vec3::new(cx as f32 + 0.5, (h + 1) as f32, cz as f32 + 0.5);
+                    }
                     return Vec3::new(cx as f32, (h + 16) as f32, cz as f32);
                 }
             }
@@ -153,6 +180,43 @@ fn find_spawn(world: &World, x: i32, z: i32) -> Vec3 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn continents_returns_to_saved_feet_in_either_vertical_extension() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = WorldConfig {
+            seed: 42,
+            generator: zc_voxel::GeneratorId::Continents,
+            save_dir: Some(dir.path().to_owned()),
+            workers: 2,
+            ..Default::default()
+        };
+        let open =
+            || Play::open(config.clone(), &Settings::default(), [[0; 3]; 256], None).unwrap();
+        let mut play = open();
+        let start = play.game.player.position;
+        let x = start.x.floor() as i32;
+        let z = start.z.floor() as i32;
+        assert_eq!((x, z), (705, -8));
+        assert!(play.world.block(x, start.y as i32 - 1, z).def().is_solid);
+        for y in [-20, 300] {
+            let feet = Vec3::new(start.x, y as f32, start.z);
+            for (dy, b) in [(-1, BlockId::GLASS), (0, BlockId::AIR), (1, BlockId::AIR)] {
+                play.world.set_block(x, y + dy, z, b).unwrap();
+            }
+            play.game.player.teleport(feet);
+            play.prepare_close().unwrap();
+            drop(play);
+            play = open();
+            assert_eq!(play.game.player.position, feet);
+            assert_eq!(play.world.block(x, y - 1, z), BlockId::GLASS);
+            assert!(
+                play.world
+                    .set_block(x, y - 1, z, BlockId::GLOWSTONE)
+                    .unwrap()
+            );
+        }
+    }
 
     #[test]
     fn normal_spawn_sees_ground_through_grass_but_avoids_water() {

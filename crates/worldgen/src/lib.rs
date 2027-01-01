@@ -76,6 +76,7 @@ pub struct Generator {
     seed: u64,
     options: GeneratorOptions,
     overworld: Option<Arc<Overworld>>,
+    continents: Option<Arc<continents::Atlas>>,
 }
 
 impl Generator {
@@ -97,6 +98,8 @@ impl Generator {
             id,
             seed,
             options,
+            continents: (id == GeneratorId::Continents)
+                .then(|| Arc::new(continents::Atlas::new(seed))),
             overworld: (id == GeneratorId::Overworld)
                 .then(|| Arc::new(Overworld::new(seed, options, revision))),
         }
@@ -104,6 +107,22 @@ impl Generator {
 
     pub fn id(&self) -> GeneratorId {
         self.id
+    }
+    pub fn continents(&self) -> Option<&continents::Atlas> {
+        self.continents.as_deref()
+    }
+    pub fn spawn(&self) -> Option<(i32, i32)> {
+        self.continents()?.start().map(|s| (s.x, s.z))
+    }
+    pub fn cache_bytes(&self) -> usize {
+        self.continents().map_or(0, continents::Atlas::cache_bytes)
+    }
+
+    pub fn sample_at(&self, x: i32, z: i32) -> MapSample {
+        self.continents().map_or_else(
+            || self.map_sample(x as f32, z as f32, 0),
+            |a| a.surface(x, z).map(self.options.water),
+        )
     }
     pub fn overworld_revision(&self) -> Option<OverworldRevision> {
         self.overworld.as_ref().map(|terrain| terrain.revision)
@@ -129,20 +148,20 @@ impl Generator {
         if self.id == GeneratorId::Flat {
             region.role = Role::Transit;
         }
-        if self.id == GeneratorId::OverworldV2 {
-            let c = self.column(x as f32, z as f32);
+        if matches!(self.id, GeneratorId::OverworldV2 | GeneratorId::Continents) {
+            let c = self.sample_at(x, z);
             region.focus = if matches!(c.biome, Biome::River | Biome::FrozenRiver) {
                 Focus::Lake
-            } else if c.height > 124 {
+            } else if c.terrain_height > 124 {
                 Focus::Mountain
             } else {
                 Focus::None
             };
-            region.mood = if c.is_ocean {
+            region.mood = if c.water == MapWater::Ocean {
                 Mood::Sparse
             } else if c.humidity > 0.7 {
                 Mood::Lush
-            } else if c.height > 134 {
+            } else if c.terrain_height > 134 {
                 Mood::Wild
             } else {
                 Mood::Calm
@@ -157,6 +176,17 @@ impl Generator {
 
     pub fn column_reduced(&self, x: f32, z: f32, reduction: u8) -> Column {
         match self.id {
+            GeneratorId::Continents => {
+                let s = self.sample_at(x.floor() as i32, z.floor() as i32);
+                Column {
+                    height: s.terrain_height,
+                    biome: s.biome,
+                    is_ocean: s.water == MapWater::Ocean,
+                    temperature: s.temperature,
+                    humidity: s.humidity,
+                    continentalness: s.continentalness,
+                }
+            }
             GeneratorId::Flat | GeneratorId::ShadowTest => Column {
                 height: if self.id == GeneratorId::Flat { 64 } else { 63 },
                 biome: Biome::Plains,
@@ -180,6 +210,9 @@ impl Generator {
     }
 
     pub fn map_sample(&self, x: f32, z: f32, reduction: u8) -> MapSample {
+        if self.continents.is_some() {
+            return self.sample_at(x.floor() as i32, z.floor() as i32);
+        }
         if let Some(terrain) = self.overworld.as_ref() {
             return terrain.map(x, z, reduction.min(4));
         }
@@ -253,8 +286,9 @@ impl OrderedReplay<'_> {
 
     pub fn generate(&mut self, pos: ChunkPos) -> Chunk {
         let g = self.generator;
-        let mut chunk = Chunk::new(pos);
+        let mut chunk = Chunk::with_bounds(pos, g.id.bounds());
         match g.id {
+            GeneratorId::Continents => g.continents().unwrap().generate(&mut chunk, g.options),
             GeneratorId::OverworldV2 => v2::generate(&mut chunk, g.seed, g.options),
             GeneratorId::Flat => flat(&mut chunk),
             GeneratorId::ShadowTest => shadow::generate(&mut chunk, g.options.shadow_variant),

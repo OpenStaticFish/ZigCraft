@@ -316,7 +316,7 @@ impl Basin {
             + self.starts.capacity() * size_of::<Start>()
     }
 
-    fn flow(&self, x: i64, z: i64, height: f64, padding: f64) -> Option<Flow> {
+    pub(super) fn flow(&self, x: i64, z: i64, height: f64, padding: f64) -> Option<Flow> {
         // Every bin already includes the bank. Only coarse preview pixels
         // extend beyond it; clamp their footprint to the finite basin.
         let extra = (padding - BANK).max(0.).ceil() as i64;
@@ -345,7 +345,7 @@ impl Basin {
 }
 
 impl Atlas {
-    fn basin(&self, key: Key) -> Arc<Basin> {
+    pub(super) fn basin(&self, key: Key) -> Arc<Basin> {
         let lookup =
             |v: &[(Key, Arc<Basin>)]| v.iter().rev().find(|e| e.0 == key).map(|e| e.1.clone());
         if let Some(b) = lookup(&self.basins.lock().unwrap()) {
@@ -385,6 +385,7 @@ impl Atlas {
             let target = if self.seed % 5 == 1 { 768 } else { 384 };
             let mut seen = Vec::new();
             let mut best = None;
+            let mut fallback = None;
             for ring in 0_i32..=16 {
                 for j in -ring..=ring {
                     for i in -ring..=ring {
@@ -403,6 +404,9 @@ impl Atlas {
                             if b.flow(x.into(), z.into(), r.height, BANK).is_some() {
                                 continue;
                             }
+                            if fallback.is_none() && self.walkable(s) {
+                                fallback = Some(s);
+                            }
                             let slope = [(-12, 0), (12, 0), (0, -12), (0, 12)]
                                 .into_iter()
                                 .map(|(dx, dz)| {
@@ -416,7 +420,7 @@ impl Atlas {
                                 + s.coast_distance.abs_diff(target) as f64 * 0.16
                                 + ((x as f64).hypot(z as f64)) * 0.008
                                 + (r.rainfall - 0.56).abs() * 56.;
-                            if best.is_none_or(|(old, _)| score < old) {
+                            if best.is_none_or(|(old, _)| score < old) && self.walkable(s) {
                                 best = Some((score, s));
                             }
                         }
@@ -426,8 +430,20 @@ impl Atlas {
                     break;
                 }
             }
-            best.map(|(_, s)| s)
+            best.map(|(_, s)| s).or(fallback)
         })
+    }
+
+    fn walkable(&self, s: Start) -> bool {
+        let center = self.surface(s.x, s.z);
+        center.water == crate::MapWater::None
+            && center.height >= 65
+            && [-6, 0, 6].into_iter().all(|dx| {
+                [-6, 0, 6].into_iter().all(|dz| {
+                    let at = self.surface(s.x + dx, s.z + dz);
+                    at.water == crate::MapWater::None && at.height.abs_diff(center.height) <= 2
+                })
+            })
     }
 }
 

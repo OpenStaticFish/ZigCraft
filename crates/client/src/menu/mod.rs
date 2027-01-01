@@ -120,6 +120,7 @@ fn terrain(id: GeneratorId) -> Row {
         GeneratorId::Flat => "An open building surface with a level horizon",
         GeneratorId::ShadowTest => "A small scene for exploring light and shadow",
         GeneratorId::OverworldV2 => "Varied climate zones and expansive terrain",
+        GeneratorId::Continents => "Large islands, mountain lakes and deep oceans",
     };
     Row {
         title: id.name().into(),

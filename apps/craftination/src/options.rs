@@ -26,7 +26,7 @@ pub struct Options {
     /// Choose the menu frontend. RmlUi needs the optional rmlui feature.
     #[arg(long, value_enum, default_value = "immediate", env = "ZIGCRAFT_UI")]
     pub ui: Ui,
-    /// Open a generator directly (normal, flat, test or overworld-v2).
+    /// Open a generator directly (normal, flat, test, overworld-v2 or continents).
     #[arg(long, alias = "world")]
     pub auto_world: Option<String>,
     #[arg(long, alias = "preset")]

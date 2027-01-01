@@ -5,8 +5,8 @@ use clap::ValueEnum;
 use glam::Vec3;
 use std::fs;
 use zc_voxel::{
-    Aabb, BlockId as B, BlockPos, CHUNK_AREA, CHUNK_SIZE_Y, CHUNK_VOLUME, Chunk, ChunkPos,
-    GeneratorId, PackedLight, raycast,
+    Aabb, BlockId as B, BlockPos, CHUNK_AREA, CHUNK_VOLUME, Chunk, ChunkPos, GeneratorId,
+    PackedLight, raycast,
 };
 use zc_world_store::{Error as SaveError, Level, codec, region};
 use zc_worldgen::Generator;
@@ -279,7 +279,7 @@ fn check_chunk(chunk: &Chunk, pos: ChunkPos) -> Result<()> {
         chunk
             .heightmap
             .iter()
-            .all(|&h| (0..CHUNK_SIZE_Y as i16).contains(&h)),
+            .all(|&h| chunk.bounds().contains(h.into())),
         "invalid height at {pos:?}"
     );
     Ok(())

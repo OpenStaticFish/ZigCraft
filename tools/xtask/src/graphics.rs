@@ -182,7 +182,7 @@ impl Args {
         Ok(())
     }
     fn smoke(&self, app: &Path, root: &Path) -> Result<()> {
-        for world in ["normal", "overworld-v2", "test", "flat"] {
+        for world in ["normal", "overworld-v2", "test", "flat", "continents"] {
             let mut cmd = super::offscreen(app, root, true);
             let log = root.join("flat-visibility.log");
             if world == "flat" {

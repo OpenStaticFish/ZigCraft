@@ -107,6 +107,9 @@ fn adjacent(i: usize, volume: usize) -> [Option<usize>; 6] {
 /// Reproduce the generator's historical five-direction sky sweep, before
 /// reconciling the chunk with the six-direction resident lighting graph.
 pub fn seed_generation(chunk: &mut Chunk, id: GeneratorId) {
+    if id == GeneratorId::Continents {
+        return seed(chunk, None);
+    }
     let emit = matches!(id, GeneratorId::Overworld | GeneratorId::ShadowTest);
     seed(chunk, Some(emit));
 }
