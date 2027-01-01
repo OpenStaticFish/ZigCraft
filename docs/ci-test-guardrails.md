@@ -194,8 +194,9 @@ stays pinned to stable. Look for the matching profile's log on failure.
   JSON verdict. Only critical and high priority findings block a complete
   review. Medium and low findings, confidence and recommendation are advisory.
   Missing, incomplete, invalid, failed or stale reviews cannot pass.
-  Rollout requires effective `dev` rules for `build`, `unit-test` and
-  `ai-merge-gate`, with the gate restricted to GitHub Actions (app `15368`).
+  Rollout requires effective `dev` rules for `build`, `unit-test`,
+  `signed-off-by` and `ai-merge-gate`. Both `signed-off-by` and
+  `ai-merge-gate` must be restricted to GitHub Actions (app `15368`).
   This trusts the Actions app across workflows. The publisher refuses
   unrestricted sources and verifies this run's pending
   GitHub Actions statuses on both head and candidate before requesting merge
@@ -213,13 +214,14 @@ stays pinned to stable. Look for the matching profile's log on failure.
   Gate repair and optional squash requests leave this record intact.
 - **Replacement test merges.** GitHub can regenerate the test merge with
   identical parents and files. The publisher checks for this during review
-  and retries once if replacement races the final status write. A successful
+  and retries once if replacement races the final status write. If it moves
+  again, publication stops and reports the need for recovery. A successful
   `Build` completion can restore missing or interrupted publication without
   invoking the model or rerunning tests.
   A changed head, base or tree needs fresh review. Blocking findings stay
   blocked on the same revision. Advisory findings can be handled separately.
 - **Queued squash.** If GitHub leaves squash auto-merge enabled after
-  `build` and `unit-test` pass on the head and the review passes on the
+  `build`, `unit-test` and `signed-off-by` pass on the head and the review passes on the
   test merge, the publisher can make one normal merge request with the
   expected head SHA. It rechecks DCO, the active rules, PR and candidate.
   A refusal leaves GitHub's protections in place and does not restart CI.

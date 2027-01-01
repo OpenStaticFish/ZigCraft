@@ -94,6 +94,24 @@ latest_status() {
 }
 latest_gate() { latest_status "$1" ai-merge-gate; }
 
+# A bind can stop after writing the head but before writing the candidate.
+# Match the candidate's original attempt in head history, while requiring
+# the current head gate to remain pending. Never replace a blocking verdict.
+interrupted_publication() {
+    local owner
+    owner=$(jq -er '
+        select(.creator.id == 41898282 and .creator.login == "github-actions[bot]" and
+            ((.state == "pending" and (.description == "Awaiting pinned diff review" or
+              .description == "Rechecking identical test merge")) or
+             (.state == "failure" and .description == "Pinned diff review could not be validated"))) |
+        .target_url // empty' <<< "$1") || return 1
+    gh api "$repo/commits/$head/statuses?per_page=100" | jq -e --arg owner "$owner" '
+        def pending: .state == "pending" and .creator.id == 41898282 and
+            .creator.login == "github-actions[bot]";
+        map(select(.context == "ai-merge-gate")) |
+        (first | pending) and any(.[]; pending and .target_url == $owner)' >/dev/null
+}
+
 # Status writers share a bot identity. Use ai-review only to locate the
 # attempt; GitHub's immutable job and step metadata establish the verdict.
 previous_review() {
@@ -140,8 +158,8 @@ check_rules() {
     gh api "$repo/rules/branches/dev" | jq -e '
         [.[] | select(.type == "required_status_checks") |
             .parameters.required_status_checks[]] as $checks |
-        (["ai-merge-gate","build","unit-test"] - [$checks[].context] | length == 0)
-        and all($checks[] | select(.context == "ai-merge-gate");
+        (["ai-merge-gate","build","unit-test","signed-off-by"] - [$checks[].context] | length == 0)
+        and all($checks[] | select(.context == "ai-merge-gate" or .context == "signed-off-by");
             .integration_id == 15368)
         ' >/dev/null || { echo "Cannot verify required dev checks for GitHub Actions" >&2; exit 1; }
 }
@@ -165,6 +183,10 @@ refresh_candidate() {
     [[ $tree == "$REVIEWED_TREE" ]]
     if [[ $current != "$CANDIDATE" ]]; then
         check_protection
+        [[ $(latest_gate "$current") == '{}' ]] || {
+            echo "::error::Replacement test merge already has a gate; leaving it unchanged."
+            exit 1
+        }
         CANDIDATE=$current
         status ai-merge-gate pending 'Rechecking identical test merge' "$CANDIDATE"
     fi
@@ -178,8 +200,8 @@ if [[ ${1:-} == finish ]]; then
     gh api "$repo/pulls/$number" > "$tmp/pr"
     jq -e '.state == "open" and .auto_merge.merge_method == "squash"' "$tmp/pr" >/dev/null || exit 0
     gh api "$repo/commits/$head/check-runs?filter=latest&per_page=100" > "$tmp/checks"
-    jq -e '[.check_runs[] | select(.name == "build" or .name == "unit-test")] |
-        (map(.name) | sort) == ["build","unit-test"] and
+    jq -e '[.check_runs[] | select(.name | IN("build","unit-test","signed-off-by"))] |
+        (map(.name) | sort) == ["build","signed-off-by","unit-test"] and
         all(.[]; .app.id == 15368 and .conclusion == "success")' "$tmp/checks" >/dev/null || exit 0
     check_dco
     check_rules
@@ -227,15 +249,7 @@ if [[ ${1:-} == pending ]]; then
                         "$number" "$tree" "$current" >> "$GITHUB_OUTPUT"
                     exit 0
                 elif [[ $gate != '{}' ]]; then
-                    # Recover our own interrupted publication, never a veto.
-                    owner=$(latest_gate "$head" | jq -er 'select(.state == "pending" and
-                        .creator.id == 41898282) | .target_url // empty') || exit 0
-                    jq -e --arg owner "$owner" '
-                        .target_url == $owner and .creator.id == 41898282 and
-                        ((.state == "pending" and (.description == "Awaiting pinned diff review" or
-                          .description == "Rechecking identical test merge")) or
-                         (.state == "failure" and .description == "Pinned diff review could not be validated"))
-                    ' <<< "$gate" >/dev/null || exit 0
+                    interrupted_publication "$gate" || exit 0
                 fi
             fi
             reuse=true
@@ -274,23 +288,27 @@ publish_gate() {
 if [[ ${1:-} == publish ]]; then
     [[ ${REVIEW_RESULT:-} == success ]]
     check_dco
-    publish_gate
     # A ref replacement can race the success write itself. Repair once,
     # without touching a newer publisher's statuses or an already merged PR.
-    if ! read_candidate; then
-        check_target finish
-        exit 1
-    fi
-    if [[ $current != "$CANDIDATE" ]]; then
+    for attempt in 1 2; do
+        publish_gate
+        if ! read_candidate; then
+            check_target finish
+            exit 1
+        fi
+        [[ $current != "$CANDIDATE" ]] || exit 0
         check_target finish
         check_base
+        if (( attempt == 2 )); then
+            echo "::error::Test merge changed again. Recover the gate on dev with the existing verdict."
+            exit 1
+        fi
         [[ $tree == "$REVIEWED_TREE" && $(latest_gate "$current") == '{}' ]]
         latest_gate "$head" | jq -e --arg run "$run" '
             .state == "pending" and .target_url == $run and .creator.id == 41898282' >/dev/null
         CANDIDATE=$current
         status ai-merge-gate pending 'Rechecking identical test merge' "$CANDIDATE"
-        publish_gate
-    fi
+    done
     exit 0
 fi
 [[ $repair_only == false ]]

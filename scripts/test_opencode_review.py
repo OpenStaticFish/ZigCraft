@@ -15,6 +15,9 @@ TREE = "c" * 40
 REPLACEMENT = "e" * 40
 REPO = "OpenStaticFish/Craftination"
 REVIEW_KEY = f"PR #7 {BASE} {TREE}"
+RECEIPT = dict(sha=HEAD, context="ai-review", state="success", description=REVIEW_KEY,
+               creator=dict(id=41898282, login="github-actions[bot]"),
+               target_url=f"https://github.com/{REPO}/actions/runs/22/attempts/1")
 VERDICT = dict(reviewed_sha=HEAD, critical_issues=0, high_priority_issues=0,
                medium_priority_issues=5, overall_confidence_score=1,
                recommendation="MERGE WITH FIXES")
@@ -50,6 +53,7 @@ case "$*" in
   *pulls/7) cat "$FIX/pr" ;;
   *check-runs*)
     jq -n '{check_runs:[{name:"build",conclusion:"success",app:{id:15368}},
+      {name:"signed-off-by",conclusion:(env.SIGNOFF // "success"),app:{id:15368}},
       {name:"unit-test",conclusion:(env.UNIT // "success"),app:{id:15368}}]}' ;;
   *pulls/7/merge*) echo '{"merged":true}' ;;
   *actions/workflows/dco.yml/runs*)
@@ -65,7 +69,8 @@ case "$*" in
       touch "$FIX/retried"
       exit 1
     fi
-    if [[ -n ${LATE_REF:-} && -f "$FIX/released" ]]; then echo "$LATE_REF"
+    if [[ -n ${SECOND_REF:-} && -f "$FIX/repaired" ]]; then echo "$SECOND_REF"
+    elif [[ -n ${LATE_REF:-} && -f "$FIX/released" ]]; then echo "$LATE_REF"
     else echo "${MERGE_REF:-$CANDIDATE}"; fi ;;
   *git/commits/*) jq '{parents:[.base,.head],tree:{sha:(env.TREE // env.REVIEWED_TREE)}} |
     .parents[0].sha = (env.PARENT // .parents[0].sha)' "$FIX/pr" ;;
@@ -82,6 +87,7 @@ case "$*" in
   *rules/branches/dev)
     jq -n '[{type:"required_status_checks",parameters:{required_status_checks:[
       {context:"unit-test"},{context:"build"},
+      {context:"signed-off-by",integration_id:(env.DCO_APP // "15368" | tonumber)},
       {context:(env.GATE // "ai-merge-gate"),integration_id:(env.APP | tonumber? // null)}
     ]}}]' ;;
   *'statuses?per_page=100')
@@ -107,7 +113,11 @@ case "$*" in
   *per_page*) echo '[]' ;;
   *issues/7/comments*) cp "${4#body=@}" "$FIX/comment" ;;
   *statuses/*)
-    if [[ ${6:-} == state=success ]]; then touch "$FIX/released"; fi
+    [[ ${2##*/} != "${FAIL_WRITE:-}" ]] || exit 1
+    if [[ ${6:-} == state=success ]]; then
+      if [[ -f "$FIX/released" ]]; then touch "$FIX/repaired"; fi
+      touch "$FIX/released"
+    fi
     if [[ ${PERSIST:-} ]]; then
       jq -cn --arg sha "${2##*/}" --arg ctx "${4#context=}" --arg state "${6#state=}" \
         --arg description "${8#description=}" --arg url "${10#target_url=}" \
@@ -140,7 +150,7 @@ class Review(unittest.TestCase):
                           actor=self.pr["user"], head_repository=self.pr["head"]["repo"]),
                           inputs=dict(pr_number="7", head_sha=HEAD))
         for name, text in (("gh", GH), ("sleep", "#!/bin/bash\nexit 0\n"),
-                           ("opencode-ci", '#!/bin/bash\ncat "$FIX/result"\n')):
+                           ("opencode-ci", '#!/bin/bash\necho inference >> "$FIX/calls"\ncat "$FIX/result"\n')):
             path = self.root / name
             path.write_text(text)
             path.chmod(0o755)
@@ -199,7 +209,7 @@ Live verification pending.
         self.assertNotIn("graphql", self.invoke("publish", REVIEW_RESULT="success"))
 
     def test_protection_required_before_auto_merge(self):
-        for override in (dict(GATE="other"), dict(APP="123"), dict(APP=""),
+        for override in (dict(GATE="other"), dict(APP="123"), dict(APP=""), dict(DCO_APP="123"),
                          dict(SOURCE="other"), dict(GITHUB_RUN_ATTEMPT="2")):
             log = self.invoke("publish", REVIEW_RESULT="success", ok=False, **override)
             self.assertNotIn("graphql", log)
@@ -279,7 +289,9 @@ Live verification pending.
         self.assertEqual(len(successes), 1)
         self.assertIn(f"statuses/{CANDIDATE} ", successes[0])
         self.assertIn(f"description=Reviewed #7 {BASE} {TREE}", log)
-        log = self.invoke("publish", REVIEW_RESULT="success", MERGE_REF=REPLACEMENT)
+        (self.root / "statuses").write_text("")
+        self.invoke("pending", PERSIST="yes")
+        log = self.invoke("publish", REVIEW_RESULT="success", MERGE_REF=REPLACEMENT, PERSIST="yes")
         self.assertIn(f"statuses/{REPLACEMENT} -f context=ai-merge-gate -f state=pending", log)
         self.assertIn(f"statuses/{REPLACEMENT} -f context=ai-merge-gate -f state=success", log)
         self.assertNotIn(f"statuses/{HEAD} -f context=ai-merge-gate -f state=success", log)
@@ -301,12 +313,67 @@ Live verification pending.
         self.assertIn("graphql", self.invoke("publish", CANDIDATE=REPLACEMENT,
                                             MERGE_REF=REPLACEMENT, REVIEW_RESULT="success"))
 
+    def test_build_restores_lost_approval_and_squashes_with_one_review(self):
+        # #1088: GitHub dropped auto-merge and replaced the test merge as CI finished.
+        statuses = self.root / "statuses"
+        statuses.write_text("")
+        first = dict(PERSIST="yes", GITHUB_RUN_ID="22")
+        self.invoke("pending", **first)
+        self.invoke(**first)
+        self.assertIn("review-result=success", (self.root / "output").read_text())
+        # The verdict job publishes this pointer separately from the gate.
+        with statuses.open("a") as stream:
+            stream.write(json.dumps(RECEIPT) + "\n")
+        self.invoke("publish", REVIEW_RESULT="success", **first)
+        self.event["workflow_run"]["path"] = ".github/workflows/build.yml"
+        repair = dict(PERSIST="yes", GITHUB_RUN_ID="23", MERGE_REF=REPLACEMENT)
+        self.invoke("pending", **repair)
+        self.assertTrue((self.root / "output").read_text().endswith("reuse=true\n"))
+        log = self.invoke("publish", CANDIDATE=REPLACEMENT, REVIEW_RESULT="success", **repair)
+        self.assertIn("enablePullRequestAutoMerge", log)
+        self.assertIn(f"statuses/{REPLACEMENT} -f context=ai-merge-gate -f state=success", log)
+        self.pr["auto_merge"] = dict(merge_method="squash")
+        log = self.invoke("finish", **repair)
+        self.assertIn(f"pulls/7/merge -f sha={HEAD} -f merge_method=squash", log)
+        self.assertEqual((self.root / "calls").read_text().splitlines(), ["inference"])
+
     def test_replacement_racing_success_write_is_repaired_once(self):
         (self.root / "statuses").write_text("")
         self.invoke("pending", PERSIST="yes")
         log = self.invoke("publish", REVIEW_RESULT="success", LATE_REF=REPLACEMENT, PERSIST="yes")
         for sha in (CANDIDATE, REPLACEMENT):
             self.assertEqual(log.count(f"statuses/{sha} -f context=ai-merge-gate -f state=success"), 1)
+
+    def test_replacement_preserves_existing_failure(self):
+        for key in ("MERGE_REF", "LATE_REF"):
+            (self.root / "statuses").write_text(json.dumps(dict(
+                sha=REPLACEMENT, context="ai-merge-gate", state="failure")) + "\n")
+            self.invoke("pending", PERSIST="yes")
+            log = self.invoke("publish", REVIEW_RESULT="success", PERSIST="yes",
+                              ok=False, **{key: REPLACEMENT})
+            self.assertNotIn(f"statuses/{REPLACEMENT}", log)
+
+    def test_second_replacement_reports_missing_gate_without_looping(self):
+        (self.root / "statuses").write_text("")
+        self.invoke("pending", PERSIST="yes")
+        log = self.invoke("publish", REVIEW_RESULT="success", LATE_REF=REPLACEMENT,
+                          SECOND_REF="f" * 40, PERSIST="yes", ok=False)
+        self.assertEqual(log.count("state=success"), 2)
+        self.assertNotIn("pulls/7/merge", log)
+
+    def test_build_recovers_partial_bind_without_overwriting_veto(self):
+        statuses = self.root / "statuses"
+        statuses.write_text(json.dumps(RECEIPT) + "\n")
+        self.invoke("pending", PERSIST="yes")
+        self.event["workflow_run"]["path"] = ".github/workflows/build.yml"
+        self.invoke("pending", GITHUB_RUN_ID="2", PERSIST="yes", FAIL_WRITE=CANDIDATE, ok=False)
+        log = self.invoke("pending", GITHUB_RUN_ID="3", PERSIST="yes")
+        self.assertIn(f"statuses/{CANDIDATE}", log)
+        self.assertTrue((self.root / "output").read_text().endswith("reuse=true\n"))
+        with statuses.open("a") as stream:
+            stream.write(json.dumps(dict(RECEIPT, sha=CANDIDATE, state="failure",
+                                         context="ai-merge-gate", description="Critical issue")) + "\n")
+        self.assertNotIn("statuses/", self.invoke("pending", GITHUB_RUN_ID="4", PERSIST="yes"))
 
     def test_build_can_finish_without_resetting_green_gate(self):
         self.event["workflow_run"]["path"] = ".github/workflows/build.yml"
@@ -326,7 +393,8 @@ Live verification pending.
         self.pr["auto_merge"] = dict(merge_method="squash")
         defaults = dict(GATE_STATE="success", HEAD_GATE=f"Reviewed #7 {BASE} {TREE}",
                         GATE_URL="https://github.com/OpenStaticFish/Craftination/actions/runs/22/attempts/1")
-        for change in (dict(UNIT="failure"), dict(UNIT="pending"), dict(GATE_STATE="pending"),
+        for change in (dict(UNIT="failure"), dict(UNIT="pending"), dict(SIGNOFF="pending"),
+                       dict(SIGNOFF="failure"), dict(GATE_STATE="pending"),
                        dict(GATE_STATE="failure"), dict(SOURCE="other"), dict(GATE_URL="newer"),
                        dict(HEAD_GATE="Review required on current test merge")):
             log = self.invoke("finish", **{**defaults, **change})
@@ -359,11 +427,8 @@ Live verification pending.
         self.assertFalse((self.root / "output").exists())
 
     def test_verdict_survives_failed_publication_and_finish(self):
-        index = dict(sha=HEAD, context="ai-review", state="success", description=REVIEW_KEY,
-                     creator=dict(id=41898282, login="github-actions[bot]"),
-                     target_url=f"https://github.com/{REPO}/actions/runs/22/attempts/1")
         statuses = self.root / "statuses"
-        statuses.write_text(json.dumps(index) + "\n")
+        statuses.write_text(json.dumps(RECEIPT) + "\n")
         env = dict(PERSIST="yes", PRIOR_RESULT="failure")
         self.invoke("pending", **env)
         self.invoke("publish", REVIEW_RESULT="success", RACE="reject", ok=False, **env)
@@ -377,7 +442,7 @@ Live verification pending.
         self.assertIn(f"statuses/{REPLACEMENT}", log)
         self.assertTrue((self.root / "output").read_text().endswith("reuse=true\n"))
         writes = [json.loads(line) for line in statuses.read_text().splitlines()]
-        self.assertEqual([s for s in writes if s["context"] == "ai-review"], [index])
+        self.assertEqual([s for s in writes if s["context"] == "ai-review"], [RECEIPT])
 
 
 if __name__ == "__main__":
