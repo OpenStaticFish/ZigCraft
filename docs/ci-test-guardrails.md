@@ -194,8 +194,9 @@ stays pinned to stable. Look for the matching profile's log on failure.
   JSON verdict. Only critical and high priority findings block a complete
   review. Medium and low findings, confidence and recommendation are advisory.
   Missing, incomplete, invalid, failed or stale reviews cannot pass.
-  Rollout requires effective `dev` rules for `build`, `unit-test` and
-  `ai-merge-gate`, with the gate restricted to GitHub Actions (app `15368`).
+  Rollout requires effective `dev` rules for `build`, `unit-test`,
+  `signed-off-by` and `ai-merge-gate`. Both `signed-off-by` and
+  `ai-merge-gate` must be restricted to GitHub Actions (app `15368`).
   This trusts the Actions app across workflows. The publisher refuses
   unrestricted sources and verifies this run's pending
   GitHub Actions statuses on both head and candidate before requesting merge
@@ -203,11 +204,30 @@ stays pinned to stable. Look for the matching profile's log on failure.
   After successful inference, a separate job requests GitHub squash auto-merge
   for the reviewed head while `ai-merge-gate` is pending, then rechecks head
   and base before passing the gate **only on the test merge commit**. Its
-  parents must match the reviewed base and head. The head stays pending as
-  a fallback: if `dev` advances during CI, a new merge candidate needs a
-  fresh review (push an update or use recovery). GitHub enforces `build`, `unit-test`,
-  thread resolution and all other branch rules. For recovery, dispatch
-  `opencode-pr.yml` on `dev` with `pr_number` and the full current `head_sha`.
+  parents must match the reviewed base and head. GitHub enforces `build`,
+  `unit-test`, thread resolution and all other branch rules.
+- **Review reuse.** A dedicated verdict job records the PR number, head,
+  merged tree and decision in GitHub's job and step metadata. The `ai-review`
+  status locates the attempt. Reuse requires the trusted `dev` workflow on
+  the exact base and a successful verdict job and step for these inputs.
+  A status, comment or successful run alone cannot authorize a merge.
+  Gate repair and optional squash requests leave this record intact.
+- **Replacement test merges.** GitHub can regenerate the test merge with
+  identical parents and files. The publisher checks for this during review
+  and retries once if replacement races the final status write. If it moves
+  again, publication stops and reports the need for recovery. A successful
+  `Build` completion can restore missing or interrupted publication without
+  invoking the model or rerunning tests.
+  A changed head, base or tree needs fresh review. Blocking findings stay
+  blocked on the same revision. Advisory findings can be handled separately.
+- **Queued squash.** If GitHub leaves squash auto-merge enabled after
+  `build`, `unit-test` and `signed-off-by` pass on the head and the review passes on the
+  test merge, the publisher can make one normal merge request with the
+  expected head SHA. It rechecks DCO, the active rules, PR and candidate.
+  A refusal leaves GitHub's protections in place and does not restart CI.
+- **Recovery.** Check for an active review or repair first. If the gate is
+  still missing, dispatch `opencode-pr.yml` on `dev` with `pr_number` and
+  the full current `head_sha`. This reuses an eligible completed verdict.
   For retries, rerun **all jobs** so both pending statuses belong to the
   same attempt. Rerunning only failed jobs cannot refresh the binding.
   If another auto-merge method is already selected, a maintainer must

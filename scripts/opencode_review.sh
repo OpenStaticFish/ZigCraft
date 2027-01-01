@@ -4,13 +4,18 @@ set -euo pipefail
 repo="repos/$GITHUB_REPOSITORY"
 event=$GITHUB_EVENT_PATH
 base=$GITHUB_SHA
+repair_only=false
 [[ $GITHUB_REPOSITORY == OpenStaticFish/Craftination && $GITHUB_REF == refs/heads/dev ]]
 case "$GITHUB_EVENT_NAME" in
     workflow_run)
         jq -e --arg repo "$GITHUB_REPOSITORY" '.workflow_run |
-            .event == "pull_request" and .path == ".github/workflows/dco.yml"
-            and .conclusion == "success" and .run_attempt == 1
+            .event == "pull_request" and .conclusion == "success"
+            and ((.path == ".github/workflows/dco.yml" and .run_attempt == 1)
+                 or .path == ".github/workflows/build.yml")
             and .head_repository.full_name == $repo and .actor.type == "User"' "$event" >/dev/null
+        if [[ $(jq -r .workflow_run.path "$event") == .github/workflows/build.yml ]]; then
+            repair_only=true
+        fi
         head=$(jq -er '.workflow_run.head_sha' "$event")
         branch=$(jq -er '.workflow_run.head_branch | @uri' "$event")
         # GitHub can omit pull_requests. Resolve only this branch and head,
@@ -42,7 +47,6 @@ if [[ ${1:-} == failed ]]; then
     state=$(gh api "$repo/commits/$CANDIDATE/status" | jq -r --arg run "$run" \
         '.statuses[] | select(.context == "ai-merge-gate" and .target_url == $run) | .state')
     if [[ $state == pending ]]; then
-        status ai-review failure 'Pinned diff review failed'
         status ai-merge-gate failure 'Pinned diff review could not be validated' "$CANDIDATE"
     fi
     exit 0
@@ -66,6 +70,7 @@ check_target() {
             jq -e '.permission | IN("admin","maintain","write")' >/dev/null
     done
     gh api "$repo/pulls/$number" > "$tmp/pr"
+    if [[ ${1:-} == finish ]] && jq -e '.merged == true' "$tmp/pr" >/dev/null; then exit 0; fi
     jq -e --arg repo "$GITHUB_REPOSITORY" --arg head "$head" --argjson n "$number" '
         .number == $n and .state == "open" and .draft == false and .user.type == "User"
         and (.user.login | endswith("[bot]") | not)
@@ -74,13 +79,65 @@ check_target() {
 }
 
 check_base() { jq -e --arg base "$base" '.base.sha == $base' "$tmp/pr" >/dev/null; }
-check_candidate() {
-    local sha
-    sha=$(gh api "$repo/git/ref/pull/$number/merge" --jq .object.sha) || return 1
-    if [[ ${1:-} == bind ]]; then CANDIDATE=$sha; fi
-    [[ $sha =~ ^[a-f0-9]{40}$ && $sha == "$CANDIDATE" ]] || return 1
-    gh api "$repo/git/commits/$sha" |
-        jq -e --arg base "$base" --arg head "$head" '[.parents[].sha] == [$base, $head]' >/dev/null
+read_candidate() {
+    current=$(gh api "$repo/git/ref/pull/$number/merge" --jq .object.sha) || return 1
+    [[ $current =~ ^[a-f0-9]{40}$ ]] || return 1
+    tree=$(gh api "$repo/git/commits/$current" |
+        jq -er --arg base "$base" --arg head "$head" \
+            'select([.parents[].sha] == [$base, $head]) | .tree.sha') || return 1
+    [[ $tree =~ ^[a-f0-9]{40}$ ]]
+}
+
+latest_status() {
+    gh api "$repo/commits/$1/statuses?per_page=100" | jq -c --arg context "$2" '
+        first(.[] | select(.context == $context)) // {}'
+}
+latest_gate() { latest_status "$1" ai-merge-gate; }
+
+# A bind can stop after writing the head but before writing the candidate.
+# Match the candidate's original attempt in head history, while requiring
+# the current head gate to remain pending. Never replace a blocking verdict.
+interrupted_publication() {
+    local owner
+    owner=$(jq -er '
+        select(.creator.id == 41898282 and .creator.login == "github-actions[bot]" and
+            ((.state == "pending" and (.description == "Awaiting pinned diff review" or
+              .description == "Rechecking identical test merge")) or
+             (.state == "failure" and .description == "Pinned diff review could not be validated"))) |
+        .target_url // empty' <<< "$1") || return 1
+    gh api "$repo/commits/$head/statuses?per_page=100" | jq -e --arg owner "$owner" '
+        def pending: .state == "pending" and .creator.id == 41898282 and
+            .creator.login == "github-actions[bot]";
+        map(select(.context == "ai-merge-gate")) |
+        (first | pending) and any(.[]; pending and .target_url == $owner)' >/dev/null
+}
+
+# Status writers share a bot identity. Use ai-review only to locate the
+# attempt; GitHub's immutable job and step metadata establish the verdict.
+previous_review() {
+    local pointer result url prefix attempt
+    pointer=$(latest_status "$head" ai-review) || return 1
+    url=$(jq -er --arg key "PR #$number $base $tree" '
+        select(.creator.id == 41898282 and .creator.login == "github-actions[bot]" and
+               .description == $key and (.state == "success" or .state == "failure")) |
+        .target_url' <<< "$pointer") || return 0
+    result=$(jq -er .state <<< "$pointer") || return 1
+    prefix="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/"
+    attempt=${url#"$prefix"}
+    [[ $url == "$prefix"* && $attempt =~ ^[0-9]+/attempts/[0-9]+$ ]] || return 0
+    # A later publication or squash failure cannot invalidate the review job.
+    gh api "$repo/actions/runs/$attempt" > "$tmp/attempt" || return 1
+    jq -e --arg base "$base" '
+            .path == ".github/workflows/opencode-pr.yml" and
+            .head_branch == "dev" and .head_sha == $base and
+            (.event == "workflow_run" or .event == "workflow_dispatch") and
+            .status == "completed"' "$tmp/attempt" >/dev/null || return 0
+    gh api "$repo/actions/runs/$attempt/jobs?per_page=100" > "$tmp/jobs" || return 1
+    jq -e --arg job "Review verdict for PR #$number" --arg step "$result $head $tree" '
+            def passed: .status == "completed" and .conclusion == "success";
+            any(.jobs[]; .name == $job and passed and
+                any(.steps[]; .name == $step and passed))' "$tmp/jobs" >/dev/null || return 0
+    if [[ $result == success ]]; then echo approved; else echo blocked; fi
 }
 check_dco() {
     # Dispatch must meet the same DCO prerequisite as workflow_run. Also
@@ -97,20 +154,22 @@ check_dco() {
                 (.commit.message | split("\n") | any(test("^Signed-off-by: .+ <.+@.+>$"; "i"))))
         ' >/dev/null
 }
-check_protection() {
-    # GitHub enforces the Actions app at merge time. Also verify this run
-    # owns both pending statuses before requesting or releasing auto-merge.
+check_rules() {
     gh api "$repo/rules/branches/dev" | jq -e '
         [.[] | select(.type == "required_status_checks") |
             .parameters.required_status_checks[]] as $checks |
-        (["ai-merge-gate","build","unit-test"] - [$checks[].context] | length == 0)
-        and all($checks[] | select(.context == "ai-merge-gate");
+        (["ai-merge-gate","build","unit-test","signed-off-by"] - [$checks[].context] | length == 0)
+        and all($checks[] | select(.context == "ai-merge-gate" or .context == "signed-off-by");
             .integration_id == 15368)
         ' >/dev/null || { echo "Cannot verify required dev checks for GitHub Actions" >&2; exit 1; }
+}
+check_protection() {
+    # GitHub enforces the Actions app at merge time. Also verify this run
+    # owns both pending statuses before requesting or releasing auto-merge.
+    check_rules
     local sha
     for sha in "$head" "$CANDIDATE"; do
-        gh api "$repo/commits/$sha/statuses?per_page=100" | jq -e --arg run "$run" '
-            first(.[] | select(.context == "ai-merge-gate")) |
+        latest_gate "$sha" | jq -e --arg run "$run" '
             .state == "pending" and .target_url == $run and .creator.id == 41898282
             and .creator.login == "github-actions[bot]"' >/dev/null || {
                 echo 'Missing pending gate for this attempt. Re-run all jobs or dispatch a fresh review.' >&2
@@ -118,27 +177,94 @@ check_protection() {
             }
     done
 }
+
+refresh_candidate() {
+    read_candidate
+    [[ $tree == "$REVIEWED_TREE" ]]
+    if [[ $current != "$CANDIDATE" ]]; then
+        check_protection
+        [[ $(latest_gate "$current") == '{}' ]] || {
+            echo "::error::Replacement test merge already has a gate; leaving it unchanged."
+            exit 1
+        }
+        CANDIDATE=$current
+        status ai-merge-gate pending 'Rechecking identical test merge' "$CANDIDATE"
+    fi
+    check_protection
+}
+
+# GitHub can leave auto-merge queued when build and unit-test are on the
+# head and the review is on the test merge. Make one ordinary, SHA-guarded
+# request. GitHub still enforces all rules, including any human approvals.
+if [[ ${1:-} == finish ]]; then
+    gh api "$repo/pulls/$number" > "$tmp/pr"
+    jq -e '.state == "open" and .auto_merge.merge_method == "squash"' "$tmp/pr" >/dev/null || exit 0
+    gh api "$repo/commits/$head/check-runs?filter=latest&per_page=100" > "$tmp/checks"
+    jq -e '[.check_runs[] | select(.name | IN("build","unit-test","signed-off-by"))] |
+        (map(.name) | sort) == ["build","signed-off-by","unit-test"] and
+        all(.[]; .app.id == 15368 and .conclusion == "success")' "$tmp/checks" >/dev/null || exit 0
+    check_dco
+    check_rules
+    read_candidate
+    [[ $tree == "$REVIEWED_TREE" ]]
+    publisher=$(latest_gate "$head" | jq -er --arg proof "Reviewed #$number $base $tree" '
+        select(.state == "pending" and .description == $proof and .creator.id == 41898282 and
+               .creator.login == "github-actions[bot]") | .target_url // empty') || exit 0
+    latest_gate "$current" | jq -e --arg publisher "$publisher" '
+        .state == "success" and .creator.id == 41898282 and
+        .creator.login == "github-actions[bot]" and .target_url == $publisher
+    ' >/dev/null || exit 0
+    check_target finish
+    check_base
+    jq -e '.auto_merge.merge_method == "squash"' "$tmp/pr" >/dev/null || exit 0
+    if ! gh api --method PUT "$repo/pulls/$number/merge" -f sha="$head" -f merge_method=squash |
+        jq -e '.merged == true' >/dev/null; then
+        echo "::notice::Squash was not accepted. Check PR state and remaining branch rules."
+    fi
+    exit 0
+fi
+
 check_target
 check_base
 if [[ ${1:-} == pending ]]; then
-    # Clear any legacy passing head status. GitHub prefers a test-merge
-    # status and falls back to the head if the merge ref is regenerated.
-    status ai-merge-gate pending 'Review required on current test merge'
     # GitHub may still be preparing the test merge after a push.
     for delay in 2 4 8 16 0; do
-        if check_candidate bind; then break; fi
+        if read_candidate; then break; fi
         (( delay > 0 )) || exit 1
         sleep "$delay"
         check_target
         check_base
     done
-else
-    check_candidate
+    CANDIDATE=$current
+    reuse=false
+    previous=$(previous_review)
+    case "$previous" in
+        blocked) echo "Blocking findings remain on this revision"; exit 0 ;;
+        approved)
+            if [[ $repair_only == true ]]; then
+                gate=$(latest_gate "$current")
+                if jq -e '.state == "success"' <<< "$gate" >/dev/null; then
+                    jq -e '.auto_merge.merge_method == "squash"' "$tmp/pr" >/dev/null || exit 0
+                    printf 'eligible=true\nnumber=%s\ntree=%s\nreuse=true\nfinish_only=true\ncandidate=%s\n' \
+                        "$number" "$tree" "$current" >> "$GITHUB_OUTPUT"
+                    exit 0
+                elif [[ $gate != '{}' ]]; then
+                    interrupted_publication "$gate" || exit 0
+                fi
+            fi
+            reuse=true
+            echo "Reusing completed review for PR #$number at $head against $base"
+            ;;
+        *) if [[ $repair_only == true ]]; then exit 0; fi ;;
+    esac
+    status ai-merge-gate pending 'Review required on current test merge'
+    status ai-merge-gate pending 'Awaiting pinned diff review' "$CANDIDATE"
+    printf 'eligible=true\nnumber=%s\ncandidate=%s\ntree=%s\nreuse=%s\n' \
+        "$number" "$CANDIDATE" "$tree" "$reuse" >> "$GITHUB_OUTPUT"
+    exit 0
 fi
-if [[ ${1:-} == publish ]]; then
-    [[ ${REVIEW_RESULT:-} == success ]]
-    check_dco
-    check_protection
+publish_gate() {
+    refresh_candidate
     if jq -e '.auto_merge == null' "$tmp/pr" >/dev/null; then
         id=$(jq -er .node_id "$tmp/pr")
         # shellcheck disable=SC2016 # GraphQL variables
@@ -155,15 +281,44 @@ if [[ ${1:-} == publish ]]; then
     fi
     check_target
     check_base
-    check_candidate
-    check_protection
+    refresh_candidate
+    status ai-merge-gate pending "Reviewed #$number $base $tree"
     status ai-merge-gate success 'No critical or high priority issues' "$CANDIDATE"
+}
+if [[ ${1:-} == publish ]]; then
+    [[ ${REVIEW_RESULT:-} == success ]]
+    check_dco
+    # A ref replacement can race the success write itself. Repair once,
+    # without touching a newer publisher's statuses or an already merged PR.
+    for attempt in 1 2; do
+        publish_gate
+        if ! read_candidate; then
+            check_target finish
+            exit 1
+        fi
+        [[ $current != "$CANDIDATE" ]] || exit 0
+        check_target finish
+        check_base
+        if (( attempt == 2 )); then
+            echo "::error::Test merge changed again. Recover the gate on dev with the existing verdict."
+            exit 1
+        fi
+        [[ $tree == "$REVIEWED_TREE" && $(latest_gate "$current") == '{}' ]]
+        latest_gate "$head" | jq -e --arg run "$run" '
+            .state == "pending" and .target_url == $run and .creator.id == 41898282' >/dev/null
+        CANDIDATE=$current
+        status ai-merge-gate pending 'Rechecking identical test merge' "$CANDIDATE"
+    done
     exit 0
 fi
-status ai-merge-gate pending 'Awaiting pinned diff review' "$CANDIDATE"
-if [[ ${1:-} == pending ]]; then
-    printf 'eligible=true\nnumber=%s\ncandidate=%s\n' "$number" "$CANDIDATE" >> "$GITHUB_OUTPUT"
-    exit 0
+[[ $repair_only == false ]]
+read_candidate
+if [[ $current != "$CANDIDATE" ]]; then
+    # The ref may have changed while the inference runner was starting.
+    [[ $CANDIDATE =~ ^[a-f0-9]{40}$ ]]
+    gh api "$repo/git/commits/$CANDIDATE" |
+        jq -e --arg tree "$tree" --arg base "$base" --arg head "$head" \
+            '.tree.sha == $tree and [.parents[].sha] == [$base, $head]' >/dev/null
 fi
 max_diff=$((4 * 1024 * 1024))
 gh api -H 'Accept: application/vnd.github.diff' "$repo/compare/$base...$head" |
@@ -237,9 +392,8 @@ else
 fi
 check_target
 check_base
-status ai-review success 'Pinned diff review complete'
 if [[ $decision == failure ]]; then
+    status ai-merge-gate failure "Blocked #$number $base $tree"
     status ai-merge-gate failure 'Critical or high priority issues remain' "$CANDIDATE"
-    exit 1
 fi
-echo 'review-result=success' >> "$GITHUB_OUTPUT"
+echo "review-result=$decision" >> "$GITHUB_OUTPUT"
