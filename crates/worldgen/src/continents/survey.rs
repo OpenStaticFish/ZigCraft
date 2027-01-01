@@ -49,8 +49,7 @@ impl Layer {
             Self::Temperature => blend([195, 227, 248], [218, 74, 31], r.temperature),
             Self::Drainage | Self::Spawn | Self::Climate | Self::Terrain => {
                 if matches!(self, Self::Drainage | Self::Spawn)
-                    && let Some(f) = atlas.flow(x, z)
-                    && f.distance <= f.radius + step as f64 * 0.55
+                    && let Some(f) = atlas.flow_near(x, z, step as f64 * 0.55)
                 {
                     return if f.lake {
                         [74, 208, 255]

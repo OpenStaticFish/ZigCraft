@@ -10,6 +10,9 @@ use std::{
 const STEP: i64 = 64;
 const BIN: i64 = 256;
 const MAX_BYTES: usize = 24 * 1024 * 1024;
+const BANK: f64 = 64.;
+const LAKE_RADIUS: f64 = 74.;
+const BIN_MARGIN: i64 = (BANK + LAKE_RADIUS) as i64;
 const NONE: usize = usize::MAX;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -50,7 +53,7 @@ impl Reach {
         let level = self.up - ((self.up - self.down) as f64 * t).round() as i32;
         let distance = ((u - t * dx).powi(2) + (v - t * dz).powi(2)).sqrt();
         let radius = if self.lake {
-            74.
+            LAKE_RADIUS
         } else {
             (2. + self.runoff.sqrt() * 0.58).min(24.)
         };
@@ -284,7 +287,7 @@ impl Basin {
         let mut bins = vec![Vec::new(); width * height];
         for (i, r) in reaches.iter().enumerate() {
             let span = |a: i64, b: i64| {
-                (a.min(b) - 144).div_euclid(BIN)..=(a.max(b) + 144).div_euclid(BIN)
+                (a.min(b) - BIN_MARGIN).div_euclid(BIN)..=(a.max(b) + BIN_MARGIN).div_euclid(BIN)
             };
             for z in span(r.from.1, r.to.1) {
                 for x in span(r.from.0, r.to.0) {
@@ -313,17 +316,31 @@ impl Basin {
             + self.starts.capacity() * size_of::<Start>()
     }
 
-    fn flow(&self, x: i64, z: i64, height: f64) -> Option<Flow> {
-        let i = (z.div_euclid(BIN) - self.origin.1) as usize * self.width
-            + (x.div_euclid(BIN) - self.origin.0) as usize;
-        self.bins[i]
-            .iter()
-            .map(|&i| self.reaches[i].sample((x, z)))
-            // A depression marks a spill plane. Follow the local contour;
-            // never cut a circular lake through a higher adjoining ridge.
-            .filter(|f| !f.lake || height < f.level as f64)
-            .filter(|f| f.distance <= f.radius + 64.)
-            .min_by(|a, b| (a.distance - a.radius).total_cmp(&(b.distance - b.radius)))
+    fn flow(&self, x: i64, z: i64, height: f64, padding: f64) -> Option<Flow> {
+        // Every bin already includes the bank. Only coarse preview pixels
+        // extend beyond it; clamp their footprint to the finite basin.
+        let extra = (padding - BANK).max(0.).ceil() as i64;
+        let range = |p: i64, origin: i64, count: usize| {
+            let cell = |v: i64| (v.div_euclid(BIN) - origin).clamp(0, count as i64 - 1) as usize;
+            cell(p - extra)..=cell(p + extra)
+        };
+        let cols = range(x, self.origin.0, self.width);
+        let rows = range(z, self.origin.1, self.bins.len() / self.width);
+        rows.flat_map(|row| {
+            cols.clone()
+                .flat_map(move |col| &self.bins[row * self.width + col])
+        })
+        .map(|&i| (i, self.reaches[i].sample((x, z))))
+        // A depression marks a spill plane. Follow the local contour;
+        // never cut a circular lake through a higher adjoining ridge.
+        .filter(|(_, f)| !f.lake || height < f.level as f64)
+        .filter(|(_, f)| f.distance <= f.radius + padding)
+        .min_by(|(i, a), (j, b)| {
+            (a.distance - a.radius)
+                .total_cmp(&(b.distance - b.radius))
+                .then(i.cmp(j))
+        })
+        .map(|(_, f)| f)
     }
 }
 
@@ -351,11 +368,16 @@ impl Atlas {
     }
 
     pub fn flow(&self, x: i32, z: i32) -> Option<Flow> {
+        self.flow_near(x, z, BANK)
+    }
+
+    pub(super) fn flow_near(&self, x: i32, z: i32, padding: f64) -> Option<Flow> {
         let r = self.relief(x, z);
         if r.coast <= 0. {
             return None;
         }
-        self.basin(r.owner).flow(x.into(), z.into(), r.height)
+        self.basin(r.owner)
+            .flow(x.into(), z.into(), r.height, padding)
     }
 
     pub fn start(&self) -> Option<Start> {
@@ -378,7 +400,7 @@ impl Atlas {
                         for &s in &b.starts {
                             let (x, z) = (s.x, s.z);
                             let r = self.relief(x, z);
-                            if b.flow(x.into(), z.into(), r.height).is_some() {
+                            if b.flow(x.into(), z.into(), r.height, BANK).is_some() {
                                 continue;
                             }
                             let slope = [(-12, 0), (12, 0), (0, -12), (0, 12)]
@@ -412,6 +434,30 @@ impl Atlas {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn coarse_pixel_reaches_beyond_its_own_bin() {
+        // The reach's western margin starts at X=262, beyond the first bin.
+        let basin = Basin {
+            origin: (0, 0),
+            width: 2,
+            bins: vec![vec![], vec![0]],
+            starts: vec![],
+            reaches: vec![Reach {
+                from: (400, 80),
+                to: (400, 160),
+                up: 81,
+                down: 79,
+                runoff: 100.,
+                lake: false,
+            }],
+        };
+        assert!(basin.flow(254, 120, 84., BANK).is_none());
+        let f = basin.flow(254, 120, 84., 256. * 0.55).unwrap();
+        assert_eq!((f.distance, f.level), (146., 80));
+        assert!(basin.flow(249, 120, 84., 256. * 0.55).is_none());
+    }
+
     #[test]
     fn large_dry_starts_and_downhill_crossings() {
         let mut crossings = 0;

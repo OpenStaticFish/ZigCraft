@@ -5,6 +5,35 @@ use zc_worldgen::{
 };
 
 #[test]
+fn continents_stride_is_an_exact_integer() {
+    let run = |step: &str| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_worldgen-climate-snapshot"))
+            .args([
+                "--generator",
+                "continents",
+                "--format",
+                "ppm",
+                "--width",
+                "2",
+                "--depth",
+                "1",
+                "--origin-x",
+                "2130706431",
+                "--step",
+                step,
+                "--output",
+                "-",
+            ])
+            .output()
+            .unwrap()
+    };
+    assert!(!run("1.00000001").status.success());
+    // The second pixel lands exactly on i32::MAX, then one past it.
+    assert!(run("16777216").status.success());
+    assert!(!run("16777217").status.success());
+}
+
+#[test]
 fn default_climate_json_is_byte_compatible() {
     let snapshot = ClimateGrid::default().capture_revision(V3).unwrap();
     assert_eq!(snapshot.samples.len(), 128 * 128);

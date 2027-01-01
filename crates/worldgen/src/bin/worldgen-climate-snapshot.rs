@@ -29,8 +29,8 @@ struct Args {
     width: u32,
     #[arg(long, default_value_t = 128)]
     depth: u32,
-    #[arg(long, default_value_t = 4.)]
-    step: f32,
+    #[arg(long, default_value = "4")]
+    step: String,
     #[arg(long, default_value_t = 0)]
     reduction: u8,
     #[arg(long, value_enum, default_value = "json")]
@@ -65,7 +65,7 @@ fn main() -> Result<()> {
         origin_z: args.origin_z,
         width: args.width,
         depth: args.depth,
-        step: args.step,
+        step: args.step.parse().context("invalid Overworld step")?,
         reduction: args.reduction,
     }
     .capture_revision(if args.legacy {
@@ -98,25 +98,23 @@ fn preview(args: &Args) -> Result<()> {
     use zc_worldgen::continents::{Atlas, survey::Layer};
     let layer = Layer::from_str(&args.field, false).map_err(anyhow::Error::msg)?;
     let atlas = Atlas::new(args.seed);
-    anyhow::ensure!(
-        args.step.fract() == 0. && args.step >= 1. && f64::from(args.step) <= i32::MAX as f64,
-        "use a positive integer step"
-    );
+    let step: i32 = args.step.parse().context("use a positive integer step")?;
+    anyhow::ensure!(step > 0, "use a positive integer step");
     for (size, origin) in [(args.width, args.origin_x), (args.depth, args.origin_z)] {
         anyhow::ensure!(
             (1..=8192).contains(&size)
-                && i64::from(origin) + i64::from(size - 1) * args.step as i64 <= i32::MAX as i64,
+                && i64::from(origin) + i64::from(size - 1) * i64::from(step) <= i32::MAX as i64,
             "preview outside world or image bounds"
         );
     }
     let mut out = writer(args)?;
     writeln!(out, "P6\n{} {}\n255", args.width, args.depth)?;
-    let coord = |o: i32, i: u32| (i64::from(o) + i64::from(i) * args.step as i64) as i32;
+    let coord = |o: i32, i: u32| (i64::from(o) + i64::from(i) * i64::from(step)) as i32;
     for j in 0..args.depth {
         for i in 0..args.width {
             let x = coord(args.origin_x, i);
             let z = coord(args.origin_z, j);
-            out.write_all(&layer.color(&atlas, x, z, args.step as i32))?;
+            out.write_all(&layer.color(&atlas, x, z, step))?;
         }
     }
     Ok(out.flush()?)
