@@ -1,4 +1,4 @@
-{ pkgs, lib, ... }:
+{ pkgs, lib, config, ... }:
 
 let
   rmlui = pkgs.llvmPackages.libcxxStdenv.mkDerivation rec {
@@ -85,7 +85,18 @@ let
     ln -s ${pkgs.libdecor}/lib/libdecor/plugins-1/libdecor-cairo.so $out/
   '';
 
+  # Host Mesa can require a newer glibc than the game's. Expose matching
+  # hardware ICDs through XDG discovery without adding a CPU fallback.
+  mesaHardware = pkgs.runCommand "craftination-mesa-hardware" { } ''
+    mkdir -p "$out/share/vulkan/icd.d"
+    for manifest in ${pkgs.mesa}/share/vulkan/icd.d/*.json; do
+      case "$manifest" in */lvp_icd*.json) continue ;; esac
+      ln -s "$manifest" "$out/share/vulkan/icd.d/"
+    done
+  '';
+
   graphics = {
+    craftination.addMesaHardware = false;
     packages = lib.optionals pkgs.stdenv.isLinux [
       pkgs.mesa
       pkgs.weston
@@ -107,6 +118,16 @@ let
   ];
 in
 {
+  imports = [
+    {
+      options.craftination.addMesaHardware = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = "Expose pinned Mesa hardware drivers for plain Linux game launches.";
+      };
+    }
+  ];
+
   # rust-toolchain.toml pins rustc, rustfmt, Clippy and rust-analyzer.
   # RmlUi is linked only by Cargo builds enabling the rmlui feature.
   packages = [
@@ -122,7 +143,8 @@ in
     pkgs.freetype
     rmluiBridge
     rmlui
-  ] ++ lib.optionals pkgs.stdenv.isLinux [ pkgs.patchelf pkgs.sccache ];
+  ] ++ lib.optionals pkgs.stdenv.isLinux [ pkgs.patchelf pkgs.sccache ]
+    ++ lib.optional (pkgs.stdenv.isLinux && config.craftination.addMesaHardware) mesaHardware;
 
   env = lib.optionalAttrs pkgs.stdenv.isLinux {
     # Vulkan opens its loader at runtime, including for offscreen tests.
@@ -142,8 +164,11 @@ in
 
   profiles = {
     default.module = graphics;
-    unit.module = { };
-    coverage.module = { packages = [ pkgs.cargo-llvm-cov ]; };
+    unit.module = { craftination.addMesaHardware = false; };
+    coverage.module = {
+      craftination.addMesaHardware = false;
+      packages = [ pkgs.cargo-llvm-cov ];
+    };
     graphics.module = graphics;
   };
 }
